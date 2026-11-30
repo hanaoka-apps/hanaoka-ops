@@ -418,7 +418,7 @@
        トレーは型式の名前で数える（DMBT…＝DMトレー、SMBT…＝SMトレー。BT3 は 2 枚、ほかは 1 枚）
      ・完成     ：工場の計画（管理表）の各フレームの「全周ゴム」。昨日までは実績、今日からは実績か計画
      ・起点在庫 ：frame_stock.json（チャットで聞いた実棚を Claude が入れる）
-     見込み在庫 ＝ 起点在庫 ＋ 完成 − 出荷実績（昨日まで）− 注残（今日から。期限切れは今日に引く）
+     見込み在庫 ＝ 起点在庫 ＋ 完成 − 出荷実績（今日まで）− 注残（今日から。期限切れは今日に引く）
      新規で出せる枚数 ＝ その日から先で見込み在庫がいちばん少ないところ
      ============================================================ */
   var FRAME_ITEM_OF = { DL: 'DX' };          // 引き当てのフレーム名 → 管理表の品目名（違うものだけ）
@@ -487,34 +487,51 @@
     if (m) out[m[1] + 'トレー'] = m[2] === '3' ? 2 : 1;
     return out;
   }
-  /* item_history.json → 注残の一覧・出荷実績の一覧（フレーム枚数に直したもの） */
-  function ordersFromHistory(hist, bom) {
-    var memo = {}, orders = [], ships = [];
+  /* 注残の一覧・出荷実績の一覧（フレーム枚数に直したもの）
+     ・注残：item_history.json（FUJIN・1 日 2 回）の未完納の受注
+     ・出荷実績：ship_index.json（RPA 専用機・日中は毎時）の出荷明細。無ければ item_history.json の売上
+     item_history.json を作った日（as_of）以降に出荷された分は、注残からも引く（注残の更新が出荷より遅れる間に、二重に引かないように） */
+  function ordersFromHistory(hist, bom, shipIdx) {
+    var memo = {}, orders = [], ships = [], since = {};
+    var asOf = hist && hist.as_of ? ymdStr(hist.as_of) : null;
+    if (shipIdx && shipIdx.ships) {
+      shipIdx.ships.forEach(function (sh) {
+        var d = ymdStr(sh.date); if (!d) return;
+        (sh.lines || []).forEach(function (l) {
+          var code = String(l[0] || '').trim(), q = num(l[2]) || 0, jn = jno(l[3] || sh.juchu);
+          if (!code || !q) return;
+          if (asOf && d >= asOf && jn) since[jn + '|' + code] = (since[jn + '|' + code] || 0) + q;
+          var fr = framesOf(code, bom, memo);
+          Object.keys(fr).forEach(function (f) {
+            ships.push({ frame: f, ship: d, model: code, cust: sh.custName || sh.cust || '', no: jn, qty: q, per: fr[f], need: q * fr[f], note: '' });
+          });
+        });
+      });
+    } else {
+      var items = (hist && hist.items) || {};
+      Object.keys(items).forEach(function (code) {
+        var fr = framesOf(code, bom, memo), fs = Object.keys(fr);
+        if (!fs.length) return;
+        (items[code].sales || []).forEach(function (x) {
+          var q = num(x.qty) || 0; if (!q) return;
+          fs.forEach(function (f) { ships.push({ frame: f, ship: ymdStr(x.date), model: code, cust: x.customer || '', no: x.sales_no || '', qty: q, per: fr[f], need: q * fr[f], note: '' }); });
+        });
+      });
+    }
     var det = (hist && hist.sales_order_details) || {};
     Object.keys(det).forEach(function (no) {
       var h = det[no].header || {};
       var ship = ymdStr(h.shipment_date) || ymdStr(h.due_date);
       (det[no].lines || []).forEach(function (l) {
+        var code = String(l.code || '').trim();
         var rem = num(l.remaining_qty); if (rem == null) rem = (num(l.qty) || 0) - (num(l.sold_qty) || 0);
-        if (!(rem > 0) || !l.code) return;
-        var fr = framesOf(String(l.code).trim(), bom, memo);
+        var k = jno(no) + '|' + code, gone = Math.min(rem, since[k] || 0);
+        if (gone > 0) { since[k] -= gone; rem -= gone; }
+        if (!(rem > 0) || !code) return;
+        var fr = framesOf(code, bom, memo);
         Object.keys(fr).forEach(function (f) {
-          orders.push({ frame: f, ship: ship, model: String(l.code).trim(), name: l.name || '', cust: h.customer_alias || h.customer_name || '',
+          orders.push({ frame: f, ship: ship, model: code, name: l.name || '', cust: h.customer_alias || h.customer_name || '',
                         no: String(no), qty: rem, per: fr[f], need: rem * fr[f], note: '', od: ymdStr(h.order_date), due: ymdStr(h.due_date) });
-        });
-      });
-    });
-    var items = (hist && hist.items) || {};
-    Object.keys(items).forEach(function (code) {
-      var sl = items[code].sales || [];
-      if (!sl.length) return;
-      var fr = framesOf(code, bom, memo);
-      var fs = Object.keys(fr);
-      if (!fs.length) return;
-      sl.forEach(function (x) {
-        var q = num(x.qty) || 0; if (!q) return;
-        fs.forEach(function (f) {
-          ships.push({ frame: f, ship: ymdStr(x.date), model: code, cust: x.customer || '', no: x.sales_no || '', qty: q, per: fr[f], need: q * fr[f], note: '' });
         });
       });
     });
@@ -534,7 +551,7 @@
         if (r.item !== item || r.proc !== '全周ゴム') return;
         for (var i = 0; i < N; i++) { var a = r.act[i], p = r.plan[i]; mk[i] += i < T ? (a || 0) : (a != null ? a : (p || 0)); }
       });
-      data.ships.forEach(function (x) { if (x.frame !== name || !x.ship) return; var i = dIdx[isoDay(x.ship)]; if (i != null && i < T) used[i] += x.need; });
+      data.ships.forEach(function (x) { if (x.frame !== name || !x.ship) return; var i = dIdx[isoDay(x.ship)]; if (i != null && i <= T) used[i] += x.need; });
       data.orders.forEach(function (o) {
         if (o.frame !== name) return;
         var d = o.ship, i;
@@ -548,7 +565,7 @@
       for (var i = 0; i < N; i++) {
         if (i < s0) continue;
         if (i === s0) s = fl.stock || 0;
-        s += mk[i] - (i < T ? used[i] : ord[i]) - (i === lateAt ? late : 0);
+        s += mk[i] - (i <= T ? used[i] : 0) - (i >= T ? ord[i] : 0) - (i === lateAt ? late : 0);   // 今日は、もう出た分と今日の注残の両方を引く
         stock[i] = s;
       }
       var stockAfter = s == null ? null : s - ordAfter, atp = new Array(N).fill(null), mn = stockAfter == null ? Infinity : stockAfter;

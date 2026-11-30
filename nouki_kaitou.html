@@ -254,12 +254,13 @@ async function loadAll() {
     /* 注残・出荷実績：FUJIN が 1 日 2 回作る item_history.json。型式→フレーム枚数：構成マスタ.csv。起点在庫：frame_stock.json */
     (async () => {
       const d = await smDrive();
-      const [hm, hist, bomBuf, stock] = await Promise.all([
+      const [hm, hist, bomBuf, stock, ship] = await Promise.all([
         gget(`/drives/${d}/root:/item_history.json?$select=lastModifiedDateTime`),
         gget(`/drives/${d}/root:/item_history.json:/content`),
         gget(`/drives/${d}/root:/${encodeURIComponent('構成マスタ.csv')}:/content`, 'buf'),
-        gget(`/drives/${d}/root:/frame_stock.json:/content`).catch(() => null)]);
-      S.auto = { histAt: hm.lastModifiedDateTime, hist, bomText: decodeText(bomBuf), stock };
+        gget(`/drives/${d}/root:/frame_stock.json:/content`).catch(() => null),
+        gget(`/drives/${d}/root:/ship_index.json:/content`).catch(() => null)]);
+      S.auto = { histAt: hm.lastModifiedDateTime, hist, bomText: decodeText(bomBuf), stock, ship };
     })().catch(e => { S.auto = null; S.errs.push('注残（FUJIN のデータ）を読めませんでした。工場の計画のファイルにある注残で出しています：' + e.message); })
   ];
   await Promise.all(jobs);
@@ -276,7 +277,7 @@ function applyAuto() {
   if (!S.FR || !S.auto || !S.FR.kanri || !S.FR.kanri.rows) return;
   try {
     const bom = NC.parseBom(S.auto.bomText, S.today);
-    const data = NC.ordersFromHistory(S.auto.hist, bom);
+    const data = NC.ordersFromHistory(S.auto.hist, bom, S.auto.ship);
     const cfg = NC.parseStockCfg(S.auto.stock);
     const list = cfg.length ? cfg : S.FR.frameOrder.map(n => ({ name: n, start: S.FR.frames[n].start, stock: S.FR.frames[n].stock0 }));
     const al = NC.buildAlloc(S.FR.kanri, list, data, S.today);
@@ -331,7 +332,7 @@ function afterLoad() {
   $('msg').innerHTML = S.errs.map(e => `<div class="err">⚠ ${esc(e)}</div>`).join('');
   $('msg').style.display = S.errs.length ? 'block' : 'none';
   const xl = S.sample ? '見本データ（架空）' : S.xlMeta ? `工場の計画 最終更新 <b>${esc(stamp(S.xlMeta.lastModifiedDateTime))}</b>${S.xlMeta.lastModifiedBy && S.xlMeta.lastModifiedBy.user ? '（' + esc(S.xlMeta.lastModifiedBy.user.displayName) + '）' : ''}` : '工場の計画：読めていません';
-  const note = S.sample ? '' : S.FR && S.FR.autoOrders ? `<span>注残・出荷実績 <b>${esc(stamp(S.auto.histAt))}</b> 時点（FUJIN・1日2回自動）</span><span>起点在庫 ${S.FR.stockSrc && S.FR.stockSrc !== 'file' ? esc(S.FR.stockSrc) + ' 入力' : '工場の計画のファイルから'}</span>` : S.FR && S.FR.note ? `<span>${esc(S.FR.note)}</span>` : '';
+  const note = S.sample ? '' : S.FR && S.FR.autoOrders ? `<span>注残 <b>${esc(stamp(S.auto.histAt))}</b> 時点（FUJIN・1日2回自動）</span>${S.auto.ship && S.auto.ship.generatedAt ? `<span>出荷実績 <b>${esc(stamp(S.auto.ship.generatedAt))}</b> 時点（毎時自動）</span>` : ''}<span>起点在庫 ${S.FR.stockSrc && S.FR.stockSrc !== 'file' ? esc(S.FR.stockSrc) + ' 入力' : '工場の計画のファイルから'}</span>` : S.FR && S.FR.note ? `<span>${esc(S.FR.note)}</span>` : '';
   const pl = S.PL ? `FUJIN 基準日 <b>${esc((S.PL.asOf || '').replace(/-/g, '/'))}</b>` : 'FUJIN：読めていません';
   $('srcInfo').innerHTML = `<span>フレーム：${xl}</span>${note}<span>ハンドル・キャスター：${pl}</span>`;
   $('reloadBtn').style.display = S.sample ? 'none' : '';
@@ -383,7 +384,7 @@ const OCOLS = [
   ['qty', '数量', o => o.qty, 'n'], ['per', '取数', o => o.per, 'n'], ['need', '必要数', o => (o.need != null ? o.need : o.qty * o.per), 'n'],
   ['due', '納期', o => (jdOf(o).due || 0) - 0], ['ship', '出荷予定日', o => (o.ship || 0) - 0], ['note', '備考', o => o.note || '']];
 const SCOLS = [
-  ['ship', '売上日', o => (o.ship || 0) - 0], ['no', '受注No', o => +NC.jno(o.no) || 0], ['cust', '得意先', o => o.cust], ['model', '型式', o => o.model],
+  ['ship', '出荷日', o => (o.ship || 0) - 0], ['no', '受注No', o => +NC.jno(o.no) || 0], ['cust', '得意先', o => o.cust], ['model', '型式', o => o.model],
   ['qty', '台数', o => o.qty, 'n'], ['per', '取数', o => o.per, 'n'], ['need', 'フレーム枚数', o => (o.need != null ? o.need : o.qty * o.per), 'n'], ['note', '備考', o => o.note || '']];
 function sortList(list, cols) {
   const c = cols.find(x => x[0] === S.sort.key); if (!c) return list;
@@ -410,7 +411,7 @@ function showShips(p, keepSort) {
   S.sheetPart = p; S.sheetKind = 'ship';
   const sum = p.ships.reduce((s, o) => s + (o.need != null ? o.need : o.qty * o.per), 0);
   const rows = sortList(p.ships, SCOLS).map(o => `<tr><td>${md(o.ship)}</td><td>${esc(o.no)}</td><td>${esc(o.cust)}</td><td>${esc(o.model)}</td><td class="n">${fmt(o.qty)}</td><td class="n">${fmt(o.per)}</td><td class="n">${fmt(o.need != null ? o.need : o.qty * o.per)}</td><td>${esc(o.note || '')}</td></tr>`).join('');
-  openSheet(`出荷実績：${p.label}`, `<div class="sub">${p.ships.length}件・フレーム 計 ${fmt(sum)}枚（SMILE の売上明細から）。見出しを押すと並び替えます。</div>
+  openSheet(`出荷実績：${p.label}`, `<div class="sub">${p.ships.length}件・フレーム 計 ${fmt(sum)}枚（SMILE の出荷明細から）。見出しを押すと並び替えます。</div>
     <div class="scroll"><table><thead><tr>${sortHead(SCOLS)}</tr></thead><tbody>${rows || '<tr><td colspan="8" class="sub">この日の出荷実績の明細がありません（出荷実績の明細が無い日です）</td></tr>'}</tbody></table></div>`);
 }
 function openSheet(t, h) { $('sTitle').textContent = t; $('sBody').innerHTML = h; $('sheet').classList.add('on'); }
@@ -547,7 +548,7 @@ function allocHtml() {
     const sl = a => a.slice(from, to);
     const rows = [
       ['＋完成（全周ゴム）', sl(f.make), '', null],
-      ['－出荷実績（売上）', sl(f.used), 'shp', null],
+      ['－出荷実績', sl(f.used), 'shp', null],
       ['－注残（出荷予定）', sl(f.order), 'ord', f.after ? f.after.order : null],
       ['＝見込み在庫', sl(f.stock), 'stk', f.after ? f.after.stock : null],
       ['新規で出せる枚数', sl(f.atp), 'atp', f.after ? f.after.atp : null]];
