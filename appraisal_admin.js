@@ -44,6 +44,7 @@
   function refreshFlags(state, attByKey, attendanceCopied) {
     const byKey = C.indexPeople(state.people);
     state.people.forEach(p => {
+      if (p.reviewerOnly) { p.flags = []; return; }     // 評価者だけの人（役員など）は考課されないので、チェックしない
       const k = C.personKey(p), att = attByKey ? attByKey[k] : null;
       const target = !p.decision || C.isTarget(p);
       const ctx = { attendanceCopied };

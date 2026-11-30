@@ -110,5 +110,12 @@ const C = globalThis.AppraisalCore, A = globalThis.AppraisalAdmin, Demo = global
   assert(!A.listAccessReady(st3.access));
   await assert.rejects(A.activate(store, st3, {}), e => e.issues[0].includes('リストの権限を整える'));
 
+  // 評価者だけの人は、勤怠を写したあとでもチェックが出ない
+  const st5 = A.stateFrom(await store.loadSettings(), '2026-summer');
+  st5.people.push({ code: 'M365-x', name: '見本 役員', site: '評価者のみ', dept: '', grade: '', reviewerOnly: true, account: { upn: 'kaicho' + D }, reviewerException: { reason: '役員' }, decision: { status: '対象外', reason: '評価者のみ', flagCodes: [] } });
+  A.refreshFlags(st5, await A.attendanceIndex(store, '2026-summer'), true);
+  assert.deepStrictEqual(st5.people.find(p => p.reviewerOnly).flags, []);
+  assert(!C.setupIssues(st5).some(m => m.includes('見本 役員')));
+
   console.log('ok appraisal flow');
 })().catch(e => { console.error(e); process.exit(1); });
