@@ -27,7 +27,7 @@
     const old = C.indexPeople(existing || []);
     const out = list.map(x => {
       const p = { code: String(x.社員番号 || '').trim(), name: String(x.氏名 || '').trim(), site: String(x.拠点 || '').trim(), dept: String(x.部署 || '').trim(),
-        grade: C.normGrade(x.等級) || String(x.等級 || ''), title: String(x.役職 || ''), joinDate: /^\d{4}-\d{2}-\d{2}$/.test(x.入社日 || '') ? x.入社日 : '',
+        grade: String(x.等級 || '').trim(), title: String(x.役職 || ''), joinDate: /^\d{4}-\d{2}-\d{2}$/.test(x.入社日 || '') ? x.入社日 : '',
         age: Number.isFinite(+x.年齢) && String(x.年齢).trim() !== '' ? +x.年齢 : null,
         bonusRatio: typeof x.支給率 === 'number' ? x.支給率 : null, bonusRatioReason: String(x.支給率の理由 || '') };
       const prev = old[C.personKey(p)];

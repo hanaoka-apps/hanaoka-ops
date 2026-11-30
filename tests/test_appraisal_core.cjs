@@ -29,6 +29,10 @@ assert.strictEqual(C.period('2026-spring'), null);
 
 // 等級・評価者
 assert.strictEqual(C.normGrade('ｍｇｒ３－１'), 'MGR3-1');
+assert.strictEqual(C.normGrade('専門R3-1'), 'R3-1');
+assert.strictEqual(C.normGrade('専任Ｒ３－１'), 'R3-1');
+assert.strictEqual(C.normGrade('MGR3-1/R3-1'), null, '2つ書いてあるときは決めない');
+assert(!C.canReview({ grade: '専門R3-1' }));
 assert(C.canReview({ grade: 'MGR4-2' }));
 assert(!C.canReview({ grade: 'R4-1' }), '専任職は評価者にしない');
 assert(!C.canReview({ grade: 'MGR2-1' }));
@@ -69,6 +73,10 @@ assert.strictEqual(att.months[2].state, '重複');
 assert.strictEqual(att.months[3].state, '明細なし');
 assert.strictEqual(att.complete, false);
 assert.strictEqual(att.totals.出勤日数, 20);
+assert.strictEqual(att.months[0].values.遅早回数, 0, '明細に無い項目は0（給与明細と同じ）');
+assert.strictEqual(att.months[0].values.有給残日数, null, '残高は無ければ空のまま');
+const odd = C.extractAttendance(me, ['2025-12'], { '2025-12': [{ 従業員コード: '20', _site: '本社', 内訳: { 勤怠_出勤日数: '20' } }] });
+assert.strictEqual(odd.months[0].values.出勤日数, null, '数字でない値は空');
 
 // 事前準備のチェック
 const prob = Object.assign({}, me, { joinDate: '2026-01-10' });

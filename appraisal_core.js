@@ -115,8 +115,10 @@
   const personKey = p => String(p.site || '').trim() + '-' + String(p.code || '').trim().replace(/^0+(?=\d)/, '');
   function normGrade(v) {
     const s = String(v || '').normalize('NFKC').replace(/[‐‑–—－]/g, '-').trim().toUpperCase();
-    const m = /^(MGR|R)([1-9])(?:-([1-9]))?$/.exec(s);
-    return m ? m[1] + m[2] + (m[3] ? '-' + m[3] : '') : null;
+    // 「専門R3-1」「専任R3-1」のような前置きは読み飛ばす（等級の表記が1つだけのときに限る）
+    const all = [...s.matchAll(/(?:^|[^A-Z0-9])(MGR|R)([1-9])(?:-([1-9]))?(?![A-Z0-9-])/g)].map(m => m[1] + m[2] + (m[3] ? '-' + m[3] : ''));
+    const uniq = [...new Set(all)];
+    return uniq.length === 1 ? uniq[0] : null;
   }
   const REVIEWER_GRADES = ['MGR3-1', 'MGR3-2', 'MGR4-1', 'MGR4-2', 'MGR5-1'];
   const canReview = p => !!p && REVIEWER_GRADES.includes(normGrade(p.grade));   // R の専任職は評価者にしない
@@ -185,7 +187,12 @@
       const hit = src.filter(r => String(r.従業員コード || '').replace(/^0+(?=\d)/, '') === code && (!r._site || !p.site || r._site === p.site));
       if (hit.length !== 1) return { ym, state: hit.length ? '重複' : '該当なし', values: null };
       const b = hit[0].内訳 || {}, values = {};
-      ATT_FIELDS.forEach(([src, key]) => { const v = b[src]; values[key] = typeof v === 'number' && Number.isFinite(v) ? v : null; });
+      // 給与の明細は 0 の項目を書かない（給与明細の画面も、無い項目は 0 として足している）。
+      // 本人の行が見つかった月だけ「無い＝0」にする。残高（有給残日数）は 0 と決められないので空のまま。数字でない値も空。
+      ATT_FIELDS.forEach(([src, key]) => {
+        const v = b[src];
+        values[key] = !(src in b) ? (SUM_SKIP.includes(key) ? null : 0) : typeof v === 'number' && Number.isFinite(v) ? v : null;
+      });
       return { ym, state: 'ok', values };
     });
     const totals = {};
