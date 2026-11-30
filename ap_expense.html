@@ -589,8 +589,8 @@ function openDupCmp(key,k){const g=(DUPX&&DUPX.key===key?DUPX:null)||dupGroups()
     ['請求No',o=>o.invNo||'—'],['登録番号',o=>o.regNo||'—'],['金額',o=>yen(o.amount)+' 円'],['科目',o=>mainAcOf(o)||'—']];
   const col=(o,other,side)=>`<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px"><table class="mt" style="font-size:12.5px">${F2.map(([l,fn])=>{const v=fn(o),df=v!==fn(other)&&l!=='受け付け'&&l!=='段';
       return `<tr><th style="white-space:nowrap;width:140px;vertical-align:top">${esc(l)}</th><td style="white-space:normal;${df?'background:var(--warn-l,#fff3dc);font-weight:700':''}">${esc(v)}</td></tr>`;}).join('')}</table>
-    <div class="pdf" id="dupcv${side}" style="height:calc(100vh - 360px);min-height:340px;margin:0;background:#525659;border-radius:6px;color:#fff;overflow:hidden;text-align:center;line-height:40px">読み込み中...</div>
-    <div style="display:flex;gap:8px">${o.done?'<span style="font-size:12px;color:var(--sub)">✔ 確定済み（対象外にするときは確定を戻してから）</span>':`<button data-dupoff="${o.id}" style="flex:1;padding:9px 16px;font-size:14px;font-weight:700;color:#fff;background:var(--up,#c0392b);border:0;border-radius:8px;cursor:pointer">🗑 こちらを対象外にする（重複）</button>`}<button data-dupgo="${o.id}">開く</button></div></div>`;
+    <div class="pdf" id="dupcv${side}" style="height:calc(100vh - 430px);min-height:300px;margin:0;background:#525659;border-radius:6px;color:#fff;overflow:hidden;text-align:center;line-height:40px">読み込み中...</div>
+    <div style="display:flex;gap:8px">${o.done?'<span style="font-size:12px;color:var(--sub)">✔ 確定済み（対象外にするときは確定を戻してから）</span>':`<button data-dupoff="${o.id}" style="flex:1;padding:9px 16px;font-size:14px;font-weight:700;color:#fff;background:var(--up,#c0392b);border:0;border-radius:8px;cursor:pointer">🗑 こちらを対象外にする（重複）</button>`}${o.done||other.done?'':`<button data-dupmg="${o.id}" title="1つの支払が2件に分かれて受け付けられたとき（申告書と納付書・表紙と明細など）。もう1件のファイルをこちらに寄せ、AI が全部のファイルで読み直します。もう1件は対象外（まとめた）になります" style="padding:9px 12px;font-weight:700">📎 こちらに1つにまとめる</button>`}<button data-dupgo="${o.id}">開く</button></div></div>`;
   dl.innerHTML=`<style>#dupCmp .pdf iframe,#dupCmp .pdf img{width:100%;height:100%;object-fit:contain;border:0}</style><div class="slipbox" style="width:min(1500px,100%)"><div style="display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)"><b>⇔ 重複かどうか並べて見る</b>
       ${g.l.length>2?`<span style="font-size:12px;color:var(--sub)">相手 ${g.l.length-1}件：</span>${g.l.slice(1).map((_,i)=>`<button data-dupk="${i+1}" class="${i+1===k?'on':''}" style="padding:1px 8px">${i+1}</button>`).join('')}`:''}
       <span style="font-size:12px;color:var(--sub)">色が付いている所が違います</span><span style="flex:1"></span><button id="dupcNo" title="同じ月に同じ金額の別の請求書（毎月の定額など）。この組を重複の一覧から外します">重複ではない</button><button id="dupcX">閉じる ✕</button></div>
@@ -600,6 +600,8 @@ function openDupCmp(key,k){const g=(DUPX&&DUPX.key===key?DUPX:null)||dupGroups()
   [a,b].forEach(async(o,side)=>{const path=pdfPaths(o)[0];const v0=$('dupcv'+side);if(!path){if(v0)v0.textContent='請求書の PDF がありません';return;}
     const u=await pdfUrlOf(path),v=$('dupcv'+side);if(v&&!dl.hidden)v.innerHTML=u?APDoc.view(u,path):'PDF を開けませんでした';});
   dl.querySelectorAll('[data-dupgo]').forEach(x=>x.onclick=()=>{close();st.tab='rev';st.step='all';openOne(x.dataset.dupgo);render();});
+  // 1つにまとめる（2026-11-30）：受付の「ほかの受付とまとめる」と同じ（mergeInto）。開いている側に寄せ、もう1件は対象外（まとめた）
+  dl.querySelectorAll('[data-dupmg]').forEach(x=>x.onclick=async()=>{const o=g.l.find(z=>z.id===x.dataset.dupmg),other=o===a?b:a;DUPX=null;close();await mergeInto(o,other);});
   dl.querySelectorAll('[data-dupoff]').forEach(x=>x.onclick=async()=>{const o=g.l.find(z=>z.id===x.dataset.dupoff),other=o===a?b:a;
     if(!confirm(`「${o.payee||o.title}」${yen(o.amount)} 円（${o.loc}・${o.round||''}）を対象外にします（重複）。\n\nもう1件（${other.loc}・${other.round||''}）は残ります。よろしいですか？`))return;
     try{await patchInv(o,toFields(L.inv,{'アーカイブフラグ':true,'アーカイブ理由':`重複（#${other.id} ${other.loc}と同じ）`}),{act:'対象外にした',memo:`重複（#${other.id} ${other.loc}と同じ）`,step:o.step});snack('対象外にしました');await loadAll();render();}
@@ -1488,7 +1490,8 @@ function mergeDialog(r){
   document.body.appendChild(w);
   w.onclick=e=>{if(e.target===w||e.target.closest('[data-mgx]')){w.remove();return;}const b=e.target.closest('[data-mg]');if(b){w.remove();mergeInto(r,c.find(x=>x.id===b.dataset.mg));}};}
 async function mergeInto(r,o){
-  if(!o||!confirm(`「${o.payee||o.title}」のファイルを「${r.payee||r.title}」に寄せて、1件の請求書にします。\n\n・AI が全部のファイルで読み直し、支払内容と仕訳を作り直します（直した仕訳は作り直されます）\n・「${o.payee||o.title}」は対象外（まとめた）にします`))return;
+  const nm=x=>`「${x.payee||x.title}」${yen(x.amount)} 円（${x.loc}・${fmtTime(x.at)} 受付）`;   /* 重複の組から来るときは名前が同じなので、金額・受け付けた時刻を添える */
+  if(!o||!confirm(`${nm(o)} のファイルを\n${nm(r)} に寄せて、1件の請求書にします。\n\n・AI が全部のファイルで読み直し、支払内容と仕訳を作り直します（直した仕訳は作り直されます）\n・${nm(o)} は対象外（まとめた）にします`))return;
   try{msg('まとめています...');
     const docs=[...new Set(pdfPaths(r).concat(pdfPaths(o)))];
     for(const l of r.lines)await gpatch(`/sites/${AP_SITE}/lists/${L.sl.id}/items/${l.id}/fields`,{[F(L.sl,'請求書ID')]:String(o.id)});   // 前の仕訳は相手の側へ（残す）
