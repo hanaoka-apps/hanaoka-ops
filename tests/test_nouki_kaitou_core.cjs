@@ -173,13 +173,18 @@ const bomCsv = '\uFEFF親品目ｺｰﾄﾞ\t子品目ｺｰﾄﾞ\tﾀﾞﾐｰ
   'SUBDA\t21061401000V\t0\t0\t\t\t\t1\t1\n' +
   'DAT2\t21061401000\t0\t0\t\t\t\t2\t1\n' +    // DA-T2 は DA 2 枚
   'DAT2\tOLD\t0\t0\t\t20200101\t\t1\t1\n' +      // 使用禁止は読まない
-  'DMBT3DX\t21062001000\t0\t0\t\t\t\t1\t1\n';
+  'DMBT3DX\t21062001000\t0\t0\t\t\t\t1\t1\n' +
+  'DMBT3DX\t21062002000\t0\t0\t\t\t\t2\t1\n' +   // トレーは構成マスタの取数で（BT3 は 2 枚）
+  'SMBT2\t21125001000\t0\t0\t\t\t\t1\t1\n' +
+  'SMBT2\t21114502000\t0\t0\t\t\t\t1\t1\n';
 const BOM = C.parseBom(bomCsv, new Date(2026, 10, 30));
 assert.deepEqual(BOM.UDALS, { SUBDA: 1 }); assert.equal(BOM.DAT2.OLD, undefined);
 assert.deepEqual(C.framesOf('UDALS', BOM), { DA: 1 });
 assert.deepEqual(C.framesOf('DAT2', BOM), { DA: 2 });
 assert.deepEqual(C.framesOf('DAT2/T', BOM), { DA: 2 });            // 末尾の /T は元の型式で
 assert.deepEqual(C.framesOf('DMBT3DX', BOM), { DL: 1, 'DMトレー': 2 });
+assert.deepEqual(C.framesOf('SMBT2', BOM), { SL: 1, 'SMトレー': 1 });
+assert.deepEqual(C.framesOf('DMBT2NOBOM', BOM), {});                // 構成に無ければ名前では数えない
 const hist = {
   sales_order_details: {
     '27001': { header: { shipment_date: '2026/11/27', due_date: '2026/11/27', order_date: '2026/11/10', customer_alias: '見本商事' }, lines: [{ code: 'UDALS', qty: 5, sold_qty: 2, remaining_qty: 3 }] },  // 期限切れ 3
