@@ -67,6 +67,9 @@ $LegacyRequestPath = Join-Path $SharedMastersPath '_regenerate_request.json'
 # EC売上の取込(type=import のジョブ)
 $ImportRoot        = Join-Path $SharedMastersPath '_rpa_import'
 $ImportAdminsPath  = Join-Path $QueueRoot 'ec_import_admins.json'
+# 取り込んだ注文の台帳(注文単位の二重取込を防ぐ。書くのはこの常駐スクリプトだけ。中身は得意先コードと注文番号・バッチ番号・日時だけ)
+$ImportedOrdersPath = Join-Path $QueueRoot 'state\ec_imported_orders.json'
+$ImportedOrdersKeepDays = 400
 # PADに渡す固定フォルダ(毎回同じ名前でファイルを置く。取込が終わったら中身は消す)
 $EcImportCurrentDir = 'C:\RPA\ec_import\current'
 # 動いている印(アプリ側の rpa_queue.js が、20分以上更新されていなければ「応答なし」と表示する)
@@ -786,6 +789,76 @@ function Test-ImportBatch([string]$BatchDir, [string]$BatchId, $Def) {
   return $problems
 }
 
+# ===== 取り込んだ注文の台帳(注文単位の二重取込の防止) =====
+# バッチ番号は取込ファイルの中身から作るので、選んだ注文が少しでも違うと別のバッチになり、バッチ番号の確認ではすり抜ける。
+# そこで、manifest の orders([{ cust: 得意先コード, id: 注文番号 }]。アプリが入れる)を台帳と照らし合わせ、1件でも取込済みなら SMILE に触らずに止める。
+# 依頼は1件ずつ順に処理するので、何人が同時に押しても、後の依頼はここで止まる。
+# orders が無い manifest(古いアプリ)は、今までどおり照合せずに通す。
+# 台帳には、SMILE の「実行」まで進んだ(または不明の)取込の注文を書く(done・partial。実行前に止まった failed は書かない)。
+# 形：{ "orders": { "<得意先コード>|<注文番号>": { "batchId": "ec-…", "at": "ISO8601" } } }。$ImportedOrdersKeepDays 日より古いものは消す
+function Get-ManifestOrderKeys($Manifest) {
+  if ($null -eq $Manifest -or -not ($Manifest.PSObject.Properties.Name -contains 'orders')) { return $null }
+  $keys = @()
+  foreach ($o in @($Manifest.orders)) {
+    if ($null -eq $o) { continue }
+    $id = ([string]$o.id).Trim(); $cust = ([string]$o.cust).Trim()
+    if (-not $id -or $id.Length -gt 64 -or $cust.Length -gt 32) { throw 'manifest の orders の形が正しくありません' }
+    $keys += "$cust|$id"
+  }
+  return ,@($keys | Select-Object -Unique)
+}
+function Read-ImportedOrders {
+  if (-not (Test-Path -LiteralPath $ImportedOrdersPath)) { return @{} }
+  $d = Read-JsonFile $ImportedOrdersPath   # 読めなければ例外(空として扱うと、二重取込を見逃すため)
+  $map = @{}
+  if ($d -and $d.orders) { foreach ($p in $d.orders.PSObject.Properties) { $map[$p.Name] = $p.Value } }
+  return $map
+}
+# 台帳にすでにある注文を返す(「#2636691(11/27 取込 ec-…)」の形の文字列の配列)
+function Find-ImportedOrders([string[]]$Keys) {
+  $map = Read-ImportedOrders
+  $hits = @()
+  foreach ($k in $Keys) {
+    if (-not $map.ContainsKey($k)) { continue }
+    $v = $map[$k]; $when = ''
+    try { $when = ([datetime]$v.at).ToString('M/d HH:mm') + ' ' } catch { }
+    $hits += ('#' + ($k -split '\|', 2)[1] + '(' + $when + '取込 ' + [string]$v.batchId + ')')
+  }
+  return $hits   # 呼ぶ側は @( ) で受ける(0件・1件でも配列になる)
+}
+function Add-ImportedOrders([string[]]$Keys, [string]$BatchId) {
+  if (-not $Keys -or $Keys.Count -eq 0) { return }
+  $map = @{}
+  try { $map = Read-ImportedOrders }
+  catch {
+    # 壊れた台帳は消さずに別の名前で残す(中身を人が確かめられるように)
+    $bak = "$ImportedOrdersPath.broken-" + (Get-Date).ToString('yyyyMMddHHmmss')
+    try { Copy-Item -LiteralPath $ImportedOrdersPath -Destination $bak -Force } catch { }
+    Write-Log "取込済みの注文の台帳を読めないため、作り直します(前の台帳は $(Split-Path $bak -Leaf) に残しました): $($_.Exception.Message)"
+  }
+  $now = Get-Date
+  $limit = $now.AddDays(-$ImportedOrdersKeepDays)
+  $out = [ordered]@{}
+  foreach ($k in ($map.Keys | Sort-Object)) {
+    $keep = $true
+    try { if ([datetime]$map[$k].at -lt $limit) { $keep = $false } } catch { }
+    if ($keep) { $out[$k] = $map[$k] }
+  }
+  foreach ($k in $Keys) { $out[$k] = [pscustomobject]@{ batchId = $BatchId; at = $now.ToString('o') } }
+  New-Item -ItemType Directory -Force -Path (Split-Path $ImportedOrdersPath -Parent) | Out-Null
+  $tmp = "$ImportedOrdersPath.tmp"
+  Write-JsonFile $tmp ([pscustomobject]@{ orders = [pscustomobject]$out })
+  Move-Item -LiteralPath $tmp -Destination $ImportedOrdersPath -Force   # 書き終えてから置き換える(途中で止まっても前の台帳は壊れない)
+  Write-Log "取込済みの注文の台帳に $($Keys.Count) 件を書きました($BatchId)"
+}
+# 今の取込の注文を台帳に書く。書けなくても取込の結果は変えない(ログに残す。台帳が無い間は、アプリ側の確認だけになる)
+function Save-ImportedOrders([string]$BatchId) {
+  $keys = $script:EcImportOrderKeys
+  if (-not $keys -or @($keys).Count -eq 0) { return }
+  try { Add-ImportedOrders @($keys) $BatchId; $script:EcImportOrderKeys = $null }
+  catch { Write-Log "エラー: 取込済みの注文の台帳に書けませんでした($BatchId): $($_.Exception.Message)" }
+}
+
 # executed = SMILEの「実行」を押したか。$false(押す前に止まった)の failed だけ、アプリが再実行を許す。
 # $true、または不明のとき(結果ファイルが出ない・旧形式)は、一部が入っているかもしれないので要確認(partial)で止める
 # $Executed が $null(押したか不明)のときは executed のキー自体を書かない(アプリは false 以外を要確認で止める)
@@ -872,6 +945,7 @@ function Invoke-EcImport($Def, $Request, $SmileCfg = $null) {
   $script:EcImportExecuted = $null     # SMILEの「実行」を押したか($null は不明)
   $script:EcImportFiles = @()          # ここまでの結果
   $script:EcImportAssign = $null       # 新しい納品先の番号の置き換え(Initialize-DeliveryAssignment)
+  $script:EcImportOrderKeys = $null    # manifest の注文(得意先コード|注文番号)。取込済みの注文の台帳に書く
   try {
     return (Invoke-EcImportCore $Def $Request $SmileCfg)
   } catch {
@@ -880,6 +954,7 @@ function Invoke-EcImport($Def, $Request, $SmileCfg = $null) {
     $out = $null
     try {
       if ($script:EcImportLaunched) {
+        Save-ImportedOrders $batchId   # どこまで入ったか不明なので、取込済みとして台帳に書く
         $text = "取込の途中で予期しないエラーが出ました。SMILEにどこまで入ったか不明です。SMILE を見て判断してください: $msg"
         Complete-ImportWithoutResult $batchId 'partial' $text $script:EcImportExecuted $script:EcImportFiles
         $out = [pscustomobject]@{ State = 'partial'; Message = $text }
@@ -941,6 +1016,19 @@ function Invoke-EcImportCore($Def, $Request, $SmileCfg) {
   # 3. 中身の確認(だめなら SMILE には触らない)
   $problems = @(Test-ImportBatch $batchDir $batchId $Def)
   if ($problems.Count -gt 0) { return (& $fail ('ファイル不整合: ' + ($problems -join ' / '))) }
+  # 3'. 注文単位の二重取込の確認(manifest に orders があるときだけ)。1件でも取込済みなら SMILE に触らない。
+  #     「取込済み」の言葉を入れる：アプリはこの失敗を「やり直せる」にせず、要確認で止める(EC.judgeImportResult)
+  try { $orderKeys = Get-ManifestOrderKeys (Read-JsonFile (Join-Path $batchDir 'manifest.json')) }
+  catch { return (& $fail ('ファイル不整合: ' + $_.Exception.Message)) }
+  if ($null -eq $orderKeys) { Write-Log "注文単位の二重取込の確認をしません: manifest に orders がありません(古いアプリからの依頼)" }
+  else {
+    try { $hits = @(Find-ImportedOrders $orderKeys) }
+    catch { return (& $fail ('取込済みの注文の台帳(_rpa_queue\state\ec_imported_orders.json)を読めないため、取り込みません(SMILEには触っていません): ' + $_.Exception.Message)) }
+    if ($hits.Count -gt 0) {
+      return (& $fail ('取込済みの注文が含まれているため、取り込みませんでした(SMILEには触っていません)：' + ($hits -join '、') + '。別の人が先に取り込んだ可能性があります。SMILE を見て判断してください'))
+    }
+    $script:EcImportOrderKeys = $orderKeys
+  }
   # 3a. 新しい納品先の仮の番号(N00001 など)を、SMILEで空いている番号に置き換える(manifest の確認は置き換える前のファイルで済ませた)。
   #     置き換えたファイルは取込フォルダの assigned\ に置く(done / failed に一緒に残る)。仮の番号が残っていたら SMILE に進まない
   try { $script:EcImportAssign = Initialize-DeliveryAssignment $batchDir $Def }
@@ -1048,6 +1136,8 @@ function Invoke-EcImportCore($Def, $Request, $SmileCfg) {
   if (-not $stop) { $state = 'done'; $message = ''; $executed = $true }
   elseif ($executed) { $state = 'partial'; $message = $stopMessage }
   else { $state = 'failed'; $message = $stopMessage }
+  # SMILE の「実行」まで進んだ(または不明の)取込は、注文を台帳に書く(次の依頼で同じ注文を止めるため)。結果ファイルより先に書く
+  if ($executed) { Save-ImportedOrders $batchId }
   Write-ImportResult $batchDir $batchId $state $message $files $startedAt $executed | Out-Null
   Move-ImportBatch $batchId $(if ($state -eq 'done') { 'done' } else { 'failed' })
   return [pscustomobject]@{ State = $state; Message = $message }

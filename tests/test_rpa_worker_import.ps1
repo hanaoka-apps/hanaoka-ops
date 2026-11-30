@@ -14,6 +14,7 @@ $T = Join-Path $Scratch 'sm'; if (Test-Path $T) { Remove-Item $T -Recurse -Force
 New-Item -ItemType Directory -Force -Path (Join-Path $T '_rpa_queue\pending'), (Join-Path $T '_rpa_import') | Out-Null
 $ImportRoot = Join-Path $T '_rpa_import'; $QueueRoot = Join-Path $T '_rpa_queue'; $PendingDir = Join-Path $QueueRoot 'pending'
 $ImportAdminsPath = Join-Path $QueueRoot 'ec_import_admins.json'
+$ImportedOrdersPath = Join-Path $QueueRoot 'state\ec_imported_orders.json'; $ImportedOrdersKeepDays = 400
 $EcImportCurrentDir = Join-Path $Scratch 'current'
 $LogPath = Join-Path $Scratch 'test.log'; $KeepDays = 30
 [System.IO.File]::WriteAllText($ImportAdminsPath, '{"admins":["Admin@Example.com"]}', (New-Object System.Text.UTF8Encoding $false))

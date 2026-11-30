@@ -307,6 +307,13 @@ t('取込バッチ：中身が同じなら同じ番号、違えば別の番号�
   assert.deepStrictEqual(x.manifest.files.map(f => [f.name, f.rows, f.sha256.length]), [['nouhin.txt', 1, 64], ['juchu.txt', 3, 64]]);
   assert.strictEqual(x.manifest.requestedBy, 'u@example.com');
 });
+t('取込バッチ：orders（得意先コードと注文番号）を manifest に入れる。バッチ番号は変わらない・無ければ入れない', () => {
+  const a = { name: 'juchu.txt', rows: 3, bytes: EC.encodeUtf16('a\r\n') };
+  const x = EC.buildImportBatch([a], 'u@example.com', '2026-10-20T01:00:00Z'), y = EC.buildImportBatch([a], 'u@example.com', '2026-10-20T01:00:00Z', { orders: [{ cust: '599801', id: 9001, name: '架空' }] });
+  assert.strictEqual(x.batchId, y.batchId);
+  assert.ok(!('orders' in x.manifest));
+  assert.deepStrictEqual(y.manifest.orders, [{ cust: '599801', id: '9001' }]);   // 得意先コードと注文番号だけ（ほかの項目は入れない）
+});
 
 // 取込ファイルと同じ流れで「取り込むはずだった内容」と、SMILE が出力するはずの CSV を作る
 function importFixture() {
