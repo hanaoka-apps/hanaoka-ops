@@ -1222,14 +1222,14 @@
   };
 
   // 担当者への報告（Teams）の本文。件数・注文番号・受注№・出荷予定日・要確認とその理由・アプリのURLだけ（住所・電話・お客様名は入れない）。
-  // opt = { batchId, counts:{slips, fresh}, orders:[{name, juchuNo, shipDate, status:'confirm'|'check'|'exported', diffs, message}], url, maxChars }
+  // opt = { title, batchId, counts:{slips, fresh}, orders:[{name, juchuNo, shipDate, status:'confirm'|'check'|'exported', diffs, message}], url, maxChars }
   // 戻り値＝文字列の配列（長いときは maxChars ごとに分ける）
   EC.buildReport = function (opt) {
     var orders = opt.orders || [], max = opt.maxChars || 3000;
     var okList = orders.filter(function (o) { return o.status !== 'check'; }), ngList = orders.filter(function (o) { return o.status === 'check'; });
     var wd = ['日', '月', '火', '水', '木', '金', '土'];
     var md = function (s) { return s ? s.slice(5).replace('-', '/') + '(' + wd[EC.weekday(s)] + ')' : '（未定）'; };
-    var lines = ['【EC売上】SMILEへの取込と突合の結果（' + opt.batchId + '）',
+    var lines = ['【' + (opt.title || 'EC売上') + '】SMILEへの取込と突合の結果（' + opt.batchId + '）',   // title：アプリの名前（設定 rpaImport.reportTitle。ふるさと納税など）
       '取込 ' + ((opt.counts && opt.counts.slips) || orders.length) + '件／一致 ' + okList.length + '件／要確認 ' + ngList.length + '件／納品先の新規 ' + ((opt.counts && opt.counts.fresh) || 0) + '件', ''];
     if (okList.length) {
       lines.push('■ 一致（確認OKは、アプリの画面で行ってください）');

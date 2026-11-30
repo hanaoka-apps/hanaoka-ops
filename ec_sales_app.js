@@ -1287,6 +1287,18 @@ async function readImportResult(id) {
   }
   return null;
 }
+// 専用機の「完了」の印が届いても、result.json は OneDrive の同期が遅れてまだ見えないことがある（2026-11-27 に5秒差で「見つかりません」になった）。
+// 見つからないときは、すぐに要確認にせず、しばらく（rpaImport.resultWaitSeconds。既定180秒）読み直してから判断する
+const resultWaiting = new Set();
+async function readImportResultWait(imp) {
+  const until = Date.now() + (RI().resultWaitSeconds || 180) * 1000;
+  for (let n = 0; ; n++) {
+    const r = await readImportResult(imp.batchId);
+    if (r || Date.now() >= until) return r;
+    if (!n) { imp.message = '取込は終わりました。取込の結果ファイルが届くのを待っています…'; saveImp(imp); }
+    await new Promise(res => setTimeout(res, 10000));
+  }
+}
 function setOrders(imp, status, extra) {
   imp.orderIds.forEach(id => {
     const r = store.orders[id]; if (!r) return;
@@ -1295,7 +1307,11 @@ function setOrders(imp, status, extra) {
   });
 }
 async function finishImport(imp, s) {
-  const r = await readImportResult(imp.batchId), j = EC.judgeImportResult(r);
+  if (resultWaiting.has(imp.batchId)) return;   // 待っている間に、同じ取込の完了をもう一度受け取ったとき
+  resultWaiting.add(imp.batchId);
+  let r;
+  try { r = await readImportResultWait(imp); } finally { resultWaiting.delete(imp.batchId); }
+  const j = EC.judgeImportResult(r);
   imp.result = r ? { state: r.state, message: r.message || '', files: r.files || [], retries: r.retries || 0 } : null;
   imp.assigned = (r && Array.isArray(r.assigned)) ? r.assigned : [];   // 専用機が決めた本当の納品先コード [{ customer, temp, code }]（無い旧形式は空）
   imp.retries = (r && r.retries) || 0;
@@ -1306,7 +1322,8 @@ async function finishImport(imp, s) {
     imp.phase = 'failed'; imp.message = j.message; delete imp.expected; setOrders(imp, 'ok', { importBy: undefined, importAt: undefined });
     pushMany(imp.orderIds, '取込結果', () => '取り込めませんでした（やり直せます）：' + j.message);
   } else {                              // 一部だけ入った・結果不明 → 再取込はさせず、SMILE を見て判断
-    imp.phase = 'check'; imp.message = j.message; delete imp.expected;
+    // 結果ファイルが無いときだけは期待値を残す（あとで「結果を読み直す」から突合できるように。閉じると消す）
+    imp.phase = 'check'; imp.message = j.message; if (r) delete imp.expected;
     setOrders(imp, 'check', { checkMessage: j.message, diffs: [] });
     pushMany(imp.orderIds, '取込結果', () => '要確認：' + j.message);
   }
@@ -1314,6 +1331,47 @@ async function finishImport(imp, s) {
   imp.reportDir = 'failed';
   save(); render();
   sendReport(imp, false);
+}
+// 「結果を読み直す」：結果ファイルが見つからずに要確認になった取込（imp.result が無い）を、あとから進める。取込はやり直さない（SMILE の確認用ファイルを読むだけ）。
+//   結果が「完了」なら：期待値が残っていれば、ふだんと同じ突合へ進む。残っていない（この修正より前の取込）ときは、受注№・税抜合計だけの簡易の照合をする
+async function rereadImportResult(id) {
+  const imp = store.imports[id];
+  if (!imp || imp.phase !== 'check' || imp.result || !canImport()) return;
+  let r;
+  try { await rpaReady(); r = await readImportResult(id); } catch (e) { alert('結果ファイルを読めませんでした。\n' + e.message); return; }
+  if (!r) { alert('結果ファイルはまだ見つかりません。しばらくしてから、もう一度押してください。'); return; }
+  const j = EC.judgeImportResult(r);
+  imp.result = { state: r.state, message: r.message || '', files: r.files || [], retries: r.retries || 0 };
+  imp.assigned = Array.isArray(r.assigned) ? r.assigned : [];
+  imp.retries = r.retries || 0;
+  if (r.finishedAt) imp.importFinishedAt = r.finishedAt;
+  if (j.kind !== 'done') {   // 失敗・一部だけ：理由を出して要確認のまま（SMILE を見て判断）
+    delete imp.expected; imp.message = j.message;
+    setOrders(imp, 'check', { checkMessage: j.message, diffs: [] });
+    pushMany(imp.orderIds, '取込結果', () => '結果ファイルを読み直し：要確認：' + j.message);
+    save(); render(); return;
+  }
+  if (imp.expected) {
+    imp.phase = 'verify'; imp.message = ''; setOrders(imp, 'waiting', { checkMessage: undefined });
+    pushMany(imp.orderIds, '取込結果', () => '結果ファイルを読み直し：取込完了。SMILE との突合待ち');
+    saveImp(imp); trackVerify(id); return;
+  }
+  let idx;
+  try { idx = JSON.parse((await fetchCsv(CONF.files.index)).text); } catch (e) { alert('SMILE の確認用ファイルを読めませんでした。\n' + e.message); return; }
+  if (!(Date.parse(idx.generatedAt) >= Date.parse(imp.importFinishedAt))) { alert('SMILE の確認用ファイルが取込より古いため、照合できません。「SMILEの最新を取り込む」のあとで、もう一度押してください。'); return; }
+  const objs = EC.indexObjects(idx.orders);
+  let ok = 0, ng = 0;
+  imp.orderIds.forEach(oid => {
+    const rec = store.orders[oid]; if (!rec || rec.status !== 'check') return;
+    const v = EC.lightVerify(rec, oid, objs);
+    rec.matchedAt = new Date().toISOString(); if (v.juchuNo) rec.juchuNo = v.juchuNo; if (v.shipDate && !rec.shipDate) rec.matchedShip = v.shipDate;
+    if (v.status === 'ok') { ok++; rec.status = 'confirm'; delete rec.diffs; delete rec.checkMessage; }
+    else { ng++; rec.diffs = v.diffs.slice(0, 40); rec.checkMessage = v.status === 'missing' ? 'SMILE の確認用ファイルに見つかりません。SMILE を見て判断してください' : '簡易の照合（受注№・税抜合計）で違いがありました。SMILE を見て判断してください'; }
+    queuePush(oid, '突合結果', v.status === 'ok' ? '一致（SMILE受注№ ' + v.juchuNo + '）※結果ファイルを読み直して、簡易に照合（受注№・税抜合計）' : '要確認：' + rec.checkMessage);
+  });
+  imp.summary = { ok, ng }; imp.phase = EC.importPhase(imp, store.orders);
+  imp.message = ng ? ng + '件は簡易の照合で確認できませんでした。注文をクリックして、SMILE を見て判断してください' : '';
+  save(); recompute(); render();
 }
 
 async function trackVerify(id) {
@@ -1459,6 +1517,7 @@ function renderImportPanel() {
       (sum ? '<span>' + esc(sum) + '</span>' : '') + (i.message ? '<span class="' + (['failed', 'check', 'verifyFailed'].includes(i.phase) ? 'bad' : 'muted') + '">' + esc(i.message) + '</span>' : '') + reportHtml(i) +
       '<div class="grow"></div>' + (i.phase === 'confirm' && live.confirm && isAdmin ? '<button class="btn sm" data-impconfirm="' + esc(i.batchId) + '">確認待ち ' + live.confirm + '件をまとめて確認OK</button>' : '') +
       (i.phase === 'verifyFailed' && canImport() ? '<button class="btn sec sm" data-impverify="' + esc(i.batchId) + '">突合だけやり直す</button>' : '') +
+      (i.phase === 'check' && !i.result && canImport() ? '<button class="btn sec sm" data-impreread="' + esc(i.batchId) + '" title="取込はやり直しません。専用機の結果ファイルを読み直して、SMILE と突き合わせます">結果を読み直す</button>' : '') +
       (fin || i.phase === 'verifyFailed' ? '<button class="btn sec sm" data-impclose="' + esc(i.batchId) + '">閉じる</button>' : '') + '</div>';
   }).join('');
 }
@@ -1508,7 +1567,7 @@ async function sendReport(imp, force) {
     await rpaReady();
     const marker = RI().importDir + '/' + (imp.reportDir || 'done') + '/' + imp.batchId + '/reported.json';
     if (!force && await RpaQueue.exists(marker)) { imp.report = Object.assign({}, imp.report, { state: 'sent' }); markReported(imp); saveImp(imp); return; }
-    const parts = EC.buildReport({ batchId: imp.batchId, counts: imp.counts, orders: reportOrders(imp), url: location.origin + location.pathname, maxChars: RI().reportMaxChars || 3000 });
+    const parts = EC.buildReport({ title: RI().reportTitle, batchId: imp.batchId, counts: imp.counts, orders: reportOrders(imp), url: location.origin + location.pathname, maxChars: RI().reportMaxChars || 3000 });
     imp.report = { state: 'requested', at: new Date().toISOString() }; saveImp(imp);
     await RpaQueue.writeFile(marker, JSON.stringify({ batchId: imp.batchId, at: imp.report.at, by: account && account.username }), 'application/json');   // 先に印（二重投稿を防ぐ）
     const req = await RpaQueue.request(RI().jobReport, { app: 'EC売上（報告）', requestedBy: account && account.username, batchId: imp.batchId, params: EC.reportParams({ batchId: imp.batchId, parts, requestedBy: imp.requestedBy || (account && account.username), requestedByName: imp.requestedByName || (account && account.name) }) });   // 取込を依頼した人へのメンション（メールの形でなければ付けない）
@@ -2272,7 +2331,8 @@ document.addEventListener('click', async e => {
     return;
   }
   if (d.try) { $('try-name').value = d.try; tryName(d.try); return; }
-  if (d.impclose) { store.imports[d.impclose].dismissed = true; save(); renderImportPanel(); renderOutbarIfOrders(); return; }
+  if (d.impreread) { rereadImportResult(d.impreread); return; }
+  if (d.impclose) { store.imports[d.impclose].dismissed = true; delete store.imports[d.impclose].expected; save(); renderImportPanel(); renderOutbarIfOrders(); return; }
   if (d.impverify) { retryVerify(d.impverify); return; }
   if (d.impconfirm) { const imp = store.imports[d.impconfirm]; if (imp) confirmBulk(confirmWaitingIds(imp.orderIds)); return; }
   if (d.impreport) { const imp = store.imports[d.impreport]; if (imp && isAdmin) sendReport(imp, true); return; }
