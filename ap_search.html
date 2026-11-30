@@ -52,6 +52,15 @@ mark{background:#fff1a8;color:inherit;padding:0}
 #det .mt th{width:120px;background:none;position:static}#det .mt td{white-space:normal}
 #det .pdf{height:62vh;min-height:360px;background:#525659;border-radius:6px;color:#fff;overflow:hidden;text-align:center;line-height:40px}
 #det .pdf iframe,#det .pdf img{width:100%;height:100%;object-fit:contain;border:0}
+.karte{margin:0 0 12px;padding:12px 14px;background:#fafbfd;border:1px solid var(--line);border-radius:10px}
+.karte .kh{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:8px}.karte .kh b{font-variant-numeric:tabular-nums}
+.karte .kg{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) minmax(0,1.1fr);gap:16px}
+@media (max-width:1100px){.karte .kg{grid-template-columns:1fr}}
+.karte h4{margin:0 0 6px;font-size:12.5px;color:var(--sub)}
+.karte .kr{display:flex;gap:6px;flex-wrap:wrap;align-items:baseline;margin:3px 0}.karte .k2{font-size:12px;color:var(--sub);width:48px;flex:none}
+.kv{display:inline-block;background:#fff;border:1px solid var(--line);border-radius:999px;padding:0 9px;font-size:12.5px}
+.hist.kh2{height:90px}.hist i.z{background:#d9dde6;opacity:1}
+.karte table.ki td{padding:4px 6px;font-size:12.5px}.karte table.ki{background:#fff}
 .hist{display:flex;gap:3px;align-items:flex-end;height:60px;margin-top:6px}.hist i{flex:1;background:var(--pri);opacity:.75;border-radius:2px 2px 0 0;min-height:2px}
 #snackbar{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#323232;color:#fff;padding:10px 20px;border-radius:6px;font-size:13px;display:none;z-index:99;white-space:pre-wrap}
 #login-view{display:none;padding:60px 16px;text-align:center}
@@ -153,7 +162,9 @@ function jstDate(x){if(!x)return '';const s=String(x);if(/T\d/.test(s)&&/Z|[+-]\
 const docsOf=s=>String(s||'').split(/[\r\n;]+/).map(t=>t.trim()).filter(Boolean);
 
 // ---------- 読む・組み立てる ----------
-let R=[];   // 探す行（1件＝1つの支払）
+let R=[],VBANK={code:{},name:{}};   // 探す行（1件＝1つの支払）・振込先マスタ（カルテの「振込先」）
+// 手段の名前（2026-11-30）：経費は「総合振込」、仕入は「振込」と書いているので「振込」にそろえる
+const mnorm=m=>{const t=String(m||'').trim();return t==='総合振込'?'振込':t;};
 async function reload(){msg('読み込み中...');
   try{await resolveLists();const q=o=>o.id?fetchAll(o.id):Promise.resolve([]);
     const [inv,sp,pi,sl,sq,vb]=await Promise.all([q(L.inv),q(L.sp),q(L.pi),q(L.sl),loadSq(),q(L.vb).catch(()=>[])]);
@@ -184,8 +195,11 @@ function build(inv,sp,pi,sl,sq,vb){
   const G={};sq.forEach(r=>{const d=ds(r['取引日']),p=r['取引先名']||'';if(!d&&!p)return;const k=d+'|'+p;(G[k]=G[k]||{k:'請求Quick',id:'sq:'+k,date:d,ym:d.slice(0,7),round:'',payee:p,code:'',amount:0,loc:'',dept:'',invNo:'',regNo:'',docs:[],pays:[],state:'支払済',lines:[]});
     const g=G[k],a=+String(r['金額（税込）']||r['金額(税込)']||'0').replace(/[,円]/g,'')||0;g.amount+=a;if(!g.dept)g.dept=r['負担部門名']||'';g.lines.push({ac:r['勘定科目名'],memo:r['備考'],tek:r['内訳名'],amt:a,dept:r['負担部門名']});});
   out.push(...Object.values(G));
+  const BK={},BB={};(vb||[]).forEach(x=>{const o={bank:v(L.vb,x,'銀行名'),branch:v(L.vb,x,'支店名'),type:v(L.vb,x,'口座区分'),holder:v(L.vb,x,'口座名義カナ'),use:v(L.vb,x,'口座用途'),on:v(L.vb,x,'有効フラグ')!==false};if(!o.bank)return;
+    const c=String(v(L.vb,x,'仕入先コード')||'').trim(),n=bn(v(L.vb,x,'仕入先名')||x.f.Title);if(c)(BK[c]=BK[c]||[]).push(o);if(n)(BB[n]=BB[n]||[]).push(o);});
+  VBANK={code:BK,name:BB};
   const KN={},KB={};(vb||[]).forEach(x=>{const k=nq(v(L.vb,x,'口座名義カナ'));if(!k)return;const c=String(v(L.vb,x,'仕入先コード')||'').trim(),n=bn(v(L.vb,x,'仕入先名')||x.f.Title);if(c)KN[c]=k;if(n)KB[n]=k;});
-  out.forEach(r=>{r.kana=KN[r.code]||KB[bn(r.payee)]||'';r.methods=[...new Set(r.pays.map(p=>p.m).filter(Boolean))];r.bn=bn(r.payee);
+  out.forEach(r=>{r.pays.forEach(p=>{p.m=mnorm(p.m);});r.kana=KN[r.code]||KB[bn(r.payee)]||'';r.methods=[...new Set(r.pays.map(p=>p.m).filter(Boolean))];r.bn=bn(r.payee);
     r.hay=nq([r.payee,r.kana,r.code,r.invNo,r.regNo,r.dept,r.loc,...r.lines.map(l=>[l.ac,l.memo,l.tek].join(' ')),...(r.ivs||[]).map(i=>i.name)].join(' '));});
   return out.sort((a,b)=>String(b.date).localeCompare(String(a.date))||b.amount-a.amount);}
 
@@ -224,13 +238,7 @@ function hl(s){const T=tokens().filter(t=>t.s);let h=esc(s);if(!T.length)return 
 function contentOf(r){if(r.k==='仕入')return `仕入 税込 ${yen(r.smile.incl)}${r.ivs.length?`・請求書 ${r.ivs.length}枚`:''}`;
   const l=r.lines.slice(0,2).map(l=>[l.ac,l.memo||l.tek].filter(Boolean).join('：')).join(' ／ ');return l+(r.lines.length>2?` ほか${r.lines.length-2}行`:'');}
 function draw(){const a=base(),tot=a.reduce((t,r)=>t+r.amount,0),show=a.slice(0,st.lim);
-  let vs='';
-  if(st.vendor&&a.length){   // 支払先で絞ったとき：前回・月ごと（第2弾のカルテの入り口）
-    const by={};a.forEach(r=>{if(r.ym)by[r.ym]=(by[r.ym]||0)+r.amount;});const yms=Object.keys(by).sort().slice(-12),mx=Math.max(...yms.map(k=>by[k]),1);
-    const last=a[0],prev=a.find(r=>r.date<last.date);
-    vs=`<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-end;margin:0 0 10px;padding:10px 12px;background:#fafbfd;border:1px solid var(--line);border-radius:8px">
-      <div><div class="s">いちばん新しい支払</div><b>${esc(last.date)}　${yen(last.amount)} 円</b>${prev?`<div class="s">その前 ${esc(prev.date)}　${yen(prev.amount)} 円（差 ${last.amount-prev.amount>=0?'+':''}${yen(last.amount-prev.amount)}）</div>`:''}</div>
-      <div style="flex:1;min-width:220px"><div class="s">月ごと（直近 ${yms.length}か月）</div><div class="hist">${yms.map(k=>`<i style="height:${Math.round(by[k]/mx*100)}%" title="${esc(k)}　${yen(by[k])} 円"></i>`).join('')}</div><div class="s" style="display:flex;justify-content:space-between"><span>${esc(yms[0]||'')}</span><span>${esc(yms[yms.length-1]||'')}</span></div></div></div>`;}
+  let vs=st.vendor?karteHtml():'';
   $('res').innerHTML=`<div class="sum"><span><b>${a.length.toLocaleString()}</b> 件</span><span>合計 <b>${yen(tot)}</b> 円</span><span class="s">支払日の新しい順。支払先の名前を押すと、その支払先だけにします。行を押すと中身</span></div>${vs}
     ${a.length?`<div class="tbl"><table><tr><th>支払日</th><th>種類</th><th>支払先</th><th class="n">金額</th><th>内容</th><th>手段</th><th>状態</th><th></th></tr>
     ${show.map(r=>`<tr class="r ${st.sel===r.id?'on':''}" data-r="${esc(r.id)}"><td>${esc(r.date||'—')}<div class="s">${r.k==='請求Quick'?'':esc(r.round?r.round+'払い':'')}</div></td><td><span class="kd kd-${r.k}">${r.k}</span>${r.loc?`<div class="s">${esc(r.loc)}</div>`:''}</td>
@@ -239,8 +247,47 @@ function draw(){const a=base(),tot=a.reduce((t,r)=>t+r.amount,0),show=a.slice(0,
       <td>${r.k==='請求Quick'?'<span class="s">請求Quick</span>':`<span class="st st-${r.state}">${r.state}</span>`}</td><td>${r.docs.length?'📄':''}</td></tr>`).join('')}</table></div>
     ${a.length>show.length?`<div style="text-align:center;margin-top:8px"><button id="more">ほか ${(a.length-show.length).toLocaleString()} 件を出す</button></div>`:''}`
     :`<div class="s" style="padding:16px;text-align:center">見つかりません。期間を「全部」にする・条件を減らすと出るかもしれません</div>`}`;
-  $('res').querySelectorAll('[data-r]').forEach(tr=>tr.onclick=e=>{const p=e.target.closest('[data-v]');if(p){const r=R.find(z=>z.id===p.dataset.v);st.vendor=r.bn;st.vname=String(r.payee).replace(/[（(][^）)]*[）)]/g,'').trim()||r.payee;st.lim=200;drawFilters();draw();return;}openDet(tr.dataset.r);});
-  if($('more'))$('more').onclick=()=>{st.lim+=300;draw();};}
+  $('res').querySelectorAll('[data-r]').forEach(tr=>tr.onclick=e=>{const p=e.target.closest('[data-v]');if(p){const r=R.find(z=>z.id===p.dataset.v);st.kAll=false;st.vendor=r.bn;st.vname=String(r.payee).replace(/[（(][^）)]*[）)]/g,'').trim()||r.payee;st.lim=200;drawFilters();draw();return;}openDet(tr.dataset.r);});
+  if($('more'))$('more').onclick=()=>{st.lim+=300;draw();};
+  $('res').querySelectorAll('[data-kr]').forEach(tr=>tr.onclick=()=>openDet(tr.dataset.kr));
+  if($('kAll'))$('kAll').onclick=()=>{st.kAll=true;draw();};}
+
+// ---------- 支払先のカルテ ----------
+//   推移（月ごと・直近24か月）・いつもの（手段・支払回・部門・科目・振込先）・請求書の一覧。絞り込み（期間・種類…）に関係なく、その支払先の全部から作る
+function karteHtml(){const V=R.filter(r=>r.bn===st.vendor);if(!V.length)return '';
+  const now=new Date(),ymOf=d=>d.getFullYear()+'/'+String(d.getMonth()+1).padStart(2,'0');
+  const by={};V.forEach(r=>{const k=r.ym||String(r.date).slice(0,7);if(ymOk(k))by[k]=(by[k]||0)+r.amount;});
+  const ks=Object.keys(by).sort(),last=ks[ks.length-1]||ymOf(now),[ly,lm]=last.split('/').map(Number);
+  const yms=[];for(let i=23;i>=0;i--)yms.push(ymOf(new Date(ly,lm-1-i,1)));
+  const first=yms.findIndex(k=>by[k]);const show=first<0?yms.slice(-12):yms.slice(Math.min(first,12));
+  const mx=Math.max(...show.map(k=>by[k]||0),1),y12=yms.slice(-12).map(k=>by[k]||0),n12=y12.filter(x=>x).length;
+  const paid=V.filter(r=>r.date).sort((a,b)=>String(b.date).localeCompare(String(a.date))),l0=paid[0],l1=paid.find(r=>r.date<(l0||{}).date);
+  const share=(fn,w)=>{const c={};let t=0;V.forEach(r=>{[].concat(fn(r)).filter(Boolean).forEach(k=>{const x=w?w(r,k):1;c[k]=(c[k]||0)+x;t+=x;});});
+    return Object.entries(c).sort((a,b)=>b[1]-a[1]).slice(0,4).map(([k,x])=>`<span class="kv">${esc(k)} <b>${t?Math.round(x/t*100):0}%</b></span>`).join('')||'<span class="s">—</span>';};
+  const mAmt=(r,m)=>r.pays.filter(p=>p.m===m).reduce((t,p)=>t+(+p.a||0),0)||r.amount;
+  const acs=share(r=>r.lines.map(l=>l.ac).filter(Boolean)),code=(V.find(r=>r.code)||{}).code||'';
+  const bks=(code&&VBANK.code[code])||VBANK.name[st.vendor]||[];
+  const inv=[];V.forEach(r=>{if(r.k==='仕入')(r.ivs||[]).forEach(i=>inv.push({r,date:r.date,no:i.no,amt:i.amt,doc:i.docs.length,t:i.loc+'の請求書'}));
+    else if(r.k==='経費')inv.push({r,date:r.date,no:r.invNo,amt:r.amount,doc:r.docs.length,t:(r.lines[0]&&(r.lines[0].memo||r.lines[0].ac))||''});});
+  inv.sort((a,b)=>String(b.date).localeCompare(String(a.date)));const il=st.kAll?inv:inv.slice(0,10);
+  const kinds=[...new Set(V.map(r=>r.k))];
+  return `<div class="karte">
+    <div class="kh"><b style="font-size:16px">${esc(st.vname)}</b>${code?`<span class="s">${esc(code)}</span>`:''}${kinds.map(k=>`<span class="kd kd-${k}">${k}</span>`).join('')}<span style="flex:1"></span>
+      <span class="s">全部で <b>${V.length}</b> 件・<b>${yen(V.reduce((t,r)=>t+r.amount,0))}</b> 円</span><span class="s">直近12か月：${n12}か月に支払・月平均 <b>${yen(n12?y12.reduce((t,x)=>t+x,0)/n12:0)}</b> 円</span></div>
+    <div class="kg">
+      <div><h4>推移（月ごと）</h4>
+        ${l0?`<div>いちばん新しい ${esc(l0.date)}　<b>${yen(l0.amount)}</b> 円${l1?`<span class="s">　その前 ${esc(l1.date)} ${yen(l1.amount)} 円（差 <b style="color:${l0.amount>=l1.amount?'var(--up)':'var(--down)'}">${l0.amount-l1.amount>=0?'+':''}${yen(l0.amount-l1.amount)}</b>）</span>`:''}</div>`:''}
+        <div class="hist kh2">${show.map(k=>`<i style="height:${Math.round((by[k]||0)/mx*100)}%" class="${by[k]?'':'z'}" title="${esc(k)}　${yen(by[k]||0)} 円"></i>`).join('')}</div>
+        <div class="s" style="display:flex;justify-content:space-between"><span>${esc(show[0]||'')}</span><span>最大 ${yen(mx)} 円</span><span>${esc(show[show.length-1]||'')}</span></div></div>
+      <div><h4>いつもの</h4>
+        <div class="kr"><span class="k2">手段</span>${share(r=>r.methods,mAmt)}</div>
+        <div class="kr"><span class="k2">支払回</span>${share(r=>r.round)}</div>
+        <div class="kr"><span class="k2">部門</span>${share(r=>r.dept)}</div>
+        ${acs.includes('kv')?`<div class="kr"><span class="k2">科目</span>${acs}</div>`:''}
+        <div class="kr"><span class="k2">振込先</span>${bks.length?bks.filter(b=>b.on).slice(0,2).map(b=>`<span class="kv">${esc(b.bank)} ${esc(b.branch)}${b.type?` ${esc(b.type)}`:''}${b.use&&b.use!=='振込'?`（${esc(b.use)}）`:''}</span>`).join(''):'<span class="s">振込先マスタに無し</span>'}</div>
+        <div class="s" style="margin-top:2px">手段は金額の割合、ほかは件数の割合</div></div>
+      <div><h4>請求書の一覧（${inv.length}件）</h4>${inv.length?`<table class="ki">${il.map(i=>`<tr class="r" data-kr="${esc(i.r.id)}"><td>${esc(i.date||'—')}</td><td style="white-space:normal">${esc(i.t)}${i.no?`<div class="s">No.${esc(i.no)}</div>`:''}</td><td class="n">${yen(i.amt)}</td><td>${i.doc?'📄':''}</td></tr>`).join('')}</table>${inv.length>il.length?`<button class="lk" id="kAll">ほか ${inv.length-il.length}件を出す</button>`:''}`:'<div class="s">アプリに入った請求書はありません（請求Quick の分は請求書がありません）</div>'}</div>
+    </div></div>`;}
 
 // ---------- 1件の詳細 ----------
 const pdfCache={};
@@ -252,7 +299,7 @@ function openDet(id){const r=R.find(z=>z.id===id);if(!r)return;st.sel=id;draw();
     ['部門',r.dept||'—'],r.loc?['拠点',r.loc]:null,r.invNo?['請求No',r.invNo]:null,r.regNo?['登録番号',r.regNo]:null,r.k==='経費'?['経費の状態',r.st0]:null,r.debit?['引落予定日',r.debit]:null].filter(Boolean);
   const pays=r.pays.filter(p=>p.m||p.a);
   const link=r.k==='経費'?`ap_expense.html?month=${encodeURIComponent(r.ym)}&inv=${encodeURIComponent(r.id)}`:r.k==='仕入'?`ap_smile_import.html?month=${encodeURIComponent(r.ym)}`:'';
-  el.innerHTML=`<div class="h"><span class="kd kd-${r.k}">${r.k}</span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.payee)}</b>${link?`<a class="btn pri" href="${link}" target="_blank" rel="noopener">${r.k}の画面で開く ↗</a>`:''}<button id="detX">閉じる ✕</button></div>
+  el.innerHTML=`<div class="h"><span class="kd kd-${r.k}">${r.k}</span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.payee)}</b>${st.vendor===r.bn?'':'<button id="detK" title="この支払先の推移・いつもの手段・請求書の一覧">📇 カルテ</button>'}${link?`<a class="btn pri" href="${link}" target="_blank" rel="noopener">${r.k}の画面で開く ↗</a>`:''}<button id="detX">閉じる ✕</button></div>
     <div class="b">
       <table class="mt">${info.map(([k,x])=>`<tr><th>${esc(k)}</th><td>${esc(x)}</td></tr>`).join('')}<tr><th>状態</th><td>${r.k==='請求Quick'?'請求Quick（4〜10月の支払依頼の書き出し）':`<span class="st st-${r.state}">${r.state}</span>`}</td></tr></table>
       ${pays.length?`<div><h3>支払の分け方${r.pays[0]&&r.pays[0].ap!=null?'（支払指図）':'（計算）'}</h3><table><tr><th>手段</th><th class="n">金額</th><th>期日・サイト</th><th>決裁</th><th>支払</th></tr>${pays.map(p=>`<tr><td>${esc(p.m||'—')}</td><td class="n">${yen(p.a)}</td><td>${esc(p.due||(p.site?`サイト ${p.site}日`:'—'))}</td><td>${esc(p.ap||'—')}</td><td>${esc(p.ps||'—')}${p.paid?`<div class="s">${esc(p.paid)}</div>`:''}</td></tr>`).join('')}</table></div>`:''}
@@ -262,6 +309,7 @@ function openDet(id){const r=R.find(z=>z.id===id);if(!r)return;st.sel=id;draw();
       ${r.docs.length?`<div><h3>請求書の PDF${r.docs.length>1?`　${r.docs.map((_,i)=>`<button class="chip ${i?'':'on'}" data-doc="${i}">${i+1}</button>`).join(' ')}`:''}</h3><div class="pdf" id="detPdf">読み込み中...</div></div>`:r.k==='請求Quick'?'':'<div class="s">請求書の PDF はありません</div>'}
     </div>`;
   el.hidden=false;$('detX').onclick=closeDet;
+  if($('detK'))$('detK').onclick=()=>{st.kAll=false;st.vendor=r.bn;st.vname=String(r.payee).replace(/[（(][^）)]*[）)]/g,'').trim()||r.payee;st.lim=200;closeDet();drawFilters();window.scrollTo({top:0,behavior:'smooth'});};
   const show=async i=>{const p=r.docs[i],box=$('detPdf');if(!box)return;box.textContent='読み込み中...';const u=await pdfUrl(p);if(st.sel!==id||!$('detPdf'))return;
     $('detPdf').innerHTML=u?(window.APDoc?APDoc.view(u,p):`<iframe src="${u}"></iframe>`):'PDF を開けませんでした';
     el.querySelectorAll('[data-doc]').forEach(b=>b.classList.toggle('on',+b.dataset.doc===i));};
@@ -272,7 +320,7 @@ function closeDet(){$('det').hidden=true;st.sel=null;draw();}
 async function showApp(){$('login-view').style.display='none';$('app-view').style.display='block';$('who').textContent=acct.name||acct.username;
   const u=new URLSearchParams(location.search);if(u.get('q'))st.q=u.get('q');$('q').value=st.q;
   let t=null;$('q').oninput=e=>{clearTimeout(t);t=setTimeout(()=>{st.q=e.target.value;st.lim=200;drawFilters();draw();},180);};
-  $('clr').onclick=()=>{Object.assign(st,{q:'',per:'12',dept:'',vendor:'',vname:'',lim:200});['kind','round','method','state'].forEach(k=>st[k].clear());$('q').value='';drawFilters();draw();};
+  $('clr').onclick=()=>{Object.assign(st,{q:'',per:'12',dept:'',vendor:'',vname:'',lim:200,kAll:false});['kind','round','method','state'].forEach(k=>st[k].clear());$('q').value='';drawFilters();draw();};
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('det').hidden)closeDet();});
   await reload();}
 boot();
