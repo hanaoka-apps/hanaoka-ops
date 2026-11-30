@@ -411,6 +411,167 @@
   }
 
   /* ============================================================
+     注残・出荷実績・見込み在庫を、SMILE のデータから自分で計算する（Excel の引き当てタブの代わり）
+     ・注残     ：FUJIN が 1 日 2 回作る item_history.json の「未完納の受注」（sales_order_details）
+     ・出荷実績 ：同じファイルの品目ごとの売上（items[品目].sales）
+     ・型式 → フレーム枚数：構成マスタ.csv を下までたどる（フレームの品目に当たったら止める）
+       トレーは型式の名前で数える（DMBT…＝DMトレー、SMBT…＝SMトレー。BT3 は 2 枚、ほかは 1 枚）
+     ・完成     ：工場の計画（管理表）の各フレームの「全周ゴム」。昨日までは実績、今日からは実績か計画
+     ・起点在庫 ：frame_stock.json（チャットで聞いた実棚を Claude が入れる）
+     見込み在庫 ＝ 起点在庫 ＋ 完成 − 出荷実績（昨日まで）− 注残（今日から。期限切れは今日に引く）
+     新規で出せる枚数 ＝ その日から先で見込み在庫がいちばん少ないところ
+     ============================================================ */
+  var FRAME_ITEM_OF = { DL: 'DX' };          // 引き当てのフレーム名 → 管理表の品目名（違うものだけ）
+  function frameOfCode(code) {
+    var c = String(code || '').trim().replace(/V$/i, '');
+    return FRAME_CODES[c] || null;
+  }
+  /* CSV の文字列 → 行（配列）の配列。タブ区切りかカンマ区切りかは見出しで決める。"" で囲んだ値も読む */
+  function parseCsv(text) {
+    text = String(text).replace(/^﻿/, '');
+    var first = text.slice(0, text.indexOf('\n') > 0 ? text.indexOf('\n') : text.length);
+    var sep = first.split('\t').length > first.split(',').length ? '\t' : ',';
+    var rows = [], row = [], cur = '', q = false;
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (q) { if (ch === '"') { if (text.charAt(i + 1) === '"') { cur += '"'; i++; } else q = false; } else cur += ch; continue; }
+      if (ch === '"') { q = true; continue; }
+      if (ch === sep) { row.push(cur); cur = ''; continue; }
+      if (ch === '\n' || ch === '\r') { if (ch === '\r' && text.charAt(i + 1) === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; continue; }
+      cur += ch;
+    }
+    if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+    return rows;
+  }
+  function ymdStr(s) { return ymd(String(s || '').replace(/\//g, '')) || ymd(s); }
+  /* 構成マスタ.csv → { 親: { 子: 取数 } }。FUJIN（build_plan_ledger.py）と同じ除外：ダミー・展開ストップ・製番別・使用禁止・失効 */
+  function parseBom(text, today) {
+    var rows = parseCsv(text);
+    if (!rows.length) return {};
+    var hd = rows[0].map(function (h) { return String(h).replace(/[\s　]/g, ''); });
+    var ix = function (n) { return hd.indexOf(n); };
+    var iP = ix('親品目ｺｰﾄﾞ'), iC = ix('子品目ｺｰﾄﾞ'), iD = ix('ﾀﾞﾐｰ構成区分'), iS = ix('展開ｽﾄｯﾌﾟ区分'), iSb = ix('製番'),
+        iF = ix('使用禁止日'), iX = ix('失効日'), iN = ix('取数(分子)'), iM = ix('取数(分母)');
+    if (iP < 0 || iC < 0) throw new Error('構成マスタの見出し（親品目ｺｰﾄﾞ・子品目ｺｰﾄﾞ）が見つかりません');
+    var t = day0(today || new Date()), bom = {};
+    var v = function (r, k) { return k >= 0 ? String(r[k] == null ? '' : r[k]).trim() : ''; };
+    for (var r = 1; r < rows.length; r++) {
+      var R = rows[r], pa = v(R, iP), ch = v(R, iC);
+      if (!pa || !ch) continue;
+      if (bom[pa] && ch in bom[pa]) continue;
+      if (['', '0'].indexOf(v(R, iD)) < 0 || ['', '0'].indexOf(v(R, iS)) < 0) continue;
+      var sb = v(R, iSb); if (sb && ['0', '000000000000', '0000000000-00'].indexOf(sb) < 0) continue;
+      var fb = ymdStr(v(R, iF)); if (fb && fb <= t) continue;
+      var ex = ymdStr(v(R, iX)); if (ex && ex < t) continue;
+      var n = num(v(R, iN)) || 0, d = num(v(R, iM)) || 1;
+      if (n <= 0) continue;
+      (bom[pa] = bom[pa] || {})[ch] = n / d;
+    }
+    return bom;
+  }
+  /* 品目（完成品）1 台に、どのフレームが何枚入るか */
+  function framesOf(code, bom, memo, depth) {
+    memo = memo || {}; depth = depth || 0;
+    if (memo[code]) return memo[code];
+    var out = {}, f = frameOfCode(code);
+    if (f) { out[f] = 1; return (memo[code] = out); }
+    if (depth > 12) return out;
+    memo[code] = out;                                    // 構成が輪になっていても止まるように
+    var ch = bom[code];
+    if (!ch && code.indexOf('/') > 0) { ch = {}; ch[code.split('/')[0]] = 1; }   // 末尾の /T などは元の型式で数える
+    if (ch) Object.keys(ch).forEach(function (c) {
+      var sub = framesOf(c, bom, memo, depth + 1);
+      Object.keys(sub).forEach(function (k) { out[k] = (out[k] || 0) + sub[k] * ch[c]; });
+    });
+    var m = norm(code).match(/^(DM|SM)BT(\d)/);
+    if (m) out[m[1] + 'トレー'] = m[2] === '3' ? 2 : 1;
+    return out;
+  }
+  /* item_history.json → 注残の一覧・出荷実績の一覧（フレーム枚数に直したもの） */
+  function ordersFromHistory(hist, bom) {
+    var memo = {}, orders = [], ships = [];
+    var det = (hist && hist.sales_order_details) || {};
+    Object.keys(det).forEach(function (no) {
+      var h = det[no].header || {};
+      var ship = ymdStr(h.shipment_date) || ymdStr(h.due_date);
+      (det[no].lines || []).forEach(function (l) {
+        var rem = num(l.remaining_qty); if (rem == null) rem = (num(l.qty) || 0) - (num(l.sold_qty) || 0);
+        if (!(rem > 0) || !l.code) return;
+        var fr = framesOf(String(l.code).trim(), bom, memo);
+        Object.keys(fr).forEach(function (f) {
+          orders.push({ frame: f, ship: ship, model: String(l.code).trim(), name: l.name || '', cust: h.customer_alias || h.customer_name || '',
+                        no: String(no), qty: rem, per: fr[f], need: rem * fr[f], note: '', od: ymdStr(h.order_date), due: ymdStr(h.due_date) });
+        });
+      });
+    });
+    var items = (hist && hist.items) || {};
+    Object.keys(items).forEach(function (code) {
+      var sl = items[code].sales || [];
+      if (!sl.length) return;
+      var fr = framesOf(code, bom, memo);
+      var fs = Object.keys(fr);
+      if (!fs.length) return;
+      sl.forEach(function (x) {
+        var q = num(x.qty) || 0; if (!q) return;
+        fs.forEach(function (f) {
+          ships.push({ frame: f, ship: ymdStr(x.date), model: code, cust: x.customer || '', no: x.sales_no || '', qty: q, per: fr[f], need: q * fr[f], note: '' });
+        });
+      });
+    });
+    return { orders: orders, ships: ships };
+  }
+  /* 引き当ての表を作る。frameList＝[{ name, start(Date), stock }]、kanri＝管理表、today */
+  function buildAlloc(kanri, frameList, data, today) {
+    var dates = kanri.dates, N = dates.length, T = todayIndex(dates, today), t0 = day0(today).getTime();
+    var last = dates[N - 1], nm = new Date(last.getFullYear(), last.getMonth() + 1, 1);
+    var afterLabel = (nm.getMonth() + 1) + '月以降';
+    var dIdx = {}; dates.forEach(function (d, i) { dIdx[isoDay(d)] = i; });
+    var frames = {}, order = [];
+    frameList.forEach(function (fl) {
+      var name = fl.name, item = FRAME_ITEM_OF[name] || name;
+      var mk = new Array(N).fill(0), used = new Array(N).fill(0), ord = new Array(N).fill(0), ordAfter = 0, late = 0;
+      kanri.rows.forEach(function (r) {
+        if (r.item !== item || r.proc !== '全周ゴム') return;
+        for (var i = 0; i < N; i++) { var a = r.act[i], p = r.plan[i]; mk[i] += i < T ? (a || 0) : (a != null ? a : (p || 0)); }
+      });
+      data.ships.forEach(function (x) { if (x.frame !== name || !x.ship) return; var i = dIdx[isoDay(x.ship)]; if (i != null && i < T) used[i] += x.need; });
+      data.orders.forEach(function (o) {
+        if (o.frame !== name) return;
+        var d = o.ship, i;
+        if (!d) i = T; else if (d.getTime() < dates[0].getTime()) i = 0; else { i = dIdx[isoDay(d)]; if (i == null) { ordAfter += o.need; return; } }
+        ord[i] += o.need;
+        if (d && d.getTime() < t0) late += o.need;
+      });
+      var start = fl.start ? day0(fl.start) : dates[0], s0 = dIdx[isoDay(start)];
+      if (s0 == null) s0 = start.getTime() < dates[0].getTime() ? 0 : N;
+      var lateAt = Math.max(T, s0), stock = new Array(N).fill(null), s = null;
+      for (var i = 0; i < N; i++) {
+        if (i < s0) continue;
+        if (i === s0) s = fl.stock || 0;
+        s += mk[i] - (i < T ? used[i] : ord[i]) - (i === lateAt ? late : 0);
+        stock[i] = s;
+      }
+      var stockAfter = s == null ? null : s - ordAfter, atp = new Array(N).fill(null), mn = stockAfter == null ? Infinity : stockAfter;
+      for (i = N - 1; i >= 0; i--) { if (stock[i] != null) mn = Math.min(mn, stock[i]); if (i >= T && stock[i] != null) atp[i] = mn; }
+      frames[name] = { name: name, start: start, stock0: fl.stock == null ? null : fl.stock, make: mk, used: used, order: ord, stock: stock, atp: atp,
+                       after: { label: afterLabel, order: ordAfter, stock: stockAfter, atp: stockAfter } };
+      order.push(name);
+    });
+    var models = {};
+    data.orders.forEach(function (o) {
+      var k = norm(o.model), m = models[k];
+      if (!m) m = models[k] = { model: o.model, frame: o.frame, per: o.per, frames: [] };
+      if (!m.frames.some(function (x) { return x.frame === o.frame; })) m.frames.push({ frame: o.frame, per: o.per });
+    });
+    return { dates: dates, frames: frames, frameOrder: order, orders: data.orders.filter(function (o) { return frames[o.frame]; }),
+             ships: data.ships.filter(function (o) { return frames[o.frame]; }), models: models };
+  }
+  /* frame_stock.json → [{ name, start, stock }]  */
+  function parseStockCfg(j) {
+    return ((j && j.frames) || []).map(function (f) { return { name: String(f.name), start: ymdStr(f.start) || xlDate(f.start), stock: num(f.stock) }; });
+  }
+
+  /* ============================================================
      見本データ（架空）。サインインせずに画面の動きを見るため。実在の型式・客先は使わない
      ============================================================ */
   function sample(today) {
@@ -546,5 +707,6 @@
            frameShort: frameShort, plCalc: plCalc, plEarliest: plEarliest, plOrders: plOrders, modelList: modelList, answer: answer, sample: sample,
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
            kanriCalc: kanriCalc, actState: actState,
+           parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
            FRAME_CODES: FRAME_CODES, KLAB: KLAB };
 });

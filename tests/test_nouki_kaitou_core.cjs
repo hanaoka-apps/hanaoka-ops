@@ -167,6 +167,45 @@ assert.equal(FR5.orders.length, 1);
 assert.equal(FR5.ships.length, 2);
 assert.deepEqual([FR5.ships[0].frame, C.isoDay(FR5.ships[0].ship), FR5.ships[0].no, FR5.ships[0].need], ['X', '2026-11-02', '25728', 4]);
 
+// ---- 注残・出荷実績・見込み在庫を SMILE のデータから計算する ----
+const bomCsv = '\uFEFF親品目ｺｰﾄﾞ\t子品目ｺｰﾄﾞ\tﾀﾞﾐｰ構成区分\t展開ｽﾄｯﾌﾟ区分\t製番\t使用禁止日\t失効日\t取数(分子)\t取数(分母)\n' +
+  'UDALS\tSUBDA\t0\t0\t\t\t\t1\t1\n' +          // UDALS → 中間品 → DA フレーム 1 枚
+  'SUBDA\t21061401000V\t0\t0\t\t\t\t1\t1\n' +
+  'DAT2\t21061401000\t0\t0\t\t\t\t2\t1\n' +    // DA-T2 は DA 2 枚
+  'DAT2\tOLD\t0\t0\t\t20200101\t\t1\t1\n' +      // 使用禁止は読まない
+  'DMBT3DX\t21062001000\t0\t0\t\t\t\t1\t1\n';
+const BOM = C.parseBom(bomCsv, new Date(2026, 10, 30));
+assert.deepEqual(BOM.UDALS, { SUBDA: 1 }); assert.equal(BOM.DAT2.OLD, undefined);
+assert.deepEqual(C.framesOf('UDALS', BOM), { DA: 1 });
+assert.deepEqual(C.framesOf('DAT2', BOM), { DA: 2 });
+assert.deepEqual(C.framesOf('DAT2/T', BOM), { DA: 2 });            // 末尾の /T は元の型式で
+assert.deepEqual(C.framesOf('DMBT3DX', BOM), { DL: 1, 'DMトレー': 2 });
+const hist = {
+  sales_order_details: {
+    '27001': { header: { shipment_date: '2026/11/27', due_date: '2026/11/27', order_date: '2026/11/10', customer_alias: '見本商事' }, lines: [{ code: 'UDALS', qty: 5, sold_qty: 2, remaining_qty: 3 }] },  // 期限切れ 3
+    '27002': { header: { shipment_date: '2026/12/02', customer_alias: '例示物流' }, lines: [{ code: 'DAT2', qty: 10, sold_qty: 0, remaining_qty: 10 }, { code: 'XYZ', remaining_qty: 4 }] },
+    '27003': { header: { shipment_date: '2027/01/15' }, lines: [{ code: 'UDALS', remaining_qty: 7 }] }   // 表の期間の後
+  },
+  items: { UDALS: { sales: [{ date: '2026/11/28', qty: 4, sales_no: 'S1' }, { date: '2026/11/30', qty: 1 }] } }
+};
+const D = C.ordersFromHistory(hist, BOM);
+assert.equal(D.orders.length, 3); assert.equal(D.orders[1].need, 20);
+assert.equal(D.ships.length, 2);
+// 管理表：11/28〜12/5、DA 全周ゴム 計画 12/1 に 30、実績 11/28 に 2
+const kd = []; for (let i = 0; i < 8; i++) kd.push(new Date(2026, 10, 28 + i));
+const nul = () => new Array(8).fill(null);
+const kp = nul(), ka = nul(); kp[3] = 30; ka[0] = 2;
+const KAN = { dates: kd, rows: [{ item: 'DA', proc: '全周ゴム', plan: kp, act: ka }], items: ['DA'] };
+const AL = C.buildAlloc(KAN, [{ name: 'DA', start: new Date(2026, 10, 28), stock: 10 }], D, new Date(2026, 10, 30));
+const fa = AL.frames.DA;
+// 11/28：10＋2−4＝8、11/29：8、11/30（今日）：期限切れ3を引く 8−3＝5、12/1：＋30＝35、12/2：−20＝15 … 1月以降 −7 → 8
+assert.deepEqual(fa.stock.slice(0, 5), [8, 8, 5, 35, 15]);
+assert.equal(fa.order[0], 3);                          // 期限切れは元の出荷予定日（表の最初の日）に出す
+assert.equal(fa.after.order, 7); assert.equal(fa.after.stock, 8);
+assert.equal(fa.atp[2], 5); assert.equal(fa.atp[4], 8);
+assert.equal(AL.models.DAT2.frames[0].per, 2);
+assert.deepEqual(C.parseStockCfg({ frames: [{ name: 'DA', start: '2026-11-28', stock: 139 }] })[0].stock, 139);
+
 // ---- 受注入力日・納期（受注明細出力.csv を後ろから読む） ----
 (async () => {
   const csv = '\uFEFF受注日付\t受注№\t品目\t納期\n20261101\t000123\tA\t20261215\n20261105\t124\tB\t2026/12/20\n';

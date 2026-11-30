@@ -189,7 +189,7 @@
 
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
-<script src="nouki_kaitou_core.js?v=20261130d"></script>
+<script src="nouki_kaitou_core.js?v=20261130e"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -239,7 +239,7 @@ function loadXlsxLib() {
   return new Promise((ok, ng) => { const s = document.createElement('script'); s.src = XLSX_URL; s.onload = ok; s.onerror = () => ng(new Error('データを読む部品を読み込めませんでした')); document.head.appendChild(s); });
 }
 async function loadAll() {
-  S.sample = false; S.errs = []; S.today = new Date();
+  S.sample = false; S.errs = []; S.today = new Date(); S.auto = null;
   $('msg').innerHTML = '読み込み中…（工場の計画と FUJIN のデータ）';
   const jobs = [
     (async () => {
@@ -250,11 +250,48 @@ async function loadAll() {
       S.FR = NC.parseWorkbook(NC.fromSheetJS(XLSX, wb));
     })().catch(e => { S.FR = null; S.errs.push('フレーム（工場の計画）を読めませんでした：' + e.message); }),
     (async () => { S.PL = await gget(`/drives/${PL_DRIVE}/root:/plan_ledger.json:/content`); })()
-      .catch(e => { S.PL = null; S.errs.push('ハンドル・キャスター（FUJIN の納期確認のデータ）を読めませんでした：' + e.message); })
+      .catch(e => { S.PL = null; S.errs.push('ハンドル・キャスター（FUJIN の納期確認のデータ）を読めませんでした：' + e.message); }),
+    /* 注残・出荷実績：FUJIN が 1 日 2 回作る item_history.json。型式→フレーム枚数：構成マスタ.csv。起点在庫：frame_stock.json */
+    (async () => {
+      const d = await smDrive();
+      const [hm, hist, bomBuf, stock] = await Promise.all([
+        gget(`/drives/${d}/root:/item_history.json?$select=lastModifiedDateTime`),
+        gget(`/drives/${d}/root:/item_history.json:/content`),
+        gget(`/drives/${d}/root:/${encodeURIComponent('構成マスタ.csv')}:/content`, 'buf'),
+        gget(`/drives/${d}/root:/frame_stock.json:/content`).catch(() => null)]);
+      S.auto = { histAt: hm.lastModifiedDateTime, hist, bomText: decodeText(bomBuf), stock };
+    })().catch(e => { S.auto = null; S.errs.push('注残（FUJIN のデータ）を読めませんでした。工場の計画のファイルにある注残で出しています：' + e.message); })
   ];
   await Promise.all(jobs);
+  applyAuto();
   afterLoad();
-  if (S.FR) enrichDates(S.FR.orders.map(o => o.no));
+  if (S.FR && !S.FR.autoOrders) enrichDates(S.FR.orders.map(o => o.no));
+}
+function decodeText(buf) {
+  const u8 = new Uint8Array(buf);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(u8); } catch (e) { return new TextDecoder('shift_jis').decode(u8); }
+}
+/* SMILE のデータから注残・出荷実績・見込み在庫を計算し、引き当ての表を置き換える（Excel の引き当てタブを使わない） */
+function applyAuto() {
+  if (!S.FR || !S.auto || !S.FR.kanri || !S.FR.kanri.rows) return;
+  try {
+    const bom = NC.parseBom(S.auto.bomText, S.today);
+    const data = NC.ordersFromHistory(S.auto.hist, bom);
+    const cfg = NC.parseStockCfg(S.auto.stock);
+    const list = cfg.length ? cfg : S.FR.frameOrder.map(n => ({ name: n, start: S.FR.frames[n].start, stock: S.FR.frames[n].stock0 }));
+    const al = NC.buildAlloc(S.FR.kanri, list, data, S.today);
+    Object.assign(S.FR, al, { autoOrders: true, stockSrc: cfg.length ? (S.auto.stock.updated || '') : 'file' });
+    al.orders.forEach(o => { S.jd[NC.jno(o.no)] = { od: o.od, due: o.due }; });
+  } catch (e) { S.errs.push('注残の計算ができませんでした。工場の計画のファイルにある注残で出しています：' + e.message); }
+}
+/* FUJIN（SMILE）の在庫：フレームの品目コード（末尾 V も合わせる）の在庫の合計。参考に並べる */
+function fujinStock(frame) {
+  if (!S.PL) return null;
+  const codes = Object.keys(NC.FRAME_CODES).filter(c => NC.FRAME_CODES[c] === frame);
+  if (!codes.length) return null;
+  let sum = null;
+  codes.forEach(c => [c, c + 'V'].forEach(k => { const it = S.PL.items[k]; if (it && it.stock != null) sum = (sum || 0) + it.stock; }));
+  return sum;
 }
 /* 受注入力日・納期：SMILE の受注明細出力.csv（SharedMasters・毎晩）から受注№で引く */
 async function smDrive() {
@@ -294,7 +331,7 @@ function afterLoad() {
   $('msg').innerHTML = S.errs.map(e => `<div class="err">⚠ ${esc(e)}</div>`).join('');
   $('msg').style.display = S.errs.length ? 'block' : 'none';
   const xl = S.sample ? '見本データ（架空）' : S.xlMeta ? `工場の計画 最終更新 <b>${esc(stamp(S.xlMeta.lastModifiedDateTime))}</b>${S.xlMeta.lastModifiedBy && S.xlMeta.lastModifiedBy.user ? '（' + esc(S.xlMeta.lastModifiedBy.user.displayName) + '）' : ''}` : '工場の計画：読めていません';
-  const note = S.FR && S.FR.note && !S.sample ? `<span>${esc(S.FR.note)}</span>` : '';
+  const note = S.sample ? '' : S.FR && S.FR.autoOrders ? `<span>注残・出荷実績 <b>${esc(stamp(S.auto.histAt))}</b> 時点（FUJIN・1日2回自動）</span><span>起点在庫 ${S.FR.stockSrc && S.FR.stockSrc !== 'file' ? esc(S.FR.stockSrc) + ' 入力' : '工場の計画のファイルから'}</span>` : S.FR && S.FR.note ? `<span>${esc(S.FR.note)}</span>` : '';
   const pl = S.PL ? `FUJIN 基準日 <b>${esc((S.PL.asOf || '').replace(/-/g, '/'))}</b>` : 'FUJIN：読めていません';
   $('srcInfo').innerHTML = `<span>フレーム：${xl}</span>${note}<span>ハンドル・キャスター：${pl}</span>`;
   $('reloadBtn').style.display = S.sample ? 'none' : '';
@@ -485,15 +522,17 @@ function shortHtml(frames) {
     const f = F.frames[fn], x = NC.frameShort(F, fn, S.today), late = lateOrders(fn), ord = F.orders.filter(o => o.frame === fn).reduce((s, o) => s + (o.need != null ? o.need : o.qty * o.per), 0);
     const atp = NC.frameInfo(F, fn, S.today).avail;
     const when = x.first ? (x.first.date ? md(x.first.date) : esc(x.first.label)) : '';
-    return `<tr class="${x.short ? 'bad' : ''}"><td><b>${esc(fn)}</b></td><td class="n">${f.stock0 == null ? '未入力' : fmt(f.stock0)}</td><td class="n">${fmt(ord)}</td>
+    const fs = fujinStock(fn);
+    return `<tr class="${x.short ? 'bad' : ''}"><td><b>${esc(fn)}</b></td><td class="n">${f.stock0 == null ? '未入力' : fmt(f.stock0)}<div class="sub" style="font-size:10.5px">${f.start ? mdS(f.start) + '時点' : ''}</div></td><td class="n" style="color:var(--sub)">${fs == null ? '—' : fmt(fs)}</td><td class="n">${fmt(ord)}</td>
       <td class="n">${late.length ? `<span class="act">${late.length}件</span>` : ''}</td>
       <td class="n">${atp == null ? '—' : atp < 0 ? `<span class="act">${fmt(atp)}</span>` : fmt(atp)}</td>
       <td>${x.short ? `<span class="act">${when}</span> の出荷予定から出せないものがある` : '注残は全部出せる見込み'}</td>
       <td>${x.short ? `<span class="act">計画を ${fmt(x.short)}枚 増やす</span>（${when}の出荷に間に合うように）` : '—'}</td></tr>`;
   }).join('');
   return `<div class="card"><div class="hd"><b>足りないところ（今の計画のままだと）</b><span class="sub">赤い行＝工場に計画の追加を相談するフレーム</span></div>
-    <div class="scroll" style="margin-top:8px"><table class="shortTbl"><thead><tr><th>フレーム</th><th class="n">起点在庫</th><th class="n">注残（枚）</th><th class="n">期限切れ</th><th class="n">新規で出せる枚数</th><th>見込み在庫がマイナスになる日</th><th>工場にお願いすること</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="legend"><span><b>見込み在庫がマイナス</b>＝その日の出荷予定のうち、出せないものがある</span><span><b>新規で出せる枚数がマイナス</b>＝今の計画では注残を全部は出せない → その枚数だけ計画（全周ゴム）を増やす必要がある</span></div></div>`;
+    <div class="scroll" style="margin-top:8px"><table class="shortTbl"><thead><tr><th>フレーム</th><th class="n">起点在庫（実棚）</th><th class="n" title="SMILE の在庫。実棚と合っているかの確認用">FUJINの在庫（参考）</th><th class="n">注残（枚）</th><th class="n">期限切れ</th><th class="n">新規で出せる枚数</th><th>見込み在庫がマイナスになる日</th><th>工場にお願いすること</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="legend"><span><b>見込み在庫がマイナス</b>＝その日の出荷予定のうち、出せないものがある</span><span><b>新規で出せる枚数がマイナス</b>＝今の計画では注残を全部は出せない → その枚数だけ計画（全周ゴム）を増やす必要がある</span>
+    <span>起点在庫（実棚）は、数えた数をチャットで Claude に伝えると入ります。FUJINの在庫と差がなくなったら、FUJINの在庫に切り替える予定</span></div></div>`;
 }
 function allocHtml() {
   if (!S.FR) return '';
@@ -530,7 +569,7 @@ function allocHtml() {
     <div class="kgwrap" style="margin-top:8px"><table class="kg"><thead>${head}</thead><tbody>${body}</tbody></table></div>
     <div class="legend"><span><i style="background:var(--red-soft)"></i><b style="color:var(--red-ink)">赤字の注残</b>＝出荷予定日を過ぎてまだ出ていない（見込み在庫では今日の時点で引いている）</span>
     <span><i style="box-shadow:inset 0 0 0 2px var(--red)"></i>赤枠＝見込み在庫が最初にマイナスになる日</span>
-    <span>見込み在庫＝起点在庫＋完成−出荷実績−注残</span><span>新規で出せる枚数＝その日から先で見込み在庫がいちばん少ないところ。マイナス＝今の計画では注残を出しきれない→工場に計画の追加を相談</span></div></div>`;
+    <span>見込み在庫＝起点在庫＋完成（全周ゴム）−出荷実績−注残</span><span>新規で出せる枚数＝その日から先で見込み在庫がいちばん少ないところ。マイナス＝今の計画では注残を出しきれない→工場に計画の追加を相談</span></div></div>`;
 }
 function updChg() {
   const n = Object.keys(S.edits).length;
