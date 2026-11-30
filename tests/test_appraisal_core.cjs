@@ -1,0 +1,139 @@
+// 人事考課の決まりごと（appraisal_core.js）の確認。データはすべて架空。
+const assert = require('assert');
+const C = require('../appraisal_core.js');
+
+// 均等配点・合計・ランク
+assert.deepStrictEqual(C.uniformPoints(10), [10, 8, 6, 4, 2]);
+assert.deepStrictEqual(C.uniformPoints(35), [35, 28, 21, 14, 7]);
+assert.strictEqual(C.rankFor(91), 'A');
+assert.strictEqual(C.rankFor(90.99), 'B上');
+assert.strictEqual(C.rankFor(75), 'B');
+assert.strictEqual(C.rankFor(0), 'E');
+assert.strictEqual(C.rankFor(null), null);
+
+const T = { id: 't1', name: '見本様式', items: [{ id: 'a', label: '仕事の質', max: 40 }, { id: 'b', label: '協調性', max: 30 }, { id: 'c', label: '規律', max: 30 }] };
+assert.deepStrictEqual(C.templateIssues(T), []);
+assert(C.templateIssues({ name: 'x', items: [{ id: 'a', label: 'a', max: 50 }] })[0].includes('100点'));
+assert.strictEqual(C.score(T, { a: 0, b: 1 }), null, '未採点は0点にしない');
+assert.strictEqual(C.score(T, { a: 0, b: 1, c: 2 }), 40 + 24 + 18);
+assert.deepStrictEqual(C.radarValues(T, { a: 1 }), [80, null, null]);
+assert.strictEqual(C.submitIssues(T, {}).length, 3 * 2 + 2);
+assert.deepStrictEqual(C.submitIssues(T, { choices: { a: 0, b: 0, c: 0 }, itemComments: { a: 'x', b: 'x', c: 'x' }, goodPoints: 'x', improvementPoints: 'x' }), []);
+
+// 対象期と給与の月
+const S = C.period('2026-summer');
+assert.strictEqual(S.start, '2025-11-16'); assert.strictEqual(S.end, '2026-05-15');
+assert.deepStrictEqual(S.months, ['2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05']);
+assert.deepStrictEqual(C.period('2026-winter').months, ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11']);
+assert.strictEqual(C.period('2026-spring'), null);
+
+// 等級・評価者
+assert.strictEqual(C.normGrade('ｍｇｒ３－１'), 'MGR3-1');
+assert(C.canReview({ grade: 'MGR4-2' }));
+assert(!C.canReview({ grade: 'R4-1' }), '専任職は評価者にしない');
+assert(!C.canReview({ grade: 'MGR2-1' }));
+assert.strictEqual(C.eligibility({ grade: 'R5' }).eligible, false);
+assert.strictEqual(C.eligibility({ grade: '' }).eligible, null);
+
+// 様式の割当
+const rules = [{ id: 'r1', site: '本社', dept: '営業', grades: '*', templateId: 't1' }, { id: 'r2', site: '本社', dept: '営業', grades: ['MGR3-1'], templateId: 't2' }];
+const tpls = [T, Object.assign({}, T, { id: 't2' })];
+assert.strictEqual(C.resolveForm({ site: '本社', dept: '営業', grade: 'MGR1-1' }, rules, tpls).templateId, 't1');
+assert.strictEqual(C.resolveForm({ site: '本社', dept: '営業', grade: 'MGR3-1' }, rules, tpls).templateId, 't2', '等級の指定が優先');
+assert(C.resolveForm({ site: '工場', dept: '製造', grade: 'MGR1-1' }, rules, tpls).issue);
+
+// 経路
+const boss = { site: '本社', code: '10', name: '架空 課長', grade: 'MGR3-1', account: { upn: 'boss@example.invalid' } };
+const big = { site: '本社', code: '11', name: '架空 部長', grade: 'MGR4-1', account: { upn: 'big@example.invalid' } };
+const noacc = { site: '本社', code: '12', name: '架空 次長', grade: 'MGR3-2' };
+const sen = { site: '本社', code: '13', name: '架空 専任', grade: 'R4-1', account: { upn: 'sen@example.invalid' } };
+const me = { site: '本社', code: '20', name: '架空 社員', grade: 'MGR1-2' };
+const people = C.indexPeople([boss, big, noacc, sen, me]);
+assert.deepStrictEqual(C.routeIssues(me, ['本社-10', '本社-11'], people), []);
+assert(C.routeIssues(me, ['本社-12'], people)[0].includes('アカウント'));
+assert(C.routeIssues(me, ['本社-13'], people)[0].includes('等級'));
+assert(C.routeIssues(me, ['本社-20'], people)[0].includes('本人'));
+assert(C.routeIssues(big, ['本社-10'], people).some(m => m.includes('下の等級')));
+assert(C.routeIssues(me, ['本社-10', '本社-10'], people).some(m => m.includes('重なって')));
+
+// 勤怠：金額の列は写さない・照合できない月は推測しない
+const byMonth = {
+  '2025-12': [{ 従業員コード: '020', _site: '本社', 内訳: { 勤怠_出勤日数: 20, 勤怠_欠勤日数: 1, 勤怠_本給: 999999, 基本給: 999999 } }],
+  '2026-01': [{ 従業員コード: '20', _site: '本社', 内訳: { 勤怠_出勤日数: 0, 勤怠_欠勤日数: 0 } }],
+  '2026-02': [{ 従業員コード: '20', _site: '本社', 内訳: {} }, { 従業員コード: '20', _site: '本社', 内訳: {} }]
+};
+const att = C.extractAttendance(me, S.months, byMonth);
+assert.strictEqual(att.months[0].values.出勤日数, 20);
+assert(!JSON.stringify(att).includes('999999'), '金額は入らない');
+assert.strictEqual(att.months[2].state, '重複');
+assert.strictEqual(att.months[3].state, '明細なし');
+assert.strictEqual(att.complete, false);
+assert.strictEqual(att.totals.出勤日数, 20);
+
+// 事前準備のチェック
+const prob = Object.assign({}, me, { joinDate: '2026-01-10' });
+const fl = C.prepFlags(prob, S, att, { attendanceCopied: true });
+const part = fl.find(f => f.code === 'probation_part');
+assert(part, '途中で試用期間が明けた');
+assert.strictEqual(part.suggest.from, '2026-04-10');
+assert(C.prepFlags(Object.assign({}, me, { joinDate: '2026-03-01' }), S, null, {}).some(f => f.code === 'probation_all'));
+assert(fl.some(f => f.code === 'absent'));
+assert(fl.some(f => f.code === 'att_missing'));
+const dec = { status: '一部期間', from: '2026-04-10', to: '2026-05-15', reason: '試用期間明け', flagCodes: fl.map(f => f.code) };
+assert.deepStrictEqual(C.decisionIssues(dec), []);
+assert.strictEqual(C.openFlags(fl, dec).length, 0);
+assert(C.openFlags(fl.concat([{ code: 'route', label: '経路' }]), dec).length === 1, '経路の問題は確認では消えない');
+assert(C.decisionIssues({ status: '対象外' })[0].includes('理由'));
+assert(C.specialNote({ decision: dec }).startsWith('一部期間'));
+
+// 権限の組み立て
+const access = { admins: [{ upn: 'Admin@example.invalid' }], viewers: [{ upn: 'viewer@example.invalid' }, { upn: 'admin@example.invalid' }] };
+const target = Object.assign({}, me, { decision: { status: '対象', flagCodes: [] } });
+const state = { periodId: '2026-summer', access, people: [boss, big, sen, target], routes: { '本社-20': ['本社-10', '本社-11'] } };
+const plan = C.planAccess(state);
+const k1 = C.evalKey('2026-summer', '本社-20', 1), k2 = C.evalKey('2026-summer', '本社-20', 2);
+assert.deepStrictEqual(plan.eval[k1], { 'admin@example.invalid': 'full', 'viewer@example.invalid': 'read', 'boss@example.invalid': 'edit', 'big@example.invalid': 'read' });
+assert.strictEqual(plan.eval[k2]['big@example.invalid'], 'edit');
+assert.strictEqual(plan.eval[k2]['boss@example.invalid'], 'read');
+assert(!('sen@example.invalid' in plan.eval[k1]), '経路にいない人は入らない');
+assert.strictEqual(plan.attendance[C.attKey('2026-summer', '本社-20')]['boss@example.invalid'], 'read');
+assert.strictEqual(C.planAccess(Object.assign({}, state, { meta: { locked: true } })).eval[k1]['boss@example.invalid'], 'read', '締めたら書けない');
+assert.strictEqual(Object.keys(C.planAccess(Object.assign({}, state, { people: [boss, big, me] })).eval).length, 0, '確認前の人は作らない');
+
+// 権限の差分と照合
+const login = u => 'i:0#.f|membership|' + u;
+const actual = [
+  { principalId: 1, login: login('admin@example.invalid'), bindings: [{ id: 105, kind: 5 }] },
+  { principalId: 2, login: login('boss@example.invalid'), bindings: [{ id: 102, kind: 2 }] },     // 閲覧だけ → 投稿が足りない
+  { principalId: 3, login: 'c:0o.c|federateddirectoryclaimprovider|x', isGroup: true, title: 'サイトのメンバー', bindings: [{ id: 103, kind: 3 }] },
+  { principalId: 4, login: login('viewer@example.invalid'), bindings: [{ id: 102, kind: 2 }, { id: 101, kind: 1 }] }
+];
+const diff = C.diffAccess(plan.eval[k1], actual, { full: 105, edit: 103, read: 102 });
+assert.deepStrictEqual(diff.add.map(a => a.upn + ':' + a.level).sort(), ['big@example.invalid:read', 'boss@example.invalid:edit']);
+assert.deepStrictEqual(diff.remove.map(r => r.principalId).sort(), [2, 3]);
+assert(!diff.ok);
+const v = C.verifyAccess(plan.eval[k1], actual);
+assert(!v.ok && v.unexpected.includes('サイトのメンバー'));
+const good = [
+  { principalId: 1, login: login('admin@example.invalid'), bindings: [{ id: 105, kind: 5 }] },
+  { principalId: 2, login: login('boss@example.invalid'), bindings: [{ id: 103, kind: 3 }] },
+  { principalId: 5, login: login('big@example.invalid'), bindings: [{ id: 102, kind: 2 }] },
+  { principalId: 4, login: login('viewer@example.invalid'), bindings: [{ id: 102, kind: 2 }] }
+];
+assert(C.verifyAccess(plan.eval[k1], good).ok);
+
+// 全体の確認
+const full = Object.assign({}, state, { templates: [T], rules: [{ id: 'r', site: '本社', dept: '総務', grades: '*', templateId: 't1' }] });
+full.people = full.people.map(p => Object.assign({}, p, { dept: '総務' }));
+full.people = full.people.map(p => p.code === '20' ? p : Object.assign({}, p, { decision: { status: '対象外', reason: '評価者', flagCodes: [] } }));
+assert.deepStrictEqual(C.setupIssues(full), []);
+assert(C.setupIssues(Object.assign({}, full, { routes: {} })).some(m => m.includes('評価者が決まっていません')));
+
+// 絞り込み（年齢不明は範囲指定のとき出さない）
+const row = a => ({ person: { name: '架空', code: '1', site: '本社', dept: '総務', grade: 'MGR1-1', age: a }, stages: [] });
+assert(C.matchPerson(row(30), { ageMin: 20, ageMax: 40 }));
+assert(!C.matchPerson(row(null), { ageMin: 20 }));
+assert(C.matchPerson(row(null), {}));
+assert.strictEqual(C.ageOn('1990-06-01', '2026-05-15'), 35);
+
+console.log('ok appraisal core');
