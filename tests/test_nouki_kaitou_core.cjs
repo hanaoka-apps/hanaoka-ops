@@ -160,6 +160,12 @@ const FR4 = C.parseWorkbook(n => (n === '注残・出荷明細' ? O4 : sh3(n)));
 assert.equal(FR4.orders.length, 1);
 assert.equal(FR4.ships.length, 1);
 assert.deepEqual([FR4.ships[0].frame, C.isoDay(FR4.ships[0].ship), FR4.ships[0].no, FR4.ships[0].need], ['X', '2026-11-24', '77', 6]);
+// 今の Excel の形：出荷実績は注残の右（K 列＝c10 から）。見出しは 4 行目（r=3）
+const O5 = (r, c) => { const m = { 3: { 10: 'フレーム', 11: '売上日', 12: '型式', 13: '客先', 14: '受注No', 15: '台数', 16: '取数', 17: 'フレーム枚数' }, 4: { 10: 'X', 11: 46328, 12: 'MODEL-Z', 13: '見本商事', 14: 25728, 15: 2, 16: 2, 17: 4 }, 5: { 10: 'Y', 11: 46329, 12: 'MODEL-Q', 15: 1, 16: 1, 17: 1 } }; return m[r] && m[r][c] != null ? m[r][c] : base3(r, c); };
+const FR5 = C.parseWorkbook(n => (n === '注残・出荷明細' ? O5 : sh3(n)));
+assert.equal(FR5.orders.length, 1);
+assert.equal(FR5.ships.length, 2);
+assert.deepEqual([FR5.ships[0].frame, C.isoDay(FR5.ships[0].ship), FR5.ships[0].no, FR5.ships[0].need], ['X', '2026-11-02', '25728', 4]);
 
 // ---- 受注入力日・納期（受注明細出力.csv を後ろから読む） ----
 (async () => {
