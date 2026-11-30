@@ -54,6 +54,10 @@ assert.equal(C.frameInfo(FR, 'X', t4).avail, 0);
 assert.equal(C.isoDay(C.frameEarliest(FR, 'X', 3, t4).date), '2026-12-05');
 assert.equal(C.frameEarliest(FR, 'X', 6, t4), null);
 assert.ok(C.frameInfo(FR, 'Y', t1).noStock);
+// 足りないところ：12/1 から見ると 12/3 に −5 → 5 枚足りない
+const sh1 = C.frameShort(FR, 'X', t1);
+assert.equal(C.isoDay(sh1.first.date), '2026-12-03'); assert.equal(sh1.short, 5);
+assert.equal(C.frameShort(FR, 'X', t4).short, 0);
 // 起点日より前（Excel が空欄）は、起点日からの数字を使う
 FR.frames.X.atp[0] = null; FR.frames.X.atp[1] = null;
 assert.equal(C.frameInfo(FR, 'X', t1).avail, -5);
@@ -103,6 +107,112 @@ const S = C.sample(new Date(2026, 10, 27));
 const b = C.answer(S.FR, S.PL, 'SAMPLE-200', 5, new Date(2026, 10, 27));
 assert.ok(b && b.parts.length === 4);
 assert.equal(C.modelList(S.FR, S.PL).length, 3);
+// ---- 管理表（工程ごとの計画・実績） ----
+// 3行目：D〜L は月別などの列、M 列（c=12）から 11/1〜12/31 の日付。6行目が見出し。7行目から 計画・実績 の 2 行ずつ
+function makeKanri() {
+  const K = {}, put = (r, c, v) => { (K[r] = K[r] || {})[c] = v; };
+  const d0 = 46327; // 2026/11/1
+  put(2, 7, '11月'); for (let j = 0; j < 61; j++) put(2, 12 + j, d0 + j);
+  put(5, 0, '品目'); put(5, 1, '工程'); put(5, 2, '区分');
+  const day = n => 12 + n - 1;               // 11月 n 日の列
+  // 実際の DA 全周ゴムの形：計画 11/7 57・11/27 69・11/30 68・12/2 69、実績 11/7 57・11/26 21・11/27 92
+  put(6, 0, 'DA'); put(6, 1, '全周ゴム'); put(6, 2, '計画'); put(7, 0, 'DA'); put(7, 1, '全周ゴム'); put(7, 2, '実績');
+  put(6, day(7), 57); put(6, day(27), 69); put(6, day(30), 68); put(6, day(32), 69);
+  put(7, day(7), 57); put(7, day(26), 21); put(7, day(27), 92);
+  // 空き枠（品目が空）は読まない
+  put(8, 1, '絞り(入荷)'); put(8, 2, '計画'); put(9, 1, '絞り(入荷)'); put(9, 2, '実績');
+  put(10, 0, 'DG8'); put(10, 1, '袖穴'); put(10, 2, '計画'); put(11, 0, 'DG8'); put(11, 1, '袖穴'); put(11, 2, '実績');
+  const Hl = {}; const hp = (r, c, v) => { (Hl[r] = Hl[r] || {})[c] = v; };
+  hp(0, 0, '日付'); hp(1, 0, '2026/11/1'); hp(1, 2, '休業'); hp(2, 0, '2026/11/2'); hp(2, 2, '出勤'); hp(3, 0, '2026/11/7'); hp(3, 2, '出勤');
+  const fn = S => (r, c) => (S[r] && S[r][c] != null ? S[r][c] : null);
+  return { K: fn(K), H: fn(Hl) };
+}
+const KS = makeKanri();
+const KR = C.parseKanri(n => (n === '管理表' ? KS.K : null));
+assert.equal(KR.dates.length, 61);
+assert.equal(C.isoDay(KR.dates[0]), '2026-11-01');
+assert.deepEqual(KR.items, ['DA', 'DG8']);
+assert.equal(KR.rows.length, 2);
+const k30 = C.kanriCalc(KR.dates, KR.rows[0].plan, KR.rows[0].act, new Date(2026, 10, 30));
+assert.equal(k30.land, 238);      // 実績 170 ＋ 今日の計画 68
+assert.equal(k30.delay, 44);      // 昨日までの 実績 170 − 計画 126
+assert.equal(k30.next, 69);       // 12月の計画
+assert.deepEqual(k30.months[0], { y: 2026, m: 11, plan: 194, act: 170 });
+assert.equal(C.actState(KR.dates[26], 69, 92, new Date(2026, 10, 30)), '');
+assert.equal(C.actState(KR.dates[29], 68, null, new Date(2026, 10, 30)), '');      // 今日はまだ未入力でよい
+assert.equal(C.actState(KR.dates[26], 69, null, new Date(2026, 10, 30)), 'miss');
+const HOL = C.parseHolidays(n => (n === '休日' ? KS.H : null));
+assert.ok(C.isOff(HOL, new Date(2026, 10, 1)));
+assert.ok(!C.isOff(HOL, new Date(2026, 10, 7)));   // 土曜でも出勤日
+assert.equal(C.itemGroup('DG8'), 'DG');
+assert.ok(C.frameInGroup('DL', 'DX') && C.frameInGroup('DG6', 'DG') && !C.frameInGroup('DA', 'DG'));
+// 管理表が無くても引き当ては読める
+assert.equal(FR.kanri, null);
+
+// 注残の下の「■出荷実績」のまとまりは注残に入れない
+const sh3 = makeSheets(), base3 = sh3('注残・出荷明細');
+const O3 = (r, c) => { const m = { 6: { 0: '■出荷実績' }, 7: { 0: 'フレーム' }, 8: { 0: 'X', 1: 46350, 2: 'MODEL-Z', 5: 9 } }; return m[r] && m[r][c] != null ? m[r][c] : base3(r, c); };
+const FR3 = C.parseWorkbook(n => (n === '注残・出荷明細' ? O3 : sh3(n)));
+assert.equal(FR3.orders.length, 1);
+// 出荷実績は見出しの名前で列を探して読む
+const O4 = (r, c) => { const m = { 6: { 0: '■出荷実績（売上）' }, 7: { 0: 'フレーム', 1: '出荷日', 2: '型式', 3: '客先', 4: '伝票No', 5: '台数', 6: '取数', 7: 'フレーム枚数' }, 8: { 0: 'X', 1: 46350, 2: 'MODEL-Z', 3: '見本商事', 4: 77, 5: 3, 6: 2, 7: 6 } }; return m[r] && m[r][c] != null ? m[r][c] : base3(r, c); };
+const FR4 = C.parseWorkbook(n => (n === '注残・出荷明細' ? O4 : sh3(n)));
+assert.equal(FR4.orders.length, 1);
+assert.equal(FR4.ships.length, 1);
+assert.deepEqual([FR4.ships[0].frame, C.isoDay(FR4.ships[0].ship), FR4.ships[0].no, FR4.ships[0].need], ['X', '2026-11-24', '77', 6]);
+// 今の Excel の形：出荷実績は注残の右（K 列＝c10 から）。見出しは 4 行目（r=3）
+const O5 = (r, c) => { const m = { 3: { 10: 'フレーム', 11: '売上日', 12: '型式', 13: '客先', 14: '受注No', 15: '台数', 16: '取数', 17: 'フレーム枚数' }, 4: { 10: 'X', 11: 46328, 12: 'MODEL-Z', 13: '見本商事', 14: 25728, 15: 2, 16: 2, 17: 4 }, 5: { 10: 'Y', 11: 46329, 12: 'MODEL-Q', 15: 1, 16: 1, 17: 1 } }; return m[r] && m[r][c] != null ? m[r][c] : base3(r, c); };
+const FR5 = C.parseWorkbook(n => (n === '注残・出荷明細' ? O5 : sh3(n)));
+assert.equal(FR5.orders.length, 1);
+assert.equal(FR5.ships.length, 2);
+assert.deepEqual([FR5.ships[0].frame, C.isoDay(FR5.ships[0].ship), FR5.ships[0].no, FR5.ships[0].need], ['X', '2026-11-02', '25728', 4]);
+
+// ---- 注残・出荷実績・見込み在庫を SMILE のデータから計算する ----
+const bomCsv = '\uFEFF親品目ｺｰﾄﾞ\t子品目ｺｰﾄﾞ\tﾀﾞﾐｰ構成区分\t展開ｽﾄｯﾌﾟ区分\t製番\t使用禁止日\t失効日\t取数(分子)\t取数(分母)\n' +
+  'UDALS\tSUBDA\t0\t0\t\t\t\t1\t1\n' +          // UDALS → 中間品 → DA フレーム 1 枚
+  'SUBDA\t21061401000V\t0\t0\t\t\t\t1\t1\n' +
+  'DAT2\t21061401000\t0\t0\t\t\t\t2\t1\n' +    // DA-T2 は DA 2 枚
+  'DAT2\tOLD\t0\t0\t\t20200101\t\t1\t1\n' +      // 使用禁止は読まない
+  'DMBT3DX\t21062001000\t0\t0\t\t\t\t1\t1\n';
+const BOM = C.parseBom(bomCsv, new Date(2026, 10, 30));
+assert.deepEqual(BOM.UDALS, { SUBDA: 1 }); assert.equal(BOM.DAT2.OLD, undefined);
+assert.deepEqual(C.framesOf('UDALS', BOM), { DA: 1 });
+assert.deepEqual(C.framesOf('DAT2', BOM), { DA: 2 });
+assert.deepEqual(C.framesOf('DAT2/T', BOM), { DA: 2 });            // 末尾の /T は元の型式で
+assert.deepEqual(C.framesOf('DMBT3DX', BOM), { DL: 1, 'DMトレー': 2 });
+const hist = {
+  sales_order_details: {
+    '27001': { header: { shipment_date: '2026/11/27', due_date: '2026/11/27', order_date: '2026/11/10', customer_alias: '見本商事' }, lines: [{ code: 'UDALS', qty: 5, sold_qty: 2, remaining_qty: 3 }] },  // 期限切れ 3
+    '27002': { header: { shipment_date: '2026/12/02', customer_alias: '例示物流' }, lines: [{ code: 'DAT2', qty: 10, sold_qty: 0, remaining_qty: 10 }, { code: 'XYZ', remaining_qty: 4 }] },
+    '27003': { header: { shipment_date: '2027/01/15' }, lines: [{ code: 'UDALS', remaining_qty: 7 }] }   // 表の期間の後
+  },
+  items: { UDALS: { sales: [{ date: '2026/11/28', qty: 4, sales_no: 'S1' }, { date: '2026/11/30', qty: 1 }] } }
+};
+const D = C.ordersFromHistory(hist, BOM);
+assert.equal(D.orders.length, 3); assert.equal(D.orders[1].need, 20);
+assert.equal(D.ships.length, 2);
+// 管理表：11/28〜12/5、DA 全周ゴム 計画 12/1 に 30、実績 11/28 に 2
+const kd = []; for (let i = 0; i < 8; i++) kd.push(new Date(2026, 10, 28 + i));
+const nul = () => new Array(8).fill(null);
+const kp = nul(), ka = nul(); kp[3] = 30; ka[0] = 2;
+const KAN = { dates: kd, rows: [{ item: 'DA', proc: '全周ゴム', plan: kp, act: ka }], items: ['DA'] };
+const AL = C.buildAlloc(KAN, [{ name: 'DA', start: new Date(2026, 10, 28), stock: 10 }], D, new Date(2026, 10, 30));
+const fa = AL.frames.DA;
+// 11/28：10＋2−4＝8、11/29：8、11/30（今日）：今日出た1と期限切れ3を引く 8−1−3＝4、12/1：＋30＝34、12/2：−20＝14 … 1月以降 −7 → 7
+assert.deepEqual(fa.stock.slice(0, 5), [8, 8, 4, 34, 14]);
+assert.equal(fa.order[0], 3);                          // 期限切れは元の出荷予定日（表の最初の日）に出す
+assert.equal(fa.after.order, 7); assert.equal(fa.after.stock, 7);
+assert.equal(fa.atp[2], 4); assert.equal(fa.atp[4], 7);
+assert.equal(AL.models.DAT2.frames[0].per, 2);
+assert.deepEqual(C.parseStockCfg({ frames: [{ name: 'DA', start: '2026-11-28', stock: 139 }] })[0].stock, 139);
+// 出荷実績は ship_index.json（毎時）から。注残を作った日以降に出た分は注残からも引く（二重に引かない）
+const hist2 = Object.assign({}, hist, { as_of: '2026/11/30' });
+const SI = { ships: [{ date: '2026-11-30', juchu: '27002', custName: '例示物流', lines: [['DAT2', 'DA-T2', '4', '27002']] }, { date: '2026-11-29', lines: [['UDALS', 'x', '2', '26000']] }] };
+const D2 = C.ordersFromHistory(hist2, BOM, SI);
+assert.equal(D2.ships.length, 2);
+assert.equal(D2.orders.find(o => o.no === '27002' && o.model === 'DAT2').qty, 6);   // 10 − 今日出た 4
+assert.equal(D2.ships.find(x => x.model === 'DAT2').need, 8);
+
 // ---- 受注入力日・納期（受注明細出力.csv を後ろから読む） ----
 (async () => {
   const csv = '\uFEFF受注日付\t受注№\t品目\t納期\n20261101\t000123\tA\t20261215\n20261105\t124\tB\t2026/12/20\n';

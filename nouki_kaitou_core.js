@@ -102,16 +102,26 @@
     }
     if (!order.length) throw new Error('「' + FRAME_SHEET + '」にフレームのまとまりが見つかりません');
     var note = String(H(1, 3) || '').trim();
-    var orders = [], O = sheet(ORDER_SHEET);
+    var orders = [], ships = [], O = sheet(ORDER_SHEET), shipFrom = -1;
     if (O) {
       for (var i = 4; i < 3000; i++) {
         var fr = String(O(i, 0) || '').trim();
-        if (!fr) { if (!String(O(i + 1, 0) || '').trim()) break; continue; }
+        if (!fr) { if (!String(O(i + 1, 0) || '').trim() && !String(O(i + 2, 0) || '').trim()) break; continue; }
+        if (fr.charAt(0) === '■' || fr === 'フレーム') { shipFrom = i; break; }   // 下の「出荷実績」のまとまりは注残ではない
         orders.push({
           frame: fr, ship: xlDate(O(i, 1)), model: String(O(i, 2) || '').trim(), cust: String(O(i, 3) || '').trim(),
           no: String(O(i, 4) == null ? '' : O(i, 4)).trim(), qty: num(O(i, 5)) || 0, per: num(O(i, 6)) || 1,
           need: num(O(i, 7)), note: String(O(i, 8) || '').trim()
         });
+      }
+    }
+    if (O) {
+      /* 出荷実績は、注残の右側（今の Excel は K 列から）に並んでいる。無ければ注残の下を探す */
+      var side = null;
+      for (var hr2 = 2; hr2 < 6 && !side; hr2++) for (var cc = 2; cc < 40; cc++) if (String(O(hr2, cc) || '').trim() === 'フレーム') { side = { r: hr2, c: cc }; break; }
+      if (side) ships = parseShips(O, side.r, side.c);
+      else if (shipFrom >= 0) {
+        for (var h3 = shipFrom; h3 < shipFrom + 6; h3++) if (String(O(h3, 0) || '').trim() === 'フレーム') { ships = parseShips(O, h3, 0); break; }
       }
     }
     /* 型式 → フレーム・取数（注残に出てきた組み合わせ） */
@@ -123,7 +133,117 @@
     /* 同じ型式が複数のフレームを使う（例：DMBT2DX は DX のフレームと DMトレー）。フレームごとに取数を覚える */
     if (!m.frames.some(function (x) { return x.frame === o.frame; })) m.frames.push({ frame: o.frame, per: o.per });
   });
-    return { dates: dates, frames: frames, frameOrder: order, orders: orders, models: models, note: note };
+    var kanri = null, hol = null;
+    try { kanri = parseKanri(sheet); } catch (e) { kanri = { error: e.message }; }
+    try { hol = parseHolidays(sheet); } catch (e) { hol = null; }
+    return { dates: dates, frames: frames, frameOrder: order, orders: orders, ships: ships, models: models, note: note, kanri: kanri, hol: hol };
+  }
+  /* 「注残・出荷明細」タブの出荷実績（売上）のまとまり。hr＝見出しの行、c0＝「フレーム」の列。見出しの名前で列を探す */
+  function parseShips(O, hr, c0) {
+    var hd = []; for (var c = c0; c < c0 + 14; c++) hd.push(String(O(hr, c) || '').trim());
+    var col = function (re) { for (var k = 1; k < hd.length; k++) if (re.test(hd[k])) return c0 + k; return -1; };
+    var cD = col(/日/), cM = col(/型式/), cC = col(/客|得意/), cN = col(/No|№|ＮＯ|伝票|番号/i), cQ = col(/台数|数量/), cP = col(/取数/),
+        cF = col(/フレーム.*(枚|数)|枚数/), cR = col(/備考/);
+    var out = [], blank = 0;
+    for (var r = hr + 1; r < hr + 3000; r++) {
+      var fr = String(O(r, c0) || '').trim();
+      if (!fr) { if (++blank > 2) break; continue; }
+      blank = 0;
+      if (fr.charAt(0) === '■') break;
+      var g = function (k) { return k >= 0 ? O(r, k) : null; };
+      out.push({ frame: fr, ship: xlDate(g(cD)), model: String(g(cM) || '').trim(), cust: String(g(cC) || '').trim(),
+                 no: String(g(cN) == null ? '' : g(cN)).trim(), qty: num(g(cQ)) || 0, per: num(g(cP)) || 1, need: num(g(cF)),
+                 note: String(g(cR) || '').trim() });
+    }
+    return out;
+  }
+
+  /* ============================================================
+     「管理表」タブ（工場が入れる工程ごとの計画・実績）を読む
+     ・3行目に日付（今は M 列から。列を足しても見つかるように、続いている日付を探す）
+     ・見出しの行（A 列「品目」・B 列「工程」）の下に、工程ごとに 2 行（上＝計画、下＝実績）
+     ・品目が空の行（空き枠）は読まない
+     ============================================================ */
+  var KANRI_SHEET = '管理表', HOL_SHEET = '休日';
+  function parseKanri(sheet) {
+    var K = sheet(KANRI_SHEET);
+    if (!K) return null;
+    var c0 = -1;
+    for (var c = 3; c < 60 && c0 < 0; c++) {
+      var a = xlDate(K(2, c)), b = xlDate(K(2, c + 1));
+      if (a && b && b - a === 864e5) c0 = c;
+    }
+    if (c0 < 0) throw new Error('「' + KANRI_SHEET + '」の3行目に日付が見つかりません');
+    var dates = [];
+    for (var j = c0; j < c0 + 400; j++) { var d = xlDate(K(2, j)); if (!d) break; dates.push(d); }
+    var hr = -1;
+    for (var r = 0; r < 30 && hr < 0; r++) {
+      if (String(K(r, 0) || '').indexOf('品') >= 0 && String(K(r, 1) || '').indexOf('工程') >= 0) hr = r;
+    }
+    if (hr < 0) throw new Error('「' + KANRI_SHEET + '」の見出し（品目・工程）が見つかりません');
+    var vals = function (rr) { var v = []; for (var k = 0; k < dates.length; k++) v.push(num(K(rr, c0 + k))); return v; };
+    var rows = [], items = [];
+    for (r = hr + 1; r < hr + 600; r++) {
+      var kind = String(K(r, 2) || '').trim();
+      if (kind !== '計画') { if (!kind && !String(K(r, 1) || '').trim() && !String(K(r + 1, 2) || '').trim()) break; continue; }
+      var item = String(K(r, 0) || '').trim(), proc = String(K(r, 1) || '').trim();
+      if (!item || !proc) continue;                      // 空き枠
+      if (String(K(r + 1, 2) || '').trim() !== '実績') continue;
+      rows.push({ item: item, proc: proc, note: String(K(r, 3) || '').trim(), plan: vals(r), act: vals(r + 1), row: r + 1 });
+      if (items.indexOf(item) < 0) items.push(item);
+    }
+    return { dates: dates, rows: rows, items: items };
+  }
+  /* 「休日」タブ：A 列 日付、C 列 区分（休業／出勤）。休業の日を返す（'2026-12-28': true） */
+  function parseHolidays(sheet) {
+    var H = sheet(HOL_SHEET);
+    if (!H) return null;
+    var off = {}, n = 0;
+    for (var r = 1; r < 800; r++) {
+      var d = xlDate(H(r, 0));
+      if (!d) { if (++n > 3) break; continue; }
+      n = 0;
+      if (String(H(r, 2) || '').indexOf('休') >= 0) off[isoDay(d)] = true;
+    }
+    return off;
+  }
+  function isOff(hol, d) {
+    if (hol && Object.keys(hol).length) return !!hol[isoDay(d)];
+    var w = d.getDay(); return w === 0 || w === 6;
+  }
+  /* 品目のまとまり（DG8・DG6 は DG、トレーはそのまま） */
+  function itemGroup(item) { return String(item).replace(/\d+$/, ''); }
+  /* フレーム名（引き当て）が品目のまとまりに入るか。DL は管理表では DX */
+  function frameInGroup(frame, group) {
+    var g = itemGroup(frame);
+    return g === group || (g === 'DL' && group === 'DX') || (g === 'SM' && group === 'SL');
+  }
+
+  /* ---------- 管理表の数字（工程 1 つ分） ----------
+     着地     ＝ 今月の、昨日までの実績 ＋ 今日からの「実績（入っていれば）か計画」
+     翌月計画 ＝ 来月 1 日〜末日の計画の合計
+     遅延     ＝ 昨日までの（実績 − 計画）の合計。マイナスが遅れ、プラスが先行
+     月別     ＝ 月ごとの計画と実績の合計 */
+  function kanriCalc(dates, plan, act, today) {
+    var t = day0(today).getTime(), y = today.getFullYear(), m = today.getMonth();
+    var ny = m === 11 ? y + 1 : y, nm = (m + 1) % 12;
+    var land = 0, next = 0, delay = 0, months = {}, order = [];
+    for (var i = 0; i < dates.length; i++) {
+      var d = dates[i], p = plan[i] || 0, a = act[i], dt = d.getTime();
+      var key = d.getFullYear() + '-' + (d.getMonth() + 1);
+      if (!months[key]) { months[key] = { y: d.getFullYear(), m: d.getMonth() + 1, plan: 0, act: 0 }; order.push(key); }
+      months[key].plan += p; months[key].act += a || 0;
+      if (d.getFullYear() === y && d.getMonth() === m) land += dt < t ? (a || 0) : (a != null ? a : p);
+      if (d.getFullYear() === ny && d.getMonth() === nm) next += p;
+      if (dt < t) delay += (a || 0) - p;
+    }
+    return { land: land, next: next, delay: delay, months: order.map(function (k) { return months[k]; }) };
+  }
+  /* 実績のマスの状態：'miss'＝計画があるのに昨日までに入っていない、'short'＝計画より少ない、'' */
+  function actState(d, p, a, today) {
+    if (day0(d).getTime() >= day0(today).getTime()) return '';
+    if (a == null) return p ? 'miss' : '';
+    return p && a < p ? 'short' : '';
   }
 
   /* ---------- フレームの計算（Excel の値をそのまま使う） ---------- */
@@ -141,6 +261,24 @@
     for (var i = T; i < FR.dates.length && a == null; i++) a = f.atp[i];
     if (a == null && f.after) a = f.after.atp;
     return { f: f, T: T, avail: a, noStock: f.stock0 == null };
+  }
+  /* 足りないところ：見込み在庫が最初にマイナスになる日（この日の出荷予定の一部が出せない）と、
+     いちばん足りなくなる枚数（＝計画をこれだけ増やさないと注残を全部は出せない） */
+  function frameShort(FR, name, today) {
+    var x = frameInfo(FR, name, today);
+    if (!x) return null;
+    var f = x.f, first = null, worst = null;
+    for (var i = x.T; i < FR.dates.length; i++) {
+      var v = f.stock[i];
+      if (v == null) continue;
+      if (v < 0 && !first) first = { date: FR.dates[i], stock: v };
+      if (v < 0 && (!worst || v < worst.stock)) worst = { date: FR.dates[i], stock: v };
+    }
+    if (f.after && f.after.stock != null && f.after.stock < 0) {
+      if (!first) first = { date: null, label: f.after.label, stock: f.after.stock };
+      if (!worst || f.after.stock < worst.stock) worst = { date: null, label: f.after.label, stock: f.after.stock };
+    }
+    return { first: first, worst: worst, short: worst ? -worst.stock : 0 };
   }
   /* need 枚がそろう最初の日。{ date, after:true（期間の外）}。そろわなければ null */
   function frameEarliest(FR, name, need, today) {
@@ -231,7 +369,7 @@
       if (kind === 'frame') {
         var fn = frameNameOf(PL, code, FR);
         if (fn && FR && FR.frames[fn]) { parts.push(framePart(FR, fn, per, qty, today, code)); frameDone = true; return; }
-        notes.push('フレーム ' + code + ' は Excel の表にないため、FUJIN の数字で出しています');
+        notes.push('フレーム ' + code + ' は工場の計画にないため、FUJIN の数字で出しています');
       }
       parts.push(plPart(PL, code, per, kind, qty, cache));
     });
@@ -241,7 +379,7 @@
   if (frM && FR) (frM.frames || [{ frame: frM.frame, per: frM.per }]).slice().reverse().forEach(function (x) {
     if (!covered[x.frame] && FR.frames[x.frame]) { parts.unshift(framePart(FR, x.frame, x.per, qty, today, null)); covered[x.frame] = true; }
   });
-    if (!parts.some(function (p) { return p.kind === 'frame'; })) notes.push('この型式のフレームが分かりません（Excel の注残にも FUJIN の型式の部品にも出てきません）');
+    if (!parts.some(function (p) { return p.kind === 'frame'; })) notes.push('この型式のフレームが分かりません（注残にも FUJIN の型式の部品にも出てきません）');
     if (!M) notes.push('FUJIN の型式の部品に無いので、ハンドル・キャスターは出せません（フレームだけで判断しています）');
 
     /* まとめ */
@@ -270,6 +408,184 @@
     return { kind: kind, label: (KLAB[kind] || kind) + ' ' + (it.name || code), code: code, per: per, need: need,
              avail: avail, units: avail == null ? null : Math.floor(Math.max(0, avail) / per),
              when: plEarliest(PL, code, need, cache), src: 'FUJIN', orders: plOrders(PL, code) };
+  }
+
+  /* ============================================================
+     注残・出荷実績・見込み在庫を、SMILE のデータから自分で計算する（Excel の引き当てタブの代わり）
+     ・注残     ：FUJIN が 1 日 2 回作る item_history.json の「未完納の受注」（sales_order_details）
+     ・出荷実績 ：同じファイルの品目ごとの売上（items[品目].sales）
+     ・型式 → フレーム枚数：構成マスタ.csv を下までたどる（フレームの品目に当たったら止める）
+       トレーは型式の名前で数える（DMBT…＝DMトレー、SMBT…＝SMトレー。BT3 は 2 枚、ほかは 1 枚）
+     ・完成     ：工場の計画（管理表）の各フレームの「全周ゴム」。昨日までは実績、今日からは実績か計画
+     ・起点在庫 ：frame_stock.json（チャットで聞いた実棚を Claude が入れる）
+     見込み在庫 ＝ 起点在庫 ＋ 完成 − 出荷実績（今日まで）− 注残（今日から。期限切れは今日に引く）
+     新規で出せる枚数 ＝ その日から先で見込み在庫がいちばん少ないところ
+     ============================================================ */
+  var FRAME_ITEM_OF = { DL: 'DX' };          // 引き当てのフレーム名 → 管理表の品目名（違うものだけ）
+  function frameOfCode(code) {
+    var c = String(code || '').trim().replace(/V$/i, '');
+    return FRAME_CODES[c] || null;
+  }
+  /* CSV の文字列 → 行（配列）の配列。タブ区切りかカンマ区切りかは見出しで決める。"" で囲んだ値も読む */
+  function parseCsv(text) {
+    text = String(text).replace(/^﻿/, '');
+    var first = text.slice(0, text.indexOf('\n') > 0 ? text.indexOf('\n') : text.length);
+    var sep = first.split('\t').length > first.split(',').length ? '\t' : ',';
+    var rows = [], row = [], cur = '', q = false;
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (q) { if (ch === '"') { if (text.charAt(i + 1) === '"') { cur += '"'; i++; } else q = false; } else cur += ch; continue; }
+      if (ch === '"') { q = true; continue; }
+      if (ch === sep) { row.push(cur); cur = ''; continue; }
+      if (ch === '\n' || ch === '\r') { if (ch === '\r' && text.charAt(i + 1) === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; continue; }
+      cur += ch;
+    }
+    if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+    return rows;
+  }
+  function ymdStr(s) { return ymd(String(s || '').replace(/\//g, '')) || ymd(s); }
+  /* 構成マスタ.csv → { 親: { 子: 取数 } }。FUJIN（build_plan_ledger.py）と同じ除外：ダミー・展開ストップ・製番別・使用禁止・失効 */
+  function parseBom(text, today) {
+    var rows = parseCsv(text);
+    if (!rows.length) return {};
+    var hd = rows[0].map(function (h) { return String(h).replace(/[\s　]/g, ''); });
+    var ix = function (n) { return hd.indexOf(n); };
+    var iP = ix('親品目ｺｰﾄﾞ'), iC = ix('子品目ｺｰﾄﾞ'), iD = ix('ﾀﾞﾐｰ構成区分'), iS = ix('展開ｽﾄｯﾌﾟ区分'), iSb = ix('製番'),
+        iF = ix('使用禁止日'), iX = ix('失効日'), iN = ix('取数(分子)'), iM = ix('取数(分母)');
+    if (iP < 0 || iC < 0) throw new Error('構成マスタの見出し（親品目ｺｰﾄﾞ・子品目ｺｰﾄﾞ）が見つかりません');
+    var t = day0(today || new Date()), bom = {};
+    var v = function (r, k) { return k >= 0 ? String(r[k] == null ? '' : r[k]).trim() : ''; };
+    for (var r = 1; r < rows.length; r++) {
+      var R = rows[r], pa = v(R, iP), ch = v(R, iC);
+      if (!pa || !ch) continue;
+      if (bom[pa] && ch in bom[pa]) continue;
+      if (['', '0'].indexOf(v(R, iD)) < 0 || ['', '0'].indexOf(v(R, iS)) < 0) continue;
+      var sb = v(R, iSb); if (sb && ['0', '000000000000', '0000000000-00'].indexOf(sb) < 0) continue;
+      var fb = ymdStr(v(R, iF)); if (fb && fb <= t) continue;
+      var ex = ymdStr(v(R, iX)); if (ex && ex < t) continue;
+      var n = num(v(R, iN)) || 0, d = num(v(R, iM)) || 1;
+      if (n <= 0) continue;
+      (bom[pa] = bom[pa] || {})[ch] = n / d;
+    }
+    return bom;
+  }
+  /* 品目（完成品）1 台に、どのフレームが何枚入るか */
+  function framesOf(code, bom, memo, depth) {
+    memo = memo || {}; depth = depth || 0;
+    if (memo[code]) return memo[code];
+    var out = {}, f = frameOfCode(code);
+    if (f) { out[f] = 1; return (memo[code] = out); }
+    if (depth > 12) return out;
+    memo[code] = out;                                    // 構成が輪になっていても止まるように
+    var ch = bom[code];
+    if (!ch && code.indexOf('/') > 0) { ch = {}; ch[code.split('/')[0]] = 1; }   // 末尾の /T などは元の型式で数える
+    if (ch) Object.keys(ch).forEach(function (c) {
+      var sub = framesOf(c, bom, memo, depth + 1);
+      Object.keys(sub).forEach(function (k) { out[k] = (out[k] || 0) + sub[k] * ch[c]; });
+    });
+    var m = norm(code).match(/^(DM|SM)BT(\d)/);
+    if (m) out[m[1] + 'トレー'] = m[2] === '3' ? 2 : 1;
+    return out;
+  }
+  /* 注残の一覧・出荷実績の一覧（フレーム枚数に直したもの）
+     ・注残：item_history.json（FUJIN・1 日 2 回）の未完納の受注
+     ・出荷実績：ship_index.json（RPA 専用機・日中は毎時）の出荷明細。無ければ item_history.json の売上
+     item_history.json を作った日（as_of）以降に出荷された分は、注残からも引く（注残の更新が出荷より遅れる間に、二重に引かないように） */
+  function ordersFromHistory(hist, bom, shipIdx) {
+    var memo = {}, orders = [], ships = [], since = {};
+    var asOf = hist && hist.as_of ? ymdStr(hist.as_of) : null;
+    if (shipIdx && shipIdx.ships) {
+      shipIdx.ships.forEach(function (sh) {
+        var d = ymdStr(sh.date); if (!d) return;
+        (sh.lines || []).forEach(function (l) {
+          var code = String(l[0] || '').trim(), q = num(l[2]) || 0, jn = jno(l[3] || sh.juchu);
+          if (!code || !q) return;
+          if (asOf && d >= asOf && jn) since[jn + '|' + code] = (since[jn + '|' + code] || 0) + q;
+          var fr = framesOf(code, bom, memo);
+          Object.keys(fr).forEach(function (f) {
+            ships.push({ frame: f, ship: d, model: code, cust: sh.custName || sh.cust || '', no: jn, qty: q, per: fr[f], need: q * fr[f], note: '' });
+          });
+        });
+      });
+    } else {
+      var items = (hist && hist.items) || {};
+      Object.keys(items).forEach(function (code) {
+        var fr = framesOf(code, bom, memo), fs = Object.keys(fr);
+        if (!fs.length) return;
+        (items[code].sales || []).forEach(function (x) {
+          var q = num(x.qty) || 0; if (!q) return;
+          fs.forEach(function (f) { ships.push({ frame: f, ship: ymdStr(x.date), model: code, cust: x.customer || '', no: x.sales_no || '', qty: q, per: fr[f], need: q * fr[f], note: '' }); });
+        });
+      });
+    }
+    var det = (hist && hist.sales_order_details) || {};
+    Object.keys(det).forEach(function (no) {
+      var h = det[no].header || {};
+      var ship = ymdStr(h.shipment_date) || ymdStr(h.due_date);
+      (det[no].lines || []).forEach(function (l) {
+        var code = String(l.code || '').trim();
+        var rem = num(l.remaining_qty); if (rem == null) rem = (num(l.qty) || 0) - (num(l.sold_qty) || 0);
+        var k = jno(no) + '|' + code, gone = Math.min(rem, since[k] || 0);
+        if (gone > 0) { since[k] -= gone; rem -= gone; }
+        if (!(rem > 0) || !code) return;
+        var fr = framesOf(code, bom, memo);
+        Object.keys(fr).forEach(function (f) {
+          orders.push({ frame: f, ship: ship, model: code, name: l.name || '', cust: h.customer_alias || h.customer_name || '',
+                        no: String(no), qty: rem, per: fr[f], need: rem * fr[f], note: '', od: ymdStr(h.order_date), due: ymdStr(h.due_date) });
+        });
+      });
+    });
+    return { orders: orders, ships: ships };
+  }
+  /* 引き当ての表を作る。frameList＝[{ name, start(Date), stock }]、kanri＝管理表、today */
+  function buildAlloc(kanri, frameList, data, today) {
+    var dates = kanri.dates, N = dates.length, T = todayIndex(dates, today), t0 = day0(today).getTime();
+    var last = dates[N - 1], nm = new Date(last.getFullYear(), last.getMonth() + 1, 1);
+    var afterLabel = (nm.getMonth() + 1) + '月以降';
+    var dIdx = {}; dates.forEach(function (d, i) { dIdx[isoDay(d)] = i; });
+    var frames = {}, order = [];
+    frameList.forEach(function (fl) {
+      var name = fl.name, item = FRAME_ITEM_OF[name] || name;
+      var mk = new Array(N).fill(0), used = new Array(N).fill(0), ord = new Array(N).fill(0), ordAfter = 0, late = 0;
+      kanri.rows.forEach(function (r) {
+        if (r.item !== item || r.proc !== '全周ゴム') return;
+        for (var i = 0; i < N; i++) { var a = r.act[i], p = r.plan[i]; mk[i] += i < T ? (a || 0) : (a != null ? a : (p || 0)); }
+      });
+      data.ships.forEach(function (x) { if (x.frame !== name || !x.ship) return; var i = dIdx[isoDay(x.ship)]; if (i != null && i <= T) used[i] += x.need; });
+      data.orders.forEach(function (o) {
+        if (o.frame !== name) return;
+        var d = o.ship, i;
+        if (!d) i = T; else if (d.getTime() < dates[0].getTime()) i = 0; else { i = dIdx[isoDay(d)]; if (i == null) { ordAfter += o.need; return; } }
+        ord[i] += o.need;
+        if (d && d.getTime() < t0) late += o.need;
+      });
+      var start = fl.start ? day0(fl.start) : dates[0], s0 = dIdx[isoDay(start)];
+      if (s0 == null) s0 = start.getTime() < dates[0].getTime() ? 0 : N;
+      var lateAt = Math.max(T, s0), stock = new Array(N).fill(null), s = null;
+      for (var i = 0; i < N; i++) {
+        if (i < s0) continue;
+        if (i === s0) s = fl.stock || 0;
+        s += mk[i] - (i <= T ? used[i] : 0) - (i >= T ? ord[i] : 0) - (i === lateAt ? late : 0);   // 今日は、もう出た分と今日の注残の両方を引く
+        stock[i] = s;
+      }
+      var stockAfter = s == null ? null : s - ordAfter, atp = new Array(N).fill(null), mn = stockAfter == null ? Infinity : stockAfter;
+      for (i = N - 1; i >= 0; i--) { if (stock[i] != null) mn = Math.min(mn, stock[i]); if (i >= T && stock[i] != null) atp[i] = mn; }
+      frames[name] = { name: name, start: start, stock0: fl.stock == null ? null : fl.stock, make: mk, used: used, order: ord, stock: stock, atp: atp,
+                       after: { label: afterLabel, order: ordAfter, stock: stockAfter, atp: stockAfter } };
+      order.push(name);
+    });
+    var models = {};
+    data.orders.forEach(function (o) {
+      var k = norm(o.model), m = models[k];
+      if (!m) m = models[k] = { model: o.model, frame: o.frame, per: o.per, frames: [] };
+      if (!m.frames.some(function (x) { return x.frame === o.frame; })) m.frames.push({ frame: o.frame, per: o.per });
+    });
+    return { dates: dates, frames: frames, frameOrder: order, orders: data.orders.filter(function (o) { return frames[o.frame]; }),
+             ships: data.ships.filter(function (o) { return frames[o.frame]; }), models: models };
+  }
+  /* frame_stock.json → [{ name, start, stock }]  */
+  function parseStockCfg(j) {
+    return ((j && j.frames) || []).map(function (f) { return { name: String(f.name), start: ymdStr(f.start) || xlDate(f.start), stock: num(f.stock) }; });
   }
 
   /* ============================================================
@@ -307,7 +623,31 @@
       FR.orders.push({ frame: m[1], ship: dates[Math.min(dates.length - 1, T + 2 + i * 3)], model: m[0], cust: custs[i % 4],
                        no: String(900100 + i), qty: q, per: m[2], need: q * m[2], note: '' });
     }
-    mods.forEach(function (m) { FR.models[norm(m[0])] = { model: m[0], frame: m[1], per: m[2] }; });
+    mods.forEach(function (m) { FR.models[norm(m[0])] = { model: m[0], frame: m[1], per: m[2], frames: [{ frame: m[1], per: m[2] }] }; });
+    /* 出荷実績（売上）の見本 */
+    FR.ships = [];
+    ['フレームA', 'フレームB'].forEach(function (nm) {
+      FR.frames[nm].used.forEach(function (u, j) { if (u) FR.ships.push({ frame: nm, ship: dates[j], model: nm === 'フレームA' ? 'SAMPLE-100' : 'SAMPLE-300', cust: custs[j % 4], no: String(800000 + j), qty: u, per: 1, need: u, note: '' }); });
+    });
+    /* 期限切れの注残（出荷予定日を過ぎてまだ出ていない）を 1 件 */
+    var late = Math.max(0, T - 3);
+    FR.frames['フレームB'].order[late] = 4;
+    FR.orders.push({ frame: 'フレームB', ship: dates[late], model: 'SAMPLE-300', cust: '見本商事', no: '900199', qty: 2, per: 2, need: 4, note: '' });
+    /* 管理表（工程ごとの計画・実績）の見本 */
+    var procs = ['絞り(入荷)', 'スポット', '鍍金出し', '鍍金戻り', '全周ゴム'], krows = [];
+    ['フレームA', 'フレームB'].forEach(function (nm, fi) {
+      procs.forEach(function (pr, pi) {
+        var plan = [], act = [];
+        for (var j = 0; j < dates.length; j++) {
+          var w = dates[j].getDay(), work = w !== 0 && w !== 6, p = work && (j + pi + fi) % 3 === 0 ? 10 + 5 * fi : null;
+          plan.push(p);
+          act.push(j < T && p ? (j % 7 === 0 ? null : j % 5 === 0 ? p - 3 : p) : null);
+        }
+        krows.push({ item: nm, proc: pr, note: '', plan: plan, act: act, row: 0 });
+      });
+    });
+    FR.kanri = { dates: dates, rows: krows, items: ['フレームA', 'フレームB'] };
+    FR.hol = null;
 
     var PLd = [];
     for (i = -14; i < 100; i++) PLd.push(isoDay(new Date(t.getFullYear(), t.getMonth(), t.getDate() + i)));
@@ -381,6 +721,9 @@
 
   return { norm: norm, jno: jno, ymd: ymd, juchuDates: juchuDates, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, addBizDays: addBizDays, fromSheetJS: fromSheetJS,
            parseWorkbook: parseWorkbook, todayIndex: todayIndex, frameInfo: frameInfo, frameEarliest: frameEarliest,
-           plCalc: plCalc, plEarliest: plEarliest, plOrders: plOrders, modelList: modelList, answer: answer, sample: sample,
+           frameShort: frameShort, plCalc: plCalc, plEarliest: plEarliest, plOrders: plOrders, modelList: modelList, answer: answer, sample: sample,
+           parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
+           kanriCalc: kanriCalc, actState: actState,
+           parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
            FRAME_CODES: FRAME_CODES, KLAB: KLAB };
 });

@@ -116,7 +116,7 @@ Shopify ──(A) 定期取得──▶ ec_shopify_*.csv ──▶ 画面でチ�
 |---|---|
 | `nouhin.txt` | 納品先マスタ取込ファイル（UTF-16 BOM・タブ区切り・CRLF・1行目見出し、42列）。新規がなければ置かない。**新規の納品先のコードは仮の番号（N00001…）**。専用機が取込の直前に本当のコードに置き換える（3-3d） |
 | `juchu.txt` | 受注伝票取込ファイル（同形式、121列） |
-| `manifest.json` | `{ "batchId", "requestedBy", "requestedAt", "files": [{ "name", "rows", "sha256" }, …] }`。受注（`juchu.txt`）の項目には **`slips`**（伝票の数）も付く（納品先には付けない）。`slips` はバッチ番号に含めない。仮の番号を使った新規の納品先があれば **`tempCodes`**（`[{customer, temp}]`）も付く（3-3d） |
+| `manifest.json` | `{ "batchId", "requestedBy", "requestedAt", "files": [{ "name", "rows", "sha256" }, …] }`。受注（`juchu.txt`）の項目には **`slips`**（伝票の数）も付く（納品先には付けない）。`slips` はバッチ番号に含めない。仮の番号を使った新規の納品先があれば **`tempCodes`**（`[{customer, temp}]`）も付く（3-3d）。本番の取込には **`orders`**（`[{ cust: 得意先コード, id: 注文番号 }]`。取り込む注文）も付く（3-3 の 3'）。`orders` はバッチ番号に含めない |
 
 - **バッチ番号**は `ec-` ＋ 16桁の16進（ファイルの中身のsha256から作る。同じ内容なら同じ番号）。専用機はこの形以外を受け付けない。
 - 依頼ファイル（pending）：`{ "job": "ec_smile_import", "requestedBy", "batchId" }`。同じ `batchId` の依頼だけをまとめ、別の `batchId` は別の仕事として順に実行する。
@@ -126,6 +126,12 @@ Shopify ──(A) 定期取得──▶ ec_shopify_*.csv ──▶ 画面でチ�
 1. **押した人の確認**：`requestedBy` が `ec_import_admins.json` にあること。なければ failed（権限なし）。
 2. **二重取込の確認**：`_rpa_import/done/<バッチ番号>/` があれば failed（取込済み）。`failed/<バッチ番号>/` に同じバッチがあるときは、その `result.json` の `executed` が `false` なら再実行を許し（古い failed の記録は消す）、`true`・不明（項目なし）なら再実行せず `partial`（要確認）で止める（記録は残す）。
 3. **中身の確認**：`manifest.json` と実ファイルの行数・sha256、見出しの列数（納品先42／受注121）、必須項目（得意先・品目コード・数量・納期など）が空でない。だめなら failed（`executed: false`。SMILEには触らない）。
+3'. **注文単位の二重取込の確認**（2026-11-30 追加）：manifest の `orders` を、専用機が持つ「取り込んだ注文の台帳」`_rpa_queue/state/ec_imported_orders.json` と照らし合わせる。
+   1件でも取込済みなら failed（`executed: false`。SMILEには触らない。理由に「取込済み」と注文番号を書く。アプリはこれを「やり直せる」にせず要確認で止める）。
+   バッチ番号は中身から作るので、2人が少し違う注文の組み合わせで取込を押すと別のバッチになり、2 の確認をすり抜ける。依頼は1件ずつ順に処理するので、ここで確実に止まる。
+   - 台帳には、SMILE の「実行」まで進んだ（または不明の）取込の注文を書く（`done`・`partial`。実行前に止まった `failed` は書かない）。形：`{ "orders": { "<得意先コード>|<注文番号>": { "batchId", "at" } } }`。400日より古い記録は消す。書くのはこの常駐スクリプトだけ
+   - 台帳を読めない（壊れている）ときは、取り込まずに failed。直すか、中身を確かめたうえで消す（消すと、それまでの記録による照合はできなくなる）
+   - `orders` の無い manifest（古いアプリ）は、今までどおり照合せずに通す。この仕組みを入れる前の取込は台帳に無いので、アプリ側の確認（共有のリストの状態・SMILE の確認用ファイル）で防ぐ
 4. **PADに渡す**：固定フォルダに `納品先.txt`・`受注.txt` をコピー。
 5. **PADフローを順に実行**：①`Smile_EC納品先取込` → ②`Smile_EC受注取込`。**①にエラーがあれば②は実行しない**。SMILEが閉じていれば自動起動する（**1〜3の確認がすべて済んだあと**。権限のない依頼ではSMILEを起動しない。起動に失敗したら、SMILEには触っていないので `failed`・`executed: false` の `result.json` を書いて `failed/` へ移す）。
 6. **結果を書く**：PADが固定フォルダに書く `result_nouhin.json`／`result_juchu.json`（`{ executed, imported, errors, errorRows }`）を待って、`_rpa_import/<バッチ番号>/result.json` にまとめる。完了を知らせるのは `result.json`。結果ファイルが時間内（1フロー15分）に出ないときは `partial`。

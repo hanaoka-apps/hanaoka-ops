@@ -1198,15 +1198,31 @@ function renderOutbarIfOrders() { if (curTab !== 'pay') renderOutbar(); }
 // 取込ファイルを置いて ec_smile_import を依頼する（本番の取込もテスト送信も同じ道）。
 // o = { files, expected, orderIds, counts:{fresh,slips,rows,net,gross}, confirmMsg, test }
 async function submitImport(o) {
-  const batch = EC.buildImportBatch(o.files, account.username, new Date().toISOString(), { tempCodes: o.tempCodes }), id = batch.batchId, c = o.counts;
+  // orders：専用機が「取り込んだ注文の台帳」と照らし合わせる（テスト送信は本番の注文ではないので入れない）
+  const batch = EC.buildImportBatch(o.files, account.username, new Date().toISOString(), { tempCodes: o.tempCodes, orders: o.orders }), id = batch.batchId, c = o.counts;
+  // 共有のリストを使うアプリで、つながっていないときは取り込まない（ほかの人が同じ注文を取り込んでいないか確かめられないため）
+  const offlineStop = () => { if (o.test || !shared || sharedOnline()) return false; alert('共有のリストにつながっていないため、取込できません。ほかの人が同じ注文を取り込んでいないか確かめられないためです。\n画面を開き直してから、もう一度お試しください。'); return true; };
+  let reserved = false;   // 注文を「取込中」にしたか（依頼できなかったら元に戻す）
   importBusy = true; renderOutbar();
   try {
     await rpaReady();
     const old = store.imports[id];
     if (old && !old.dismissed && ['queued', 'importing', 'verify'].includes(old.phase)) { alert('この内容はすでに取込を依頼しています（' + id + '）。状況は画面上の取込のところで確認できます。'); return; }
+    if (offlineStop()) return;
     if (!o.test && await guardConflict(o.orderIds, ['OK済'])) return;   // 他の人がすでに進めた注文があれば、取込まない
     if (await RpaQueue.exists(RI().importDir + '/done/' + id)) { alert('この内容は取込済みです（二重取込を防ぐため止めました）。\nバッチ番号：' + id + '\nSMILE で確認し、必要なら「要確認」の扱いにしてください。'); return; }
     if (!confirm(o.confirmMsg)) return;
+    // 確認の画面を開いている間に、ほかの人が取り込んだかもしれない。OK を押した直後にもう一度リストを読み直し、
+    // すぐに「取込中」を書いてから、ファイルを置く（ほかの人の画面は、この「取込中」を見て止まる）
+    if (offlineStop()) return;
+    if (!o.test && await guardConflict(o.orderIds, ['OK済'])) return;
+    const nowIso = new Date().toISOString(), po = Object.keys(o.expected.orders)[0];
+    if (!o.test) {
+      setStatus('loading', '注文を「取込中」にしています…');
+      o.orderIds.forEach(oid => Object.assign(store.orders[oid], { status: 'importing', batchId: id, importBy: account.username, importAt: nowIso, slipUsed: (o.slipDates || {})[oid] }));
+      reserved = true; save(); render();
+      await Promise.all(o.orderIds.map(oid => queuePush(oid, '取込依頼', 'バッチ ' + id)));
+    }
     setStatus('loading', '取込ファイルを置いています…');
     const dir = RI().importDir + '/' + id + '/';
     for (const f of batch.files) await RpaQueue.writeFile(dir + f.name, f.bytes, 'text/plain');
@@ -1214,13 +1230,16 @@ async function submitImport(o) {
     const req = await RpaQueue.request(RI().jobImport, { app: o.test ? 'EC売上（テスト送信）' : 'EC売上', requestedBy: account.username, batchId: id });
     store.imports[id] = { batchId: id, orderIds: o.orderIds, phase: 'queued', queueName: req.name, requestedBy: account.username, requestedAt: batch.manifest.requestedAt,
       counts: c, expected: o.expected, message: '', test: !!o.test, needsReport: !o.test, requestedByName: account.name || '' };
-    const nowIso = new Date().toISOString(), po = Object.keys(o.expected.orders)[0];
-    if (!o.test) o.orderIds.forEach(oid => Object.assign(store.orders[oid], { status: 'importing', batchId: id, importBy: account.username, importAt: nowIso, slipUsed: (o.slipDates || {})[oid] }));
-    else logOnly('テスト送信', po, id, '客先注番 ' + po + '（' + o.counts.rows + '行）');   // テスト送信は EC_Log にだけ（EC_Order には書かない）
+    reserved = false;
+    if (o.test) logOnly('テスト送信', po, id, '客先注番 ' + po + '（' + o.counts.rows + '行）');   // テスト送信は EC_Log にだけ（EC_Order には書かない）
     save(); setReady(); render(); trackImport(id);
-    if (!o.test) pushMany(o.orderIds, '取込依頼', () => 'バッチ ' + id);
   } catch (e) {
     console.error(e); setStatus('err', '取込を依頼できませんでした: ' + e.message); alert('取込を依頼できませんでした。\n' + e.message);
+    if (reserved) {   // 依頼まで届かなかった：「取込中」を「OK済」に戻す（専用機は動いていない）
+      setOrders({ orderIds: o.orderIds }, 'ok', { importBy: undefined, importAt: undefined, batchId: undefined });
+      pushMany(o.orderIds, '取込依頼の取り消し', () => '取込を依頼できなかったため、OK済に戻しました：' + e.message);
+      save(); render();
+    }
   } finally { importBusy = false; renderOutbar(); }
 }
 
@@ -1234,7 +1253,7 @@ async function startImport() {
   if (p.fresh.length) files.push({ name: 'nouhin.txt', rows: p.fresh.length, bytes: EC.encodeUtf16(EC.toSmileText(LAY.nouhin, EC.nouhinRows(p.fresh, LAY.nouhin, store.cfg))) });
   files.push({ name: 'juchu.txt', rows: jrows.length, slips: EC.slipCount(jrows, LAY.juchu), bytes: EC.encodeUtf16(EC.toSmileText(LAY.juchu, jrows)) });
   const net = p.ok.reduce((a, s) => a + s.netTotal, 0), gross = p.ok.reduce((a, s) => a + s.grossTotal, 0);
-  await submitImport({ files, slipDates: Object.fromEntries(p.ok.map(s => [s.id, s.slipDate])), tempCodes: EC.tempCodes(p.fresh), expected: EC.expectedImport(p.ok, p.fresh), orderIds: p.ok.map(s => s.id), counts: { fresh: p.fresh.length, slips: p.ok.length, rows: jrows.length, net, gross },
+  await submitImport({ files, slipDates: Object.fromEntries(p.ok.map(s => [s.id, s.slipDate])), tempCodes: EC.tempCodes(p.fresh), expected: EC.expectedImport(p.ok, p.fresh), orderIds: p.ok.map(s => s.id), orders: p.ok.map(s => ({ cust: s.cust, id: s.id })), counts: { fresh: p.fresh.length, slips: p.ok.length, rows: jrows.length, net, gross },
     confirmMsg: (isIndexStale() ? '⚠ SMILE の最新データが ' + agoText(indexAgeHours()) + 'です。二重取込の確認が古い可能性があります。先に「SMILEの最新を取り込む」を押すことをおすすめします。\n\n' : '') +
       'SMILE に取り込みます。\n新規の納品先：' + codeDecision.reason + '\n\n今回の取込：' + p.ok.length + '件（うち納品先の新規 ' + p.fresh.length + '件）。SMILE に実際に登録されます（手配区分1の本体は製番が付きます）。\n受注伝票：' + p.ok.length + '伝票（' + jrows.length + '行）\n' + slipDateNote(p.ok) + '金額合計：税抜 ' + yen(net) + '／税込 ' + yen(gross) + '\n\n取込は RPA 専用機が行い、終わると自動で SMILE と突き合わせて、Teams に報告します。担当者が画面で確認OKを押すと起票済みになります。よろしいですか？' });
 }
