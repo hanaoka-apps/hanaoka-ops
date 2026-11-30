@@ -118,6 +118,12 @@ table.grid td.nw,.nw{white-space:nowrap}
 .node.end{background:var(--bg);border-color:var(--line);cursor:default}
 .arrow{color:var(--sub);font-size:12px}
 .fres{font-size:12px;color:var(--navy);font-weight:700;margin:0 0 6px 70px}
+table.flowtbl td{vertical-align:middle}
+table.flowtbl tr.fstart td{border-top:2px solid var(--line-strong)}
+.fdept{min-width:120px;background:var(--bg)}
+.fline{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.fst{font-weight:700;color:var(--navy);white-space:nowrap;min-width:90px}
+td.fcnt{white-space:nowrap}
 </style>
 </head>
 <body>
@@ -133,9 +139,9 @@ table.grid td.nw,.nw{white-space:nowrap}
 <div class="toast" id="toast" hidden></div>
 
 <script src="org_grade_core.js?v=20261130"></script>
-<script src="appraisal_core.js?v=20261130m"></script>
-<script src="appraisal_store.js?v=20261130m"></script>
-<script src="appraisal_admin.js?v=20261130m"></script>
+<script src="appraisal_core.js?v=20261130n"></script>
+<script src="appraisal_store.js?v=20261130n"></script>
+<script src="appraisal_admin.js?v=20261130n"></script>
 <script>
 /* 人事考課（評価の入力・事前準備・設定）。最終評価・賞与の計算は賞与の画面（payroll_bonus.html）で行う。
    ★画面に実データは書かない。データはすべて SharePoint のリストから、サインインした人の権限で読む。 */
@@ -588,27 +594,32 @@ function routeCard(ready) {
     (STATE.skipLog.length ? '<details class="small"><summary>飛ばす人の変更の記録（' + STATE.skipLog.length + '件）</summary>' + STATE.skipLog.slice(-30).reverse().map(l => '<div>' + esc(fmtDate(l.at)) + '　' + esc(l.by) + '：' + esc(l.dept.replace('|', '・')) + ' の ' + esc(l.name) + ' を' + esc(l.action) + '</div>').join('') + '</details>' : '') +
     '<div class="form-row"><button class="btn primary" id="rtplan"' + (ready && pres && DIR ? '' : ' disabled') + '>この流れで経路の案を作る</button><span class="prog" id="rtp"></span></div><div id="rtres">' + (RT_PLAN ? routePlanHtml() : '') + '</div>';
 }
-/* 部署ごとの流れ：M365 の上司の並びに、飛ばす人のチェックを付けて、できあがる経路を下に出す */
+/* 部署ごとの考課者（一覧）：1行＝部署の中の同じ流れのグループ。
+   左に M365 の上司の流れ（チェックを外すと、その部署の考課で飛ばす）、右にできあがる一次・二次・三次 */
 function flowHtml(cands) {
   const groups = C.deptChains(STATE.people, DIR, STATE.heads, STATE.access.president.upn);
-  const presName = STATE.access.president.name;
-  return groups.map(g => {
+  const ovByDept = {}; STATE.people.forEach(p => { if ((STATE.overrides || {})[C.personKey(p)]) { const d = p.site + '|' + p.dept; ovByDept[d] = (ovByDept[d] || 0) + 1; } });
+  const body = groups.map(g => {
     const skip = new Set(STATE.skips[g.dept] || []);
-    const rows = g.chains.map(c => {
-      const nodes = c.nodes.map(n => {
+    return g.chains.map((c, i) => {
+      const nodes = c.nodes.map((n, j) => {
+        if (c.noAccount && j === 0) return null;                    // アカウントのない人の一次は、左の選ぶ欄で決める
         if (!n.eligible || !n.key) return '<span class="node na" title="評価者にならない等級（自動で飛ばす）">' + esc(n.name) + '<small>' + esc(n.grade || '') + '</small></span>';
         const on = !skip.has(n.key);
         return '<label class="node' + (on ? '' : ' off') + '"><input type="checkbox" data-skip="' + esc(g.dept) + '§' + esc(n.key) + '"' + (on ? ' checked' : '') + '>' + esc(n.name) + '<small>' + esc(n.grade || '') + '</small></label>';
-      });
-      const res = c.nodes.filter(n => n.key && n.eligible && !skip.has(n.key)).slice(0, C.MAX_STAGES);
+      }).filter(Boolean);
       const head = c.noAccount ? '<select data-head="' + esc(g.dept) + '" title="アカウントのない人の一次（部署の上長）"><option value="">（部署の上長を選ぶ）</option>' + cands.map(x => '<option value="' + esc(C.personKey(x)) + '"' + (STATE.heads[g.dept] === C.personKey(x) ? ' selected' : '') + '>' + esc(x.name) + '（' + esc(x.grade || (x.reviewerException || {}).reason || '') + '）</option>').join('') + '</select>' : '';
-      return '<div class="frow"><span class="fcnt">' + c.count + '人' + (c.noAccount ? '<small>アカウントなし</small>' : '') + '</span>' +
-        (c.noAccount ? head + (c.nodes.length > 1 ? '<span class="arrow">→</span>' : '') + nodes.slice(1).join('<span class="arrow">→</span>') : nodes.join('<span class="arrow">→</span>')) +
-        '<span class="arrow">→</span><span class="node end">' + esc(presName) + '<small>社長（ここで止める）</small></span></div>' +
-        '<div class="fres">考課の経路：' + (res.length ? res.map((n, i) => C.STAGES[i] + ' ' + esc(n.name)).join('　→　') : '<span class="chip ng">評価者がいません</span>') + '</div>';
+      const headOn = c.noAccount && c.nodes[0] && c.nodes[0].key && !skip.has(c.nodes[0].key);
+      const res = c.nodes.filter((n, j) => n.key && n.eligible && !skip.has(n.key) && (!c.noAccount || j > 0 || headOn)).slice(0, C.MAX_STAGES);
+      const deptCell = i === 0 ? '<td rowspan="' + g.chains.length + '" class="fdept"><b>' + esc(g.dept.replace('|', '・')) + '</b><div class="small mut">' + g.total + '人</div>' +
+        (skip.size ? '<span class="chip info">飛ばす ' + skip.size + '人</span> ' : '') + (ovByDept[g.dept] ? '<span class="chip info">個別 ' + ovByDept[g.dept] + '人</span>' : '') + '</td>' : '';
+      return '<tr' + (i === 0 ? ' class="fstart"' : '') + '>' + deptCell + '<td class="fcnt">' + c.count + '人' + (c.noAccount ? '<small>アカウントなし</small>' : '') + '</td>' +
+        '<td><div class="fline">' + (c.noAccount ? head + (nodes.length ? '<span class="arrow">→</span>' : '') : '') + nodes.join('<span class="arrow">→</span>') + '<span class="arrow">→</span><span class="node end">社長</span></div></td>' +
+        [0, 1, 2].map(s => '<td class="fst">' + (res[s] ? esc(res[s].name) : s === 0 ? '<span class="chip ng">いません</span>' : '<span class="mut">—</span>') + '</td>').join('') + '</tr>';
     }).join('');
-    return '<div class="flow"><div class="fh"><b>' + esc(g.dept.replace('|', '・')) + '</b> <span class="small mut">' + g.total + '人</span>' + (skip.size ? ' <span class="chip info">飛ばす ' + skip.size + '人</span>' : '') + '</div>' + rows + '</div>';
   }).join('');
+  return '<div class="tw" style="max-height:none"><table class="grid flowtbl"><thead><tr><th>部署</th><th>人数</th><th>M365 の上司の流れ（チェックを外すと、この部署の考課で飛ばす）</th><th>一次</th><th>二次</th><th>三次</th></tr></thead><tbody>' + body + '</tbody></table></div>' +
+    '<p class="small mut">「個別」は、③の「確認・設定」でこの人だけの経路にした人です（この一覧の変更では変わりません）。点線の人は評価者にならない等級なので、自動で飛ばします。</p>';
 }
 function routePlanHtml() {
   const byKey = C.indexPeople(STATE.people), nm = k => byKey[k] ? byKey[k].name : '?';
@@ -925,7 +936,7 @@ function editTemplate(id) {
   mount();
 }
 
-if (DEMO) { const s = document.createElement('script'); s.src = 'appraisal_demo.js?v=20261130m'; s.onload = boot; document.body.appendChild(s); }
+if (DEMO) { const s = document.createElement('script'); s.src = 'appraisal_demo.js?v=20261130n'; s.onload = boot; document.body.appendChild(s); }
 else boot();
 </script>
 </body>
