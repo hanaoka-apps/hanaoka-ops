@@ -179,6 +179,39 @@
     return state.meta.lastSync;
   }
 
+  /* 実際の権限を、人ごとに確かめる（SharePoint の実効の権限を読む。グループ経由・サイト管理者なども含めた結果）。
+     各行で「あるべき」と比べ、合わないものを返す。見られるはずのない行が見られる＝いちばん大事な不合格。 */
+  async function checkEffective(store, state, users, opts) {
+    opts = opts || {};
+    const say = opts.onProgress || (() => {});
+    const plan = C.planAccess(state), out = [];
+    const admins = {}; state.access.admins.forEach(a => { admins[a.upn.toLowerCase()] = 'full'; });
+    const base = Object.assign({}, admins); state.access.viewers.forEach(v => { if (!base[v.upn.toLowerCase()]) base[v.upn.toLowerCase()] = 'read'; });
+    const rows = (await store.loadEval()).filter(r => r.periodId === state.periodId).map(r => ({ list: 'eval', key: r.key, spId: r.spId, want: plan.eval[r.key] || base, label: (r.meta.person ? r.meta.person.name : r.personKey) + '・' + (C.STAGES[r.stage - 1] || r.stage) }))
+      .concat((await store.loadAttendance()).filter(r => r.periodId === state.periodId).map(r => ({ list: 'attendance', key: r.key, spId: r.spId, want: plan.attendance[r.key] || base, label: (r.data.person ? r.data.person.name : r.personKey) + '・勤怠' })));
+    const lists = [['settings', admins], ['eval', null], ['attendance', null]];
+    let n = 0;
+    for (const u of users) {
+      const upn = u.upn.toLowerCase(), res = { upn, name: u.name, view: 0, edit: 0, bad: [] };
+      for (const [k, want] of lists) {
+        if (!want) continue;
+        const e = await store.effective(k, null, upn), lv = want[upn];
+        if (e.view && !lv) res.bad.push('リスト「' + k + '」が見られる（見られないはず）');
+      }
+      for (const r of rows) {
+        const e = await store.effective(r.list, r.spId, upn), lv = r.want[upn];
+        if (e.view) res.view++; if (e.edit) res.edit++;
+        if (e.view && !lv) res.bad.push(r.label + '：見られる（見られないはず）');
+        else if (!e.view && lv) res.bad.push(r.label + '：見られない（見られるはず）');
+        else if (e.edit && lv === 'read') res.bad.push(r.label + '：書ける（見るだけのはず）');
+        else if (!e.edit && (lv === 'edit' || lv === 'full')) res.bad.push(r.label + '：書けない（書けるはず）');
+        say('実際の権限を確かめています ' + (++n) + '/' + users.length * rows.length);
+      }
+      out.push(res);
+    }
+    return { at: new Date().toISOString(), rows: rows.length, users: out, ok: out.every(u => !u.bad.length) };
+  }
+
   /* リストそのものの権限：設定は管理だけ、評価・勤怠は管理＋指定の人（行ごとの権限は activate で付ける） */
   async function setupListAccess(store, access) {
     const admins = {}, withViewers = {};
@@ -205,5 +238,5 @@
     }
   }
 
-  root.AppraisalAdmin = { stateFrom, periodsIn, peopleFromBonus, refreshFlags, copyAttendance, attendanceIndex, activate, setupListAccess, accessPrint, listAccessReady, saveState };
+  root.AppraisalAdmin = { stateFrom, periodsIn, peopleFromBonus, refreshFlags, copyAttendance, attendanceIndex, activate, checkEffective, setupListAccess, accessPrint, listAccessReady, saveState };
 })(typeof window !== 'undefined' ? window : globalThis);

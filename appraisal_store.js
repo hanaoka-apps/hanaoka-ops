@@ -112,8 +112,19 @@
       return C.verifyAccess(desired, await readAssignments(path));
     }
 
+    /* その人が実際に見られるか・書けるか（SharePoint が出す「実効の権限」。本人がサインインしなくても確かめられる）
+       ViewListItems＝1、EditListItems＝4（下位32ビット） */
+    async function effective(key, spId, upn) {
+      const path = await target(key, spId);
+      await userId(upn);
+      const r = await sp(path + "/getusereffectivepermissions(@u)?@u='" + encodeURIComponent('i:0#.f|membership|' + upn.toLowerCase()) + "'");
+      const low = Number(r.Low !== undefined ? r.Low : (r.GetUserEffectivePermissions || {}).Low) >>> 0;
+      return { view: (low & 1) === 1, edit: (low & 4) === 4 };
+    }
+
     return {
       demo: false,
+      effective,
       async init() {
         msal = new root.msal.PublicClientApplication(root.HanaokaAuth.msalConfig());
         await msal.initialize(); await msal.handleRedirectPromise();

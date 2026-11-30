@@ -103,6 +103,7 @@
       async loadAttendance() { return copy(lists.attendance.filter(r => visible('attendance', r))); },
       async upsertEvalRow(existing, row) { return upsert('eval', existing, Object.assign(existing ? {} : { status: 'empty', entry: {} }, row)); },
       async upsertAttendanceRow(existing, row) { return upsert('attendance', existing, row); },
+      async effective(list, spId, upn) { const l = (perms[list + '|' + (spId || '')] || {})[upn.toLowerCase()]; return { view: !!l, edit: l === 'edit' || l === 'full' }; },
       async setAccess(list, spId, desired) { perms[list + '|' + (spId || '')] = Object.assign({}, desired); return { ok: true, missing: [], unexpected: [] }; },
       async bonusSeasons() { return ['2026夏季（見本）']; },
       async payrollFile(rel) { return copy(payroll(rel)); },

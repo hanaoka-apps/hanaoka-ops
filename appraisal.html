@@ -507,11 +507,35 @@ function renderPrep() {
     '<div class="form-row"><button class="btn primary" id="act"' + (issues.length || !ready ? ' disabled' : '') + '>' + (m.requestedAt ? '設定の変更を反映する（権限を合わせ直す）' : '評価を依頼する（権限を付けて照合）') + '</button>' +
     (m.requestedAt ? '<button class="btn" id="actfull"' + (issues.length ? ' disabled' : '') + '>全部の行の権限を確かめ直す</button><button class="btn ' + (m.locked ? '' : 'warn') + '" id="lock"' + (issues.length ? ' disabled' : '') + '>' + (m.locked ? '締めを解除する' : '締める（評価者が書けなくなる）') + '</button>' : '') +
     '<span class="prog" id="ap"></span></div>' + (last ? syncResult(last) : '') +
+    '<h3>実際の権限を人ごとに確かめる</h3><p class="small mut">SharePoint の「実効の権限」（グループ経由なども含めた、その人が実際にできること）を、行ごとに読んで、あるべき権限と比べます。本人がサインインしなくても確かめられます。評価者でない人（一般の社員）も入れて、何も見えないことを確かめてください。人数×行数だけ問い合わせるので、時間がかかります。</p>' +
+    '<div class="form-row"><div id="ckpick" style="min-width:320px"></div><button class="btn sm" id="ckrev">評価者を全員入れる</button><button class="btn sm" id="ckvw">全件を見る人を入れる</button></div><div id="cklist" class="small"></div>' +
+    '<div class="form-row"><button class="btn primary" id="ckrun"' + (m.requestedAt ? '' : ' disabled') + '>確かめる</button><span class="prog" id="ckp"></span></div><div id="ckres">' + (CHECK ? checkResult(CHECK) : '') + '</div>' +
     '<p class="small mut">見られる人：設定する人＝すべて（管理）／全件を見る人＝すべて（見るだけ）／評価者＝担当する人の全段（見るだけ）と、自分の段（書ける）。経路から外れた人の権限は外します。照合が合わない行は、設定する人だけが見られる状態に戻し、ここに残します。</p></div>';
 }
 function syncResult(l) {
   return '<div class="' + (l.ok ? 'okbox' : 'issues') + '">' + esc(fmtDate(l.at)) + '：' + l.rows + ' 行のうち ' + l.checked + ' 行の権限を付けて照合しました' + (l.skipped ? '（変わりのない ' + l.skipped + ' 行は前回の照合のまま）' : '') + '。' +
     (l.failures.length ? '<ul>' + l.failures.map(f => '<li>' + esc(f.key) + '（' + (f.list === 'eval' ? '評価' : '勤怠') + '）：' + esc(f.message) + '／' + esc(f.fallback) + '</li>').join('') + '</ul>' : '') + '</div>';
+}
+let CHECK = null, CKUSERS = [];
+function checkResult(c) {
+  return '<div class="' + (c.ok ? 'okbox' : 'issues') + '">' + esc(fmtDate(c.at)) + '：' + c.rows + ' 行 × ' + c.users.length + ' 人を確かめました。' + (c.ok ? 'すべて、あるべき権限どおりです。' : '合わないところがあります。') + '</div>' +
+    '<table class="grid" style="min-width:0"><thead><tr><th>人</th><th>見られる行</th><th>書ける行</th><th>合わないところ</th></tr></thead><tbody>' +
+    c.users.map(u => '<tr><td>' + esc(u.name || u.upn) + '<div class="small mut">' + esc(u.upn) + '</div></td><td>' + u.view + '</td><td>' + u.edit + '</td><td class="small">' + (u.bad.length ? '<span class="chip ng">' + u.bad.length + '件</span> ' + u.bad.slice(0, 6).map(esc).join('／') + (u.bad.length > 6 ? '…' : '') : '<span class="chip ok">なし</span>') + '</td></tr>').join('') + '</tbody></table>';
+}
+function bindCheck() {
+  const draw = () => { $('#cklist').innerHTML = CKUSERS.length ? CKUSERS.map((u, i) => '<span class="chip info" style="margin:2px">' + esc(u.name || u.upn) + ' <a href="#" data-cx="' + i + '">×</a></span>').join('') : '<span class="mut">まだだれも入れていません</span>';
+    document.querySelectorAll('[data-cx]').forEach(a => a.onclick = e => { e.preventDefault(); CKUSERS.splice(+a.dataset.cx, 1); draw(); }); };
+  const add = u => { if (u && u.upn && !CKUSERS.some(x => x.upn === u.upn.toLowerCase())) CKUSERS.push({ upn: u.upn.toLowerCase(), name: u.name }); };
+  userPicker($('#ckpick'), u => { add(u); draw(); });
+  $('#ckrev').onclick = () => { STATE.people.filter(p => p.account && Object.values(STATE.routes).some(r => r.includes(C.personKey(p)))).forEach(p => add({ upn: p.account.upn, name: p.name })); draw(); };
+  $('#ckvw').onclick = () => { STATE.access.viewers.forEach(add); draw(); };
+  $('#ckrun').onclick = async () => {
+    if (!CKUSERS.length) { toast('確かめる人を入れてください'); return; }
+    if (BUSY) return; BUSY = true;
+    try { CHECK = await A.checkEffective(STORE, STATE, CKUSERS, { onProgress: t => { $('#ckp').textContent = t; } }); $('#ckp').textContent = ''; $('#ckres').innerHTML = checkResult(CHECK); log('実際の権限を確かめる'); }
+    catch (e) { $('#ckp').textContent = e.message; } finally { BUSY = false; }
+  };
+  draw();
 }
 function prepRow(p) {
   const pk = C.personKey(p), open = C.openFlags(p.flags || [], p.decision), byKey = C.indexPeople(STATE.people);
@@ -567,6 +591,7 @@ function bindPrep() {
     log(opts.full ? '権限を確かめ直す' : '評価を依頼・反映'); say('');
     await reload(STATE.meta.lastSync.ok ? '権限を付けて照合しました' : '照合できない行があります。結果を見てください');
   });
+  bindCheck();
   $('#act').onclick = () => run({}, () => confirm(STATE.meta.requestedAt ? '設定の変更を反映します。よろしいですか？' : '評価を依頼します。評価者に権限が付き、評価一覧に担当の人が出ます。よろしいですか？'));
   if ($('#actfull')) $('#actfull').onclick = () => run({ full: true });
   if ($('#lock')) $('#lock').onclick = () => run({}, () => { const to = !STATE.meta.locked; if (!confirm(to ? '締めます。評価者は入力できなくなります（見るのはできます）。よろしいですか？' : '締めを解除します。評価者がまた入力できるようになります。よろしいですか？')) return false; STATE.meta.locked = to; return true; });

@@ -90,6 +90,17 @@ const C = globalThis.AppraisalCore, A = globalThis.AppraisalAdmin, Demo = global
   const locked = (await store.loadEval()).find(r => r.personKey === '本社-104' && r.stage === 1);
   await assert.rejects(store.saveEntry(locked, {}, 'draft'), e => e.status === 403);
 
+  // 実際の権限を人ごとに確かめる（見本では保存先の権限表を読む）
+  store.setUser('soumu' + D);
+  const st4 = A.stateFrom(await store.loadSettings(), '2026-summer');
+  Object.assign(st4, { people: st2.people, routes: st2.routes, meta: st2.meta });   // 上で締めた状態（保存はしていない）に合わせる
+  const bad = await A.checkEffective(store, A.stateFrom(await store.loadSettings(), '2026-summer'), [{ upn: 'eigyo-kacho' + D }]);
+  assert(!bad.ok, '設定と実際の権限がずれていたら見つける');
+  const ck = await A.checkEffective(store, st4, [{ upn: 'eigyo-kacho' + D }, { upn: 'ippan' + D }, { upn: 'shacho' + D }]);
+  assert(ck.ok, JSON.stringify(ck.users.map(u => u.bad)));
+  assert.strictEqual(ck.users[1].view, 0, '一般社員は何も見えない');
+  assert(ck.users[0].edit > 0 === false, '締めたあとは課長も書けない');
+
   // 名簿（設定する人・全件を見る人）を変えたら、リストの権限を整え直すまで依頼できない
   store.setUser('soumu' + D);
   const st3 = A.stateFrom(await store.loadSettings(), '2026-summer');
