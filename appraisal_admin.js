@@ -191,9 +191,19 @@
     const rows = (await store.loadEval()).filter(r => r.periodId === state.periodId).map(r => ({ list: 'eval', key: r.key, spId: r.spId, want: plan.eval[r.key] || base, label: (r.meta.person ? r.meta.person.name : r.personKey) + '・' + (C.STAGES[r.stage - 1] || r.stage) }))
       .concat((await store.loadAttendance()).filter(r => r.periodId === state.periodId).map(r => ({ list: 'attendance', key: r.key, spId: r.spId, want: plan.attendance[r.key] || base, label: (r.data.person ? r.data.person.name : r.personKey) + '・勤怠' })));
     const lists = [['settings', admins], ['eval', null], ['attendance', null]];
+    // サイトの管理者は、行の権限に関係なく全部見て書ける。名簿（設定する人・全件を見る人）の人なら、そう印を付けて合否から外す
+    const onRoster = new Set(Object.keys(base));
+    let siteAdmins = new Set();
+    try { siteAdmins = new Set((await store.siteAdmins()).map(a => a.upn).filter(Boolean)); } catch (e) {}
     let n = 0;
     for (const u of users) {
       const upn = u.upn.toLowerCase(), res = { upn, name: u.name, view: 0, edit: 0, bad: [] };
+      if (siteAdmins.has(upn) && onRoster.has(upn)) {
+        res.siteAdmin = true; res.view = res.edit = rows.length;
+        res.note = 'サイトの管理者（名簿の人なので、すべて見て書けることを許している）';
+        n += rows.length; say('実際の権限を確かめています ' + n + '/' + users.length * rows.length); out.push(res); continue;
+      }
+      if (siteAdmins.has(upn)) res.bad.push('サイトの管理者なので、すべて見て書ける（名簿にいない）');
       for (const [k, want] of lists) {
         if (!want) continue;
         const e = await store.effective(k, null, upn), lv = want[upn];
