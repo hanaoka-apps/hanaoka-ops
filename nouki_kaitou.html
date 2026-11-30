@@ -124,6 +124,16 @@
   .kg tr.stk td.c{font-weight:700} .kg tr.atp td.c{font-weight:800;color:var(--navy)}
   .kg td.mneg{color:var(--red-ink);background:var(--red-soft);font-weight:700}
   .kg td.first{box-shadow:inset 0 0 0 2px var(--red)}
+  .scs{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;margin-top:10px}
+  .sc{border-radius:10px;padding:10px 12px;border:1px solid var(--line-strong);background:var(--surface)}
+  .sc.bad{border-color:color-mix(in srgb,var(--red) 45%,white);background:var(--red-soft)}
+  .sc-h{display:flex;justify-content:space-between;align-items:center}
+  .sc-h b{font-size:18px;color:var(--navy)}
+  .sc-tag{font-size:11px;font-weight:700;color:#fff;background:var(--red);border-radius:6px;padding:1px 7px}
+  .sc-big{font-size:15px;font-weight:800;color:var(--red-ink);margin:6px 0 2px}
+  .sc-ask{font-size:14px;margin-bottom:4px} .sc-ask b{color:var(--red-ink);font-size:16px}
+  .sc-s{font-size:11.5px;color:var(--sub)}
+  .sc-ok{margin-top:10px;font-size:12.5px;color:var(--green-ink);background:var(--green-soft);border-radius:8px;padding:8px 12px}
   .shortTbl td,.shortTbl th{font-size:12.5px}
   .shortTbl tr.bad td{background:var(--red-soft)}
   .act{font-weight:700;color:var(--red-ink)}
@@ -140,6 +150,8 @@
   .kg td.idle{background:var(--amber-soft);color:var(--amber);font-weight:700}
   .kg td.peak{background:var(--red-soft);color:var(--red-ink);font-weight:800}
   .kg tr.lt td{border-top:2px solid var(--navy);font-weight:700}
+  .kg tr.ptot td.c{font-weight:800;background:#e9ecfa}
+  .kg tr.ptot td.c.idle{background:var(--amber-soft)} .kg tr.ptot td.c.peak{background:var(--red-soft)} .kg tr.ptot td.c.off{background:#d9dce8}
   .kg tr.ld td{color:var(--sub);font-size:11px}
   .kg .f1w{left:0;min-width:120px;max-width:120px;font-weight:700}
   .kg .fs{left:120px;min-width:54px;max-width:54px;text-align:right}
@@ -209,6 +221,7 @@
       <div class="bar"><span class="lbl">品目</span><span id="grpChips" class="sug" style="margin:0"></span></div>
       <div class="bar" style="margin-top:8px">
         <span id="viewWrap"><span class="lbl">表示</span><span class="seg" id="viewSeg"><button data-v="day" aria-pressed="true">日ごと</button><button data-v="load" aria-pressed="false">工程ごとの仕事量</button><button data-v="work" aria-pressed="false">作業指示（印刷）</button><button data-v="month" aria-pressed="false">月別</button></span></span>
+        <span id="orderWrap"><span class="lbl" style="margin-left:10px">並び</span><span class="seg" id="orderSeg"><button data-o="item" aria-pressed="true">品目ごと</button><button data-o="proc" aria-pressed="false">工程ごと</button></span></span>
         <span id="spanWrap"><span class="lbl" style="margin-left:10px">期間</span><span class="seg" id="spanSeg"><button data-s="near" aria-pressed="true">先週〜来月末</button><button data-s="all" aria-pressed="false">全部</button></span></span>
       </div>
       <div class="trial" id="trial">試作です。計画・実績のマスに数字を入れられますが、<b>保存はされません</b>（今は試作。正式な入力の場所は別途お知らせします）。入れた数字で着地・遅延がどう変わるかを試せます。<span id="chgInfo"></span></div>
@@ -238,7 +251,7 @@ const mdS = d => d ? `${d.getMonth() + 1}/${d.getDate()}` : '';
 
 let pca = null, account = null;
 let S = { jd: {}, jdState: '', smDrive: null, FR: null, PL: null, xlMeta: null, sample: false, errs: [], last: null, today: new Date(),
-          grp: '', view: 'day', span: 'near', edits: {}, wk: 0, sort: { key: 'ship', dir: 1 }, sheetKind: '' };
+          grp: '', view: 'day', span: 'near', edits: {}, wk: 0, order: 'item', sort: { key: 'ship', dir: 1 }, sheetKind: '' };
 
 /* ---------- サインインと読み込み ---------- */
 async function init() {
@@ -501,6 +514,8 @@ function renderPlan() {
   document.querySelectorAll('#spanSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === S.span));
   document.querySelectorAll('#grpChips .chip').forEach(b => b.setAttribute('aria-pressed', b.dataset.g === S.grp));
   $('spanWrap').style.display = tab === 'alloc' || S.view === 'day' || S.view === 'load' ? '' : 'none';
+  $('orderWrap').style.display = tab === 'plan' && S.view === 'day' ? '' : 'none';
+  document.querySelectorAll('#orderSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.o === S.order));
   $('trial').style.display = tab === 'plan' && S.view === 'day' ? '' : 'none';
   updChg();
   if (!S.FR) { $('planBody').innerHTML = '<div class="card err">工場の計画を読めていません</div>'; $('allocBody').innerHTML = ''; return; }
@@ -516,9 +531,14 @@ function gridHtml(K) {
   const head = `<tr><th class="fx f1">品目</th><th class="fx f2">工程</th><th class="fx f3">区分</th><th class="fx f4">${t.getMonth() + 1}月<br>着地</th><th class="fx f5">${nm}月<br>計画</th><th class="fx f6">遅延<br>${mdS(y)}時点</th>` +
     ds.map(d => `<th class="${dayCls(d)}">${mdS(d)}<br>${WD[d.getDay()]}</th>`).join('') + '</tr>';
   let prev = '', body = '';
-  K.rows.forEach((r, ri) => {
-    if (!inGrp(r.item)) return;
-    const { p, a } = krow(ri), c = NC.kanriCalc(K.dates, p, a, t), ng = NC.itemGroup(r.item) !== prev ? ' newg' : ''; prev = NC.itemGroup(r.item);
+  const T0 = day0(t), byProc = S.order === 'proc';
+  let order = K.rows.map((r, ri) => ri).filter(ri => inGrp(K.rows[ri].item));
+  if (byProc) { const pl = procList(K); order.sort((x, y) => pl.indexOf(K.rows[x].proc) - pl.indexOf(K.rows[y].proc) || x - y); }
+  order.forEach(ri => {
+    const r = K.rows[ri];
+    const gkey = byProc ? r.proc : NC.itemGroup(r.item);
+    if (byProc && gkey !== prev) body += procTotalRow(K, r.proc, from, ds);
+    const { p, a } = krow(ri), c = NC.kanriCalc(K.dates, p, a, t), ng = gkey !== prev ? ' newg' : ''; prev = gkey;
     const cell = (k, i) => {
       const di = from + i, v = k === 'p' ? p[di] : a[di], key = ri + ':' + k + ':' + di;
       const st = k === 'a' ? NC.actState(K.dates[di], p[di], a[di], t) : '';
@@ -529,10 +549,35 @@ function gridHtml(K) {
     body += `<tr class="ac"><td class="fx f1">${esc(r.item)}</td><td class="fx f2">${esc(r.proc)}</td><td class="fx f3">実績</td><td class="fx f4"></td><td class="fx f5"></td>` +
       `<td class="fx f6" id="dl-${ri}">${sgn(c.delay)}</td>${ds.map((d, i) => cell('a', i)).join('')}</tr>`;
   });
-  return `<div class="card"><div class="hd"><b>計画・実績（工程ごと）</b><span class="sub">上の行が計画、下の行（黄色）が実績</span></div>
+  return `<div class="card"><div class="hd"><b>計画・実績（工程ごと）</b><span class="sub">上の行が計画、下の行（黄色）が実績${byProc ? '。紺の行＝その工程の1日の合計（黄色の「なし」＝空いている日。そこに計画を入れられる）' : ''}</span></div>
     <div class="kgwrap" style="margin-top:8px"><table class="kg"><thead>${head}</thead><tbody>${body || '<tr><td class="c">この品目の行がありません</td></tr>'}</tbody></table></div>
     <div class="legend"><span><i style="background:var(--red-soft)"></i>計画があるのに実績が未入力（昨日まで）</span><span><i style="background:#eceef4"></i>休み（会社カレンダー）</span><span><i style="background:var(--orange)"></i>今日</span><span><i style="background:var(--cyan-soft)"></i>ここで変えたマス（保存されない）</span>
     <span>着地＝今月の実績＋今月の残りの計画。遅延＝昨日までの実績−計画（＋先行／−遅れ）</span></div></div>`;
+}
+/* 工程の合計の行（並び：工程ごと）。空いている日（出勤日で 0）は黄色、多い日（1日平均の1.5倍超）は赤 */
+function procDayTotals(K, proc) {
+  const rows = K.rows.map((r, ri) => ri).filter(ri => K.rows[ri].proc === proc && inGrp(K.rows[ri].item));
+  const n = K.dates.length, tot = new Array(n).fill(0);
+  rows.forEach(ri => { const p = krow(ri).p; for (let i = 0; i < n; i++) tot[i] += p[i] || 0; });
+  const T0 = day0(S.today), pos = tot.filter((v, i) => v > 0 && K.dates[i] >= T0 && !NC.isOff(S.FR.hol, K.dates[i]));
+  const avg = pos.length ? pos.reduce((x, y) => x + y, 0) / pos.length : 0;
+  return { tot, avg, any: pos.length > 0 };
+}
+function procCellCls(K, x, i) {
+  const d = K.dates[i], v = x.tot[i], fut = d >= day0(S.today), off = NC.isOff(S.FR.hol, d);
+  return fut && !off && x.any && !v ? ' idle' : fut && v && x.avg && v > x.avg * 1.5 ? ' peak' : '';
+}
+function procTotalRow(K, proc, from, ds) {
+  const x = procDayTotals(K, proc), pi = procList(K).indexOf(proc);
+  return `<tr class="ptot newg"><td class="fx f1" style="background:var(--navy);color:#fff">${esc(proc)}</td><td class="fx f2" style="background:var(--navy);color:#fff">工程の合計</td><td class="fx f3" style="background:var(--navy);color:#fff">計画</td><td class="fx f4" style="background:var(--navy)"></td><td class="fx f5" style="background:var(--navy)"></td><td class="fx f6" style="background:var(--navy);color:#fff;font-size:10.5px">平均 ${x.avg ? fmt(x.avg) : '—'}</td>` +
+    ds.map((d, i) => { const di = from + i, v = x.tot[di]; return `<td class="c ${dayCls(d)}${procCellCls(K, x, di)}" id="pt-${pi}-${di}">${v ? fmt(v) : (procCellCls(K, x, di) === ' idle' ? 'なし' : '')}</td>`; }).join('') + '</tr>';
+}
+function updProcTotal(proc, di) {
+  const K = S.FR.kanri, pi = procList(K).indexOf(proc), td = $('pt-' + pi + '-' + di);
+  if (!td) return;
+  const x = procDayTotals(K, proc), v = x.tot[di];
+  td.className = 'c ' + dayCls(K.dates[di]) + procCellCls(K, x, di);
+  td.textContent = v ? fmt(v) : (procCellCls(K, x, di) === ' idle' ? 'なし' : '');
 }
 /* ---------- 工程ごとの仕事量（仕事がない日・偏っている日） ---------- */
 function procList(K) { const out = []; K.rows.forEach(r => { if (inGrp(r.item) && !out.includes(r.proc)) out.push(r.proc); }); return out; }
@@ -615,21 +660,22 @@ function monthHtml(K) {
 }
 function shortHtml(frames) {
   const F = S.FR;
-  const rows = frames.map(fn => {
-    const f = F.frames[fn], x = NC.frameShort(F, fn, S.today), late = lateOrders(fn), ord = F.orders.filter(o => o.frame === fn).reduce((s, o) => s + (o.need != null ? o.need : o.qty * o.per), 0);
-    const atp = NC.frameInfo(F, fn, S.today).avail;
-    const when = x.first ? (x.first.date ? md(x.first.date) : esc(x.first.label)) : '';
-    const fs = fujinStock(fn);
-    return `<tr class="${x.short ? 'bad' : ''}"><td><b>${esc(fn)}</b></td><td class="n">${f.stock0 == null ? '未入力' : fmt(f.stock0)}<div class="sub" style="font-size:10.5px">${f.start ? mdS(f.start) + '時点' : ''}</div></td><td class="n" style="color:var(--sub)">${fs == null ? '—' : fmt(fs)}</td><td class="n">${fmt(ord)}</td>
-      <td class="n">${late.length ? `<span class="act">${late.length}件</span>` : ''}</td>
-      <td class="n">${atp == null ? '—' : atp < 0 ? `<span class="act">${fmt(atp)}</span>` : fmt(atp)}</td>
-      <td>${x.short ? `<span class="act">${when}</span> の出荷予定から出せないものがある` : '注残は全部出せる見込み'}</td>
-      <td>${x.short ? `<span class="act">計画を ${fmt(x.short)}枚 増やす</span>（${when}の出荷に間に合うように）` : '—'}</td></tr>`;
-  }).join('');
-  return `<div class="card"><div class="hd"><b>足りないところ（今の計画のままだと）</b><span class="sub">赤い行＝工場に計画の追加を相談するフレーム</span></div>
-    <div class="scroll" style="margin-top:8px"><table class="shortTbl"><thead><tr><th>フレーム</th><th class="n">起点在庫（実棚）</th><th class="n" title="SMILE の在庫。実棚と合っているかの確認用">FUJINの在庫（参考）</th><th class="n">注残（枚）</th><th class="n">期限切れ</th><th class="n">新規で出せる枚数</th><th>見込み在庫がマイナスになる日</th><th>工場にお願いすること</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="legend"><span><b>見込み在庫がマイナス</b>＝その日の出荷予定のうち、出せないものがある</span><span><b>新規で出せる枚数がマイナス</b>＝今の計画では注残を全部は出せない → その枚数だけ計画（全周ゴム）を増やす必要がある</span>
-    <span>起点在庫（実棚）は、数えた数をチャットで Claude に伝えると入ります。FUJINの在庫と差がなくなったら、FUJINの在庫に切り替える予定</span></div></div>`;
+  const info = frames.map(fn => {
+    const f = F.frames[fn], x = NC.frameShort(F, fn, S.today), late = lateOrders(fn);
+    const ord = F.orders.filter(o => o.frame === fn).reduce((s, o) => s + (o.need != null ? o.need : o.qty * o.per), 0);
+    return { fn, f, x, late, ord, atp: NC.frameInfo(F, fn, S.today).avail, fs: fujinStock(fn) };
+  });
+  const bad = info.filter(i => i.x.short).sort((a, b) => (a.x.first.date || 9e15) - (b.x.first.date || 9e15));
+  const ok = info.filter(i => !i.x.short);
+  const card = i => `<div class="sc bad">
+      <div class="sc-h"><b>${esc(i.fn)}</b><span class="sc-tag">計画が足りない</span></div>
+      <div class="sc-big">${i.x.first.date ? md(i.x.first.date) : esc(i.x.first.label)} から出せない注残</div>
+      <div class="sc-ask">工場に：全周ゴムを <b>${fmt(i.x.short)}枚</b> 増やす</div>
+      <div class="sc-s">注残 ${fmt(i.ord)}枚${i.late.length ? `・<span class="act">期限切れ ${i.late.length}件</span>` : ''}・実棚 ${i.f.stock0 == null ? '未入力' : fmt(i.f.stock0)}${i.f.start ? `（${mdS(i.f.start)}）` : ''}${i.fs != null ? `・FUJIN在庫 ${fmt(i.fs)}` : ''}</div></div>`;
+  return `<div class="card"><div class="hd"><b>確認すること（今の計画のままだと）</b><span class="sub">早く足りなくなる順。カードの見かた：いつから出せないか → 工場にお願いすること</span></div>
+    ${bad.length ? `<div class="scs">${bad.map(card).join('')}</div>` : '<div class="big ok" style="font-size:16px">どのフレームも、注残は全部出せる見込みです</div>'}
+    ${ok.length ? `<div class="sc-ok">注残を全部出せる見込み：${ok.map(i => `<b>${esc(i.fn)}</b>（あと ${fmt(i.atp)}枚${i.late.length ? `・期限切れ ${i.late.length}件` : ''}）`).join('　')}</div>` : ''}
+    <div class="legend"><span><b>出せない注残</b>＝その日の見込み在庫がマイナス（出荷予定のうち出せないものがある）</span><span><b>◯枚増やす</b>＝新規で出せる枚数のマイナス分。これだけ計画を増やすと、注残を全部出せる</span><span>実棚は数えた数をチャットで Claude に伝えると入ります</span></div></div>`;
 }
 function allocHtml() {
   if (!S.FR) return '';
@@ -685,6 +731,7 @@ function onEdit(e) {
   $('ld-' + ri).textContent = fmt(c.land); $('nx-' + ri).textContent = c.next ? fmt(c.next) : ''; $('dl-' + ri).innerHTML = sgn(c.delay);
   const actTd = document.querySelector(`input[data-k="${ri}:a:${di}"]`);
   if (actTd) { const td = actTd.parentElement; td.classList.remove('miss', 'short'); const st = NC.actState(S.FR.kanri.dates[+di], p[+di], a[+di], S.today); if (st) td.classList.add(st); }
+  if (k === 'p' && S.order === 'proc') updProcTotal(r.proc, +di);
   updChg();
 }
 function setTab(t) {
@@ -707,6 +754,7 @@ $('result').onclick = e => {
   if (d) showPartDays(S.last.parts[+d.dataset.det]);
 };
 $('grpChips').onclick = e => { const b = e.target.closest('[data-g]'); if (b) { S.grp = b.dataset.g; renderPlan(); } };
+$('orderSeg').onclick = e => { const b = e.target.closest('[data-o]'); if (b) { S.order = b.dataset.o; renderPlan(); } };
 $('viewSeg').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { S.view = b.dataset.v; renderPlan(); } };
 $('spanSeg').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { S.span = b.dataset.s; renderPlan(); } };
 $('planBody').addEventListener('input', onEdit);
