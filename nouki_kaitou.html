@@ -136,6 +136,37 @@
   .mt td.p{color:var(--sub)} .mt td.a{font-weight:700}
   .mt tr.newg td{border-top:2px solid var(--navy)}
   .mt .band{background:#f6f8fc}
+  /* 工程ごとの仕事量 */
+  .kg td.idle{background:var(--amber-soft);color:var(--amber);font-weight:700}
+  .kg td.peak{background:var(--red-soft);color:var(--red-ink);font-weight:800}
+  .kg tr.lt td{border-top:2px solid var(--navy);font-weight:700}
+  .kg tr.ld td{color:var(--sub);font-size:11px}
+  .kg .f1w{left:0;min-width:120px;max-width:120px;font-weight:700}
+  .kg .fs{left:120px;min-width:54px;max-width:54px;text-align:right}
+  .kg .fs2{left:174px;min-width:54px;max-width:54px;text-align:right}
+  .kg .fs3{left:228px;min-width:54px;max-width:54px;text-align:right;border-right:3px solid var(--navy)}
+  /* 作業指示（A3 横で印刷） */
+  .ws{border-collapse:collapse;width:100%;table-layout:fixed}
+  .ws th,.ws td{border:1px solid #9aa0b8;vertical-align:top;padding:4px 6px;font-size:13px}
+  .ws thead th{background:var(--navy);color:#fff;font-size:14px;text-align:center}
+  .ws thead th.off{background:#8a90a8}
+  .ws td.pr{background:#eef0ff;font-weight:800;font-size:15px;width:110px;vertical-align:middle}
+  .ws .wl{display:flex;align-items:center;gap:6px;margin:2px 0;font-size:14px}
+  .ws .wl b{min-width:58px} .ws .wl .q{font-weight:800;font-size:16px;min-width:34px;text-align:right}
+  .ws .box{display:inline-block;width:46px;height:20px;border:1px solid #555;border-radius:3px;margin-left:auto}
+  .ws td.none{color:#b3b8cb;text-align:center;vertical-align:middle}
+  .wsHead{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:8px}
+  .wsHead h2{margin:0;font-size:20px;color:var(--navy)}
+  @page{size:A3 landscape;margin:8mm}
+  @media print{
+    body{background:#fff}
+    body *{visibility:hidden}
+    #printArea,#printArea *{visibility:visible}
+    #printArea{position:absolute;left:0;top:0;width:100%;box-shadow:none;padding:0;margin:0}
+    .noprint{display:none!important}
+    .ws thead th{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .ws td.pr{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  }
   .err{color:var(--red-ink)}
 </style>
 </head>
@@ -177,7 +208,7 @@
     <div class="card" id="toolbar" hidden>
       <div class="bar"><span class="lbl">品目</span><span id="grpChips" class="sug" style="margin:0"></span></div>
       <div class="bar" style="margin-top:8px">
-        <span id="viewWrap"><span class="lbl">表示</span><span class="seg" id="viewSeg"><button data-v="day" aria-pressed="true">日ごと</button><button data-v="month" aria-pressed="false">月別</button></span></span>
+        <span id="viewWrap"><span class="lbl">表示</span><span class="seg" id="viewSeg"><button data-v="day" aria-pressed="true">日ごと</button><button data-v="load" aria-pressed="false">工程ごとの仕事量</button><button data-v="work" aria-pressed="false">作業指示（印刷）</button><button data-v="month" aria-pressed="false">月別</button></span></span>
         <span id="spanWrap"><span class="lbl" style="margin-left:10px">期間</span><span class="seg" id="spanSeg"><button data-s="near" aria-pressed="true">先週〜来月末</button><button data-s="all" aria-pressed="false">全部</button></span></span>
       </div>
       <div class="trial" id="trial">試作です。計画・実績のマスに数字を入れられますが、<b>保存はされません</b>（今は試作。正式な入力の場所は別途お知らせします）。入れた数字で着地・遅延がどう変わるかを試せます。<span id="chgInfo"></span></div>
@@ -207,7 +238,7 @@ const mdS = d => d ? `${d.getMonth() + 1}/${d.getDate()}` : '';
 
 let pca = null, account = null;
 let S = { jd: {}, jdState: '', smDrive: null, FR: null, PL: null, xlMeta: null, sample: false, errs: [], last: null, today: new Date(),
-          grp: '', view: 'day', span: 'near', edits: {}, sort: { key: 'ship', dir: 1 }, sheetKind: '' };
+          grp: '', view: 'day', span: 'near', edits: {}, wk: 0, sort: { key: 'ship', dir: 1 }, sheetKind: '' };
 
 /* ---------- サインインと読み込み ---------- */
 async function init() {
@@ -469,12 +500,13 @@ function renderPlan() {
   document.querySelectorAll('#viewSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === S.view));
   document.querySelectorAll('#spanSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === S.span));
   document.querySelectorAll('#grpChips .chip').forEach(b => b.setAttribute('aria-pressed', b.dataset.g === S.grp));
-  $('spanWrap').style.display = tab === 'alloc' || S.view === 'day' ? '' : 'none';
+  $('spanWrap').style.display = tab === 'alloc' || S.view === 'day' || S.view === 'load' ? '' : 'none';
+  $('trial').style.display = tab === 'plan' && S.view === 'day' ? '' : 'none';
   updChg();
   if (!S.FR) { $('planBody').innerHTML = '<div class="card err">工場の計画を読めていません</div>'; $('allocBody').innerHTML = ''; return; }
   const K = S.FR.kanri;
   if (!K || K.error) $('planBody').innerHTML = `<div class="card"><div class="warn">工場の計画・実績を読めませんでした${K && K.error ? '：' + esc(K.error) : ''}</div></div>`;
-  else $('planBody').innerHTML = S.view === 'month' ? monthHtml(K) : gridHtml(K);
+  else $('planBody').innerHTML = S.view === 'month' ? monthHtml(K) : S.view === 'load' ? loadHtml(K) : S.view === 'work' ? workHtml(K) : gridHtml(K);
   $('allocBody').innerHTML = allocHtml();
 }
 function inGrp(item) { return !S.grp || NC.itemGroup(item) === S.grp; }
@@ -501,6 +533,70 @@ function gridHtml(K) {
     <div class="kgwrap" style="margin-top:8px"><table class="kg"><thead>${head}</thead><tbody>${body || '<tr><td class="c">この品目の行がありません</td></tr>'}</tbody></table></div>
     <div class="legend"><span><i style="background:var(--red-soft)"></i>計画があるのに実績が未入力（昨日まで）</span><span><i style="background:#eceef4"></i>休み（会社カレンダー）</span><span><i style="background:var(--orange)"></i>今日</span><span><i style="background:var(--cyan-soft)"></i>ここで変えたマス（保存されない）</span>
     <span>着地＝今月の実績＋今月の残りの計画。遅延＝昨日までの実績−計画（＋先行／−遅れ）</span></div></div>`;
+}
+/* ---------- 工程ごとの仕事量（仕事がない日・偏っている日） ---------- */
+function procList(K) { const out = []; K.rows.forEach(r => { if (inGrp(r.item) && !out.includes(r.proc)) out.push(r.proc); }); return out; }
+function loadHtml(K) {
+  const [from, to] = span(K.dates), ds = K.dates.slice(from, to), T0 = day0(S.today);
+  const head = `<tr><th class="fx f1w">工程</th><th class="fx fs" title="出勤日なのに計画が 0 の日の数">仕事なし</th><th class="fx fs2">1日平均</th><th class="fx fs3">最大</th>` +
+    ds.map(d => `<th class="${dayCls(d)}">${mdS(d)}<br>${WD[d.getDay()]}</th>`).join('') + '</tr>';
+  let body = '';
+  procList(K).forEach(pr => {
+    const rows = K.rows.map((r, ri) => ({ r, ri })).filter(x => x.r.proc === pr && inGrp(x.r.item));
+    const per = rows.map(x => ({ item: x.r.item, p: krow(x.ri).p }));
+    const tot = ds.map((d, i) => per.reduce((s, x) => s + (x.p[from + i] || 0), 0));
+    const work = ds.map((d, i) => i).filter(i => !NC.isOff(S.FR.hol, ds[i]) && ds[i] >= T0);
+    const pos = work.map(i => tot[i]).filter(v => v > 0);
+    const avg = pos.length ? pos.reduce((a, b) => a + b, 0) / pos.length : 0, mx = pos.length ? Math.max(...pos) : 0;
+    const idle = pos.length ? work.filter(i => !tot[i]).length : 0;
+    body += `<tr class="lt"><td class="fx f1w">${esc(pr)}</td><td class="fx fs">${idle ? `<span style="color:var(--amber)">${idle}日</span>` : '0'}</td><td class="fx fs2">${avg ? fmt(avg) : ''}</td><td class="fx fs3">${mx ? fmt(mx) : ''}</td>` +
+      ds.map((d, i) => {
+        const v = tot[i], off = NC.isOff(S.FR.hol, d), fut = d >= T0;
+        let cls = 'c ' + dayCls(d);
+        if (fut && !off && pos.length && !v) cls += ' idle';
+        else if (fut && v && avg && v > avg * 1.5) cls += ' peak';
+        const tip = per.filter(x => x.p[from + i]).map(x => x.item + ' ' + x.p[from + i]).join(' / ');
+        return `<td class="${cls}" title="${esc(tip)}">${v ? fmt(v) : (fut && !off && pos.length ? 'なし' : '')}</td>`;
+      }).join('') + '</tr>';
+    per.forEach(x => {
+      body += `<tr class="ld"><td class="fx f1w" style="font-weight:400;padding-left:14px">${esc(x.item)}</td><td class="fx fs"></td><td class="fx fs2"></td><td class="fx fs3"></td>` +
+        ds.map((d, i) => `<td class="c ${dayCls(d)}">${x.p[from + i] ? fmt(x.p[from + i]) : ''}</td>`).join('') + '</tr>';
+    });
+  });
+  return `<div class="card"><div class="hd"><b>工程ごとの仕事量（計画の枚数）</b><span class="sub">同じ工程の品目を足した数。計画を立てるときに、仕事がない日・偏っている日を見つける</span></div>
+    <div class="kgwrap" style="margin-top:8px"><table class="kg"><thead>${head}</thead><tbody>${body || '<tr><td class="c">行がありません</td></tr>'}</tbody></table></div>
+    <div class="legend"><span><i style="background:var(--amber-soft)"></i>仕事なし＝出勤日なのにその工程の計画が 0（今日から先）</span><span><i style="background:var(--red-soft)"></i>多い日＝その工程の1日平均の1.5倍を超える</span><span>マスにマウスを乗せると品目ごとの枚数</span><span>②の日ごとで数字を変えると、ここにもすぐ反映（保存はされない）</span></div></div>`;
+}
+/* ---------- 作業指示（工程ごとに、どの品目を何枚やるか。A3 横で印刷） ---------- */
+function weekDays() {
+  const t = day0(S.today), mon = new Date(t.getFullYear(), t.getMonth(), t.getDate() - ((t.getDay() + 6) % 7) + 7 * (S.wk || 0));
+  const out = []; for (let i = 0; i < 7; i++) out.push(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + i));
+  return out.filter(d => !NC.isOff(S.FR.hol, d));
+}
+function workHtml(K) {
+  const days = weekDays(), idx = {}; K.dates.forEach((d, i) => idx[NC.isoDay(d)] = i);
+  if (!days.length) return '<div class="card sub">この週は出勤日がありません</div>';
+  const head = `<tr><th style="width:110px">工程</th>${days.map(d => `<th>${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）</th>`).join('')}</tr>`;
+  let body = '';
+  procList(K).forEach(pr => {
+    const rows = K.rows.map((r, ri) => ({ r, ri })).filter(x => x.r.proc === pr && inGrp(x.r.item));
+    const cells = days.map(d => {
+      const i = idx[NC.isoDay(d)];
+      const ls = i == null ? [] : rows.map(x => ({ item: x.r.item, q: krow(x.ri).p[i] })).filter(x => x.q);
+      return ls.length ? `<td>${ls.map(x => `<div class="wl"><b>${esc(x.item)}</b><span class="q">${fmt(x.q)}</span><span class="box" title="できた数を書く"></span></div>`).join('')}</td>` : '<td class="none">—</td>';
+    });
+    body += `<tr><td class="pr">${esc(pr)}</td>${cells.join('')}</tr>`;
+  });
+  const a = days[0], b = days[days.length - 1];
+  return `<div class="card noprint"><div class="bar">
+      <button class="btn ghost" data-wk="-1">◀ 前の週</button><button class="btn ghost" data-wk="0">今週</button><button class="btn ghost" data-wk="1">次の週 ▶</button>
+      <button class="btn" id="printBtn" style="margin-left:auto">🖨 印刷（A3 横）</button></div>
+      <div class="sub" style="margin-top:6px">品目を選ぶと、その品目だけの作業指示になります（上の「品目」）。数字は工場の計画（②の日ごとで変えた数字も入る）。□ は、作業した人ができた数を書く欄。</div></div>
+    <div class="card" id="printArea">
+      <div class="wsHead"><h2>作業指示　${a.getMonth() + 1}/${a.getDate()}（${WD[a.getDay()]}）〜 ${b.getMonth() + 1}/${b.getDate()}（${WD[b.getDay()]}）${S.grp ? '　' + esc(S.grp) : ''}</h2>
+        <span class="sub">外作フレーム　工程ごとに、どの品目を何枚やるか（数字＝やる枚数、□＝できた数を書く）　印刷 ${S.today.getMonth() + 1}/${S.today.getDate()}</span></div>
+      <table class="ws"><thead>${head}</thead><tbody>${body}</tbody></table>
+    </div>`;
 }
 function monthHtml(K) {
   const t = S.today;
@@ -614,6 +710,10 @@ $('grpChips').onclick = e => { const b = e.target.closest('[data-g]'); if (b) { 
 $('viewSeg').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { S.view = b.dataset.v; renderPlan(); } };
 $('spanSeg').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { S.span = b.dataset.s; renderPlan(); } };
 $('planBody').addEventListener('input', onEdit);
+$('planBody').addEventListener('click', e => {
+  const w = e.target.closest('[data-wk]'); if (w) { const v = +w.dataset.wk; S.wk = v === 0 ? 0 : (S.wk || 0) + v; renderPlan(); }
+  if (e.target.closest('#printBtn')) window.print();
+});
 $('planBody').addEventListener('keydown', e => {
   const inp = e.target.closest('input[data-k]'); if (!inp || !['Enter', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
   const [ri, k, di] = inp.dataset.k.split(':'), rows = [...document.querySelectorAll('#planBody input[data-k$=":' + di + '"]')];
