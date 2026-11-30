@@ -103,6 +103,13 @@
       async loadAttendance() { return copy(lists.attendance.filter(r => visible('attendance', r))); },
       async upsertEvalRow(existing, row) { return upsert('eval', existing, Object.assign(existing ? {} : { status: 'empty', entry: {} }, row)); },
       async upsertAttendanceRow(existing, row) { return upsert('attendance', existing, row); },
+      async directory() {
+        // 見本の上司：一次の評価者 → 二次 … を上司としてつなぐ（実際の M365 とは関係ない）
+        const users = ACCOUNTS.map(a => ({ id: a.upn, upn: a.upn, name: a.name })).concat(ROSTER.filter(r => !ACC_OF[r[0]]).map(r => ({ id: 'u' + r[0], upn: 'u' + r[0] + D, name: r[1] })));
+        const manager = { [ACC_OF['102'] + D]: ACC_OF['101'] + D, [ACC_OF['101'] + D]: 'shacho' + D, [ACC_OF['202'] + D]: ACC_OF['201'] + D, [ACC_OF['201'] + D]: 'shacho' + D,
+          [ACC_OF['302'] + D]: ACC_OF['301'] + D, [ACC_OF['301'] + D]: ACC_OF['201'] + D };
+        return { users, manager };
+      },
       async siteAdmins() { return [{ upn: ACCOUNTS[0].upn, name: ACCOUNTS[0].name, via: '見本のサイトの所有者' }]; },
       async effective(list, spId, upn) { const l = (perms[list + '|' + (spId || '')] || {})[upn.toLowerCase()]; return { view: !!l, edit: l === 'edit' || l === 'full' }; },
       async setAccess(list, spId, desired) { perms[list + '|' + (spId || '')] = Object.assign({}, desired); return { ok: true, missing: [], unexpected: [] }; },
@@ -118,7 +125,7 @@
   async function seed(store) {
     const admin = ACCOUNTS[0];
     store.setUser(admin.upn);
-    const access = { admins: [admin], viewers: ACCOUNTS.slice(0, 4).map(a => ({ upn: a.upn, name: a.name })) };
+    const access = { admins: [admin], viewers: ACCOUNTS.slice(0, 4).map(a => ({ upn: a.upn, name: a.name })), president: { upn: 'shacho' + D, name: '見本 社長' } };
     await store.setAccess('settings', null, { [admin.upn]: 'full' });
     await A.setupListAccess(store, access);
     access.listAccess = { ok: true, print: A.accessPrint(access), at: '2026-05-20T08:00:00Z' };

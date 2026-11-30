@@ -121,7 +121,68 @@
     return uniq.length === 1 ? uniq[0] : null;
   }
   const REVIEWER_GRADES = ['MGR3-1', 'MGR3-2', 'MGR4-1', 'MGR4-2', 'MGR5-1'];
-  const canReview = p => !!p && REVIEWER_GRADES.includes(normGrade(p.grade));   // R の専任職は評価者にしない
+  // R の専任職は評価者にしない。役員など等級のない人は、設定する人が理由を書いて「評価者として認める」ときだけ
+  const canReview = p => !!p && (REVIEWER_GRADES.includes(normGrade(p.grade)) || !!(p.reviewerException && String(p.reviewerException.reason || '').trim()));
+
+  /* ---------- M365 の上司から評価経路を作る ---------- */
+  /* dir: { users: [{id, upn, name}], manager: {id: 上司のid} }
+     - アカウントのある人：上司を上へたどり、評価者になれる人だけを3人まで並べる（社長の手前で止める）
+     - アカウントのない人：部署の上長（heads['拠点|部署'] = 人のキー）を一次にして、その人の上司をたどる
+     名前では結ばない：人とアカウントは、名簿に入れたアカウント（p.account.upn）でだけ結ぶ */
+  const normName = s => String(s || '').normalize('NFKC').replace(/[\s・･·]/g, '');
+  function routesFromDirectory(people, dir, heads, presidentUpn) {
+    const byUpn = {}, byId = {}, keyByUpn = {};
+    (dir.users || []).forEach(u => { byUpn[String(u.upn).toLowerCase()] = u; byId[u.id] = u; });
+    people.forEach(p => { if (p.account && p.account.upn) keyByUpn[p.account.upn.toLowerCase()] = personKey(p); });
+    const index = indexPeople(people), pres = String(presidentUpn || '').toLowerCase();
+    const climb = (startId, out, selfKey) => {
+      let cur = startId; const seen = new Set();
+      while (cur && !seen.has(cur) && out.length < MAX_STAGES) {
+        seen.add(cur);
+        const u = byId[cur]; if (!u) break;
+        const upn = String(u.upn).toLowerCase(); if (upn === pres) break;
+        const k = keyByUpn[upn];
+        if (k && k !== selfKey && canReview(index[k]) && !out.includes(k)) out.push(k);
+        cur = dir.manager[cur];
+      }
+      return out;
+    };
+    const routes = {}, notes = {};
+    people.forEach(p => {
+      const k = personKey(p);
+      if (p.reviewerOnly) return;
+      const me = p.account && byUpn[p.account.upn.toLowerCase()];
+      if (me) {
+        routes[k] = climb(dir.manager[me.id], [], k);
+        if (!routes[k].length) notes[k] = 'M365 に上司がいないか、上司に評価者になれる人がいません';
+        return;
+      }
+      const head = heads && heads[p.site + '|' + p.dept];
+      if (!head) { notes[k] = 'アカウントがないので、部署の上長を決めてください'; routes[k] = []; return; }
+      const h = index[head], hu = h && h.account && byUpn[h.account.upn.toLowerCase()];
+      routes[k] = head === k ? [] : [head];
+      if (hu) climb(dir.manager[hu.id], routes[k], k);
+      else notes[k] = '部署の上長に M365 のアカウントがないので、二次から先をたどれません';
+    });
+    return { routes, notes };
+  }
+  /* アカウントのない人がいる部署の、上長の候補（あとで人が直せる）
+     ① 同じ部署で、評価者になれてアカウントのある人のうち、いちばん下の等級の人（課長など）
+     ② いなければ、同じ部署でアカウントのある人の一次でいちばん多い人 */
+  function suggestHeads(people, routes) {
+    const count = {};
+    people.forEach(p => { if (!p.account || p.reviewerOnly) return; const r = (routes[personKey(p)] || [])[0]; if (!r) return; const d = p.site + '|' + p.dept; count[d] = count[d] || {}; count[d][r] = (count[d][r] || 0) + 1; });
+    const out = {};
+    people.forEach(p => {
+      if (p.account || p.reviewerOnly) return;
+      const d = p.site + '|' + p.dept; if (out[d]) return;
+      const local = people.filter(x => x.site === p.site && x.dept === p.dept && x.account && canReview(x) && gradeLevel(x.grade) !== null)
+        .sort((a, b) => gradeLevel(a.grade) - gradeLevel(b.grade));
+      const c = count[d];
+      out[d] = local.length ? personKey(local[0]) : c ? Object.keys(c).sort((a, b) => c[b] - c[a])[0] : '';
+    });
+    return out;
+  }
   function gradeLevel(g) {                              // 比べるための数（R は同じ段の MGR と同じ高さに置く）
     const m = /^(MGR|R)(\d)(?:-(\d))?$/.exec(normGrade(g) || '');
     return m ? +m[2] * 10 + (+m[3] || 0) : null;
@@ -393,7 +454,7 @@
   return {
     RANKS, THRESHOLDS, CHOICES, STAGES, MAX_STAGES, REVIEWER_GRADES, ATT_FIELDS, ATT_KEYS, SUM_SKIP, SETTING_FLAGS,
     round, uniformPoints, rankFor, templateIssues, normalizeTemplate, score, itemPoint, radarValues, submitIssues,
-    period, payrollMonths, addMonths, personKey, normGrade, canReview, gradeLevel, eligibility, resolveForm, routeIssues,
+    period, payrollMonths, addMonths, personKey, normGrade, normName, canReview, routesFromDirectory, suggestHeads, gradeLevel, eligibility, resolveForm, routeIssues,
     extractAttendance, prepFlags, openFlags, decisionIssues, isTarget, specialNote, setupIssues, indexPeople,
     planAccess, diffAccess, verifyAccess, upnFromLogin, evalKey, attKey, fingerprint, stableAccess, stageState, ageOn, matchPerson
   };

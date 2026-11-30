@@ -38,7 +38,7 @@
     }
     async function graph(path, opt = {}, tries = 0) {
       const res = await fetch(path.startsWith('http') ? path : GRAPH + path, Object.assign({}, opt, {
-        headers: Object.assign({ Authorization: 'Bearer ' + await token(SCOPES), 'Content-Type': 'application/json' }, opt.headers || {}) }));
+        headers: Object.assign({ Authorization: 'Bearer ' + await token(opt.scopes || SCOPES), 'Content-Type': 'application/json' }, opt.headers || {}) }));
       if ((res.status === 429 || res.status === 503) && tries < 6) { await sleep((+res.headers.get('Retry-After') || 2) * 1000); return graph(path, opt, tries + 1); }
       if (opt.allow404 && res.status === 404) return null;
       if (!res.ok) {
@@ -212,6 +212,20 @@
       async payrollFile(rel) {
         const s = await graph('/sites/' + PAYROLL_SITE), d = await graph('/sites/' + s.id + '/drive');
         return graph('/drives/' + d.id + '/root:/給与データ/' + encodeURI(rel) + ':/content', { allow404: true });
+      },
+      /* 社内のアカウントと上司（Entra）。上司を読むには User.Read.All（付与済み）が要る。ゲスト・無効のアカウントは入れない */
+      async directory(onProgress) {
+        const S = { scopes: ['User.Read.All'] };
+        let users = [], url = '/users?$select=id,displayName,userPrincipalName,department,jobTitle,userType,accountEnabled&$top=999';
+        while (url) { const r = await graph(url, S); users = users.concat(r.value || []); url = r['@odata.nextLink'] || null; }
+        users = users.filter(u => u.userType !== 'Guest' && u.accountEnabled !== false).map(u => ({ id: u.id, upn: String(u.userPrincipalName).toLowerCase(), name: u.displayName, dept: u.department || '', title: u.jobTitle || '' }));
+        const manager = {};
+        for (let i = 0; i < users.length; i++) {
+          const m = await graph('/users/' + users[i].id + '/manager?$select=id', Object.assign({ allow404: true }, S));
+          manager[users[i].id] = m ? m.id : null;
+          onProgress && onProgress('M365 の上司を読んでいます ' + (i + 1) + '/' + users.length);
+        }
+        return { users, manager };
       },
       async searchUsers(q) {
         const s = String(q || '').replace(/'/g, "''");

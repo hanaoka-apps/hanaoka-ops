@@ -60,6 +60,36 @@ assert(C.routeIssues(me, ['本社-20'], people)[0].includes('本人'));
 assert(C.routeIssues(big, ['本社-10'], people).some(m => m.includes('下の等級')));
 assert(C.routeIssues(me, ['本社-10', '本社-10'], people).some(m => m.includes('重なって')));
 
+// 役員を評価者として認める例外（理由が要る）
+const off = { site: '本社', code: 'X1', name: '架空 役員', grade: '', account: { upn: 'off@example.invalid' }, reviewerOnly: true };
+assert(!C.canReview(off));
+assert(C.canReview(Object.assign({}, off, { reviewerException: { reason: '役員' } })));
+
+// M365 の上司から経路を作る（アカウントのある人は上司をたどる／ない人は部署の上長から）
+{
+  const U = (id, upn) => ({ id, upn, name: id });
+  const ppl = [
+    { site: '工場', code: '1', name: '架空 社員A', grade: 'MGR1-2', dept: '製造', account: { upn: 'a@x' } },
+    { site: '工場', code: '2', name: '架空 社員B', grade: 'MGR1-2', dept: '製造' },                                // アカウントなし
+    { site: '工場', code: '3', name: '架空 班長', grade: 'MGR2-1', dept: '製造', account: { upn: 'han@x' } },       // 評価者になれない等級（飛ばす）
+    { site: '工場', code: '4', name: '架空 課長', grade: 'MGR3-1', dept: '製造', account: { upn: 'ka@x' } },
+    { site: '工場', code: '5', name: '架空 部長', grade: 'MGR4-1', dept: '製造', account: { upn: 'bu@x' } },
+    { site: '本社', code: 'X1', name: '架空 役員', grade: '', account: { upn: 'off@x' }, reviewerOnly: true, reviewerException: { reason: '役員' } }
+  ];
+  const dir = { users: [U('a', 'a@x'), U('han', 'han@x'), U('ka', 'ka@x'), U('bu', 'bu@x'), U('off', 'off@x'), U('pres', 'pres@x')],
+    manager: { a: 'han', han: 'ka', ka: 'bu', bu: 'off', off: 'pres' } };
+  const r1 = C.routesFromDirectory(ppl, dir, {}, 'pres@x');
+  assert.deepStrictEqual(r1.routes['工場-1'], ['工場-4', '工場-5', '本社-X1'], '班長は飛ばし、3人まで');
+  assert.deepStrictEqual(r1.routes['工場-5'], ['本社-X1'], '社長の手前で止まる');
+  assert(r1.notes['工場-2'].includes('部署の上長'));
+  const heads = C.suggestHeads(ppl, r1.routes);
+  assert.strictEqual(heads['工場|製造'], '工場-4');
+  const r2 = C.routesFromDirectory(ppl, dir, heads, 'pres@x');
+  assert.deepStrictEqual(r2.routes['工場-2'], ['工場-4', '工場-5', '本社-X1'], 'アカウントのない人は部署の上長から');
+  assert(!('本社-X1' in r2.routes), '評価者だけの人は経路を作らない');
+  assert.strictEqual(C.normName('ベイリー・クリストファー 龍'), C.normName('ベイリークリストファー龍'));
+}
+
 // 勤怠：金額の列は写さない・照合できない月は推測しない
 const byMonth = {
   '2025-12': [{ 従業員コード: '020', _site: '本社', 内訳: { 勤怠_出勤日数: 20, 勤怠_欠勤日数: 1, 勤怠_本給: 999999, 基本給: 999999 } }],
