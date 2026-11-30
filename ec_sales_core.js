@@ -917,7 +917,10 @@
       batchId: batchId, files: list,
       manifest: Object.assign({ batchId: batchId, requestedBy: requestedBy || '', requestedAt: requestedAt || new Date().toISOString(),
         files: list.map(function (f) { var e = { name: f.name, rows: f.rows, sha256: f.sha256 }; if (f.slips != null) e.slips = f.slips; return e; }) },
-        extra && extra.tempCodes && extra.tempCodes.length ? { tempCodes: extra.tempCodes } : {})
+        extra && extra.tempCodes && extra.tempCodes.length ? { tempCodes: extra.tempCodes } : {},
+        // orders：取り込む注文（得意先コードと注文番号だけ）。専用機が「取り込んだ注文の台帳」と照らし合わせ、1件でも取込済みなら止める（注文単位の二重取込の防止）。
+        // バッチ番号は files から作るので、orders を入れても番号は変わらない
+        extra && Array.isArray(extra.orders) ? { orders: extra.orders.map(function (o) { return { cust: String(o.cust == null ? '' : o.cust), id: String(o.id) }; }) } : {})
     };
   };
 
