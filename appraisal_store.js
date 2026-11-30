@@ -122,9 +122,26 @@
       return { view: (low & 1) === 1, edit: (low & 4) === 4 };
     }
 
+    /* サイトの管理者（サイトコレクション管理者）。リストの権限に関係なく、サイトの中のものを全部見て書ける。
+       Teams のサイトでは「Microsoft 365 グループの所有者」がここに入るので、グループの所有者を1人ずつに開く。 */
+    async function siteAdmins() {
+      const r = await sp('/web/siteusers?$filter=IsSiteAdmin eq true&$select=Title,LoginName,PrincipalType');
+      const out = [];
+      for (const u of r.value || []) {
+        const login = String(u.LoginName || '');
+        const m = /federateddirectoryclaimprovider\|([0-9a-f-]{36})(_o)?$/i.exec(login);
+        if (m) {
+          const owners = await graph('/groups/' + m[1] + '/' + (m[2] ? 'owners' : 'members') + '?$select=displayName,userPrincipalName&$top=999');
+          (owners.value || []).forEach(o => out.push({ upn: String(o.userPrincipalName || '').toLowerCase(), name: o.displayName, via: u.Title }));
+        } else if (u.PrincipalType === 1) out.push({ upn: C.upnFromLogin(login), name: u.Title, via: 'サイトの管理者' });
+        else out.push({ upn: '', name: u.Title, via: 'サイトの管理者（グループ）' });
+      }
+      return out;
+    }
+
     return {
       demo: false,
-      effective,
+      effective, siteAdmins,
       async init() {
         msal = new root.msal.PublicClientApplication(root.HanaokaAuth.msalConfig());
         await msal.initialize(); await msal.handleRedirectPromise();

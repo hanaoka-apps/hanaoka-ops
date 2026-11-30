@@ -221,6 +221,10 @@
     res.settings = await store.setAccess('settings', null, admins);
     res.eval = await store.setAccess('eval', null, withViewers);
     res.attendance = await store.setAccess('attendance', null, withViewers);
+    // サイトの管理者は、リストの権限を切っても全部見られる。設定する人・全件を見る人のほかにいたら、合格にしない
+    const allowed = new Set(Object.keys(withViewers));
+    const sa = await store.siteAdmins();
+    res.siteAdmins = { ok: sa.every(a => a.upn && allowed.has(a.upn)), outside: sa.filter(a => !a.upn || !allowed.has(a.upn)), all: sa };
     return res;
   }
   /* リストの権限を、今の名簿（設定する人・全件を見る人）で整えて照合したか。
