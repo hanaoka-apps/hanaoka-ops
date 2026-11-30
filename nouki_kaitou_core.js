@@ -115,7 +115,15 @@
         });
       }
     }
-    if (O && shipFrom >= 0) ships = parseShips(O, shipFrom);
+    if (O) {
+      /* 出荷実績は、注残の右側（今の Excel は K 列から）に並んでいる。無ければ注残の下を探す */
+      var side = null;
+      for (var hr2 = 2; hr2 < 6 && !side; hr2++) for (var cc = 2; cc < 40; cc++) if (String(O(hr2, cc) || '').trim() === 'フレーム') { side = { r: hr2, c: cc }; break; }
+      if (side) ships = parseShips(O, side.r, side.c);
+      else if (shipFrom >= 0) {
+        for (var h3 = shipFrom; h3 < shipFrom + 6; h3++) if (String(O(h3, 0) || '').trim() === 'フレーム') { ships = parseShips(O, h3, 0); break; }
+      }
+    }
     /* 型式 → フレーム・取数（注残に出てきた組み合わせ） */
     var models = {};
     orders.forEach(function (o) {
@@ -130,18 +138,15 @@
     try { hol = parseHolidays(sheet); } catch (e) { hol = null; }
     return { dates: dates, frames: frames, frameOrder: order, orders: orders, ships: ships, models: models, note: note, kanri: kanri, hol: hol };
   }
-  /* 「注残・出荷明細」タブの下の出荷実績（売上）のまとまり。見出しの名前で列を探す */
-  function parseShips(O, from) {
-    var hr = -1;
-    for (var r = from; r < from + 6 && hr < 0; r++) if (String(O(r, 0) || '').trim() === 'フレーム') hr = r;
-    if (hr < 0) return [];
-    var hd = []; for (var c = 0; c < 15; c++) hd.push(String(O(hr, c) || '').trim());
-    var col = function (re) { for (var k = 1; k < hd.length; k++) if (re.test(hd[k])) return k; return -1; };
+  /* 「注残・出荷明細」タブの出荷実績（売上）のまとまり。hr＝見出しの行、c0＝「フレーム」の列。見出しの名前で列を探す */
+  function parseShips(O, hr, c0) {
+    var hd = []; for (var c = c0; c < c0 + 14; c++) hd.push(String(O(hr, c) || '').trim());
+    var col = function (re) { for (var k = 1; k < hd.length; k++) if (re.test(hd[k])) return c0 + k; return -1; };
     var cD = col(/日/), cM = col(/型式/), cC = col(/客|得意/), cN = col(/No|№|ＮＯ|伝票|番号/i), cQ = col(/台数|数量/), cP = col(/取数/),
         cF = col(/フレーム.*(枚|数)|枚数/), cR = col(/備考/);
     var out = [], blank = 0;
-    for (r = hr + 1; r < hr + 3000; r++) {
-      var fr = String(O(r, 0) || '').trim();
+    for (var r = hr + 1; r < hr + 3000; r++) {
+      var fr = String(O(r, c0) || '').trim();
       if (!fr) { if (++blank > 2) break; continue; }
       blank = 0;
       if (fr.charAt(0) === '■') break;
