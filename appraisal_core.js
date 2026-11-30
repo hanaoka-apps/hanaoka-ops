@@ -307,6 +307,23 @@
     return { months: rows, totals, complete: rows.every(r => r.state === 'ok') };
   }
 
+  /* 賞与の名簿の「支給率の理由」から、一部期間の候補を読む。
+     「試用明け 03/01〜（…・辞令）」→ 3/1 から期末まで／「休職 04/03〜（…）」→ 期首から 4/2 まで。
+     月/日だけなので、対象期間に入る年を当てる。読めないときは null（推測しない） */
+  function bonusPeriod(p, per) {
+    const r = String(p.bonusRatioReason || '').normalize('NFKC');
+    const ratio = typeof p.bonusRatio === 'number' && p.bonusRatio > 0 && p.bonusRatio < 1 ? Math.round(p.bonusRatio * 10000) / 10000 : undefined;
+    const inPeriod = (mo, d) => {
+      const hits = [per.start.slice(0, 4), per.end.slice(0, 4)].map(y => y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0')).filter(x => x >= per.start && x <= per.end);
+      return hits.length ? hits[0] : null;
+    };
+    let m = /試用明け\s*(\d{1,2})\/(\d{1,2})\s*〜/.exec(r);
+    if (m) { const from = inPeriod(+m[1], +m[2]); if (from) return { status: '一部期間', from, to: per.end, ratio, reason: '試用期間明け（' + from + '〜。賞与の名簿の辞令）' }; }
+    m = /休職\s*(\d{1,2})\/(\d{1,2})\s*〜/.exec(r);
+    if (m) { const at = inPeriod(+m[1], +m[2]); if (at && at > per.start) return { status: '一部期間', from: per.start, to: dayBefore(at), ratio, reason: '休職（' + at + '〜。賞与の名簿）' }; }
+    return null;
+  }
+
   /* ---------- 事前準備のチェック ---------- */
   /* 自動で出すのは「確認してほしい候補」だけ。対象／対象外／一部期間を決めるのは総務の確認。 */
   function prepFlags(p, per, att, ctx) {
@@ -314,16 +331,18 @@
     const el = eligibility(p);
     if (el.eligible === null) add('grade', '等級を読み取れません', '等級：' + (p.grade || '空欄'));
     else if (el.eligible === false) add('ineligible', '対象外の候補', el.reason, { status: '対象外', reason: el.reason });
-    // 試用期間（入社日＋3か月）。期間の途中で明けた人は一部期間の候補
+    // 賞与の名簿の支給率の理由（辞令の日付が入っている）を、入社日からの見込みより優先する
+    const bp = bonusPeriod(p, per);
+    // 試用期間（入社日＋3か月の見込み）。期間の途中で明けた人は一部期間の候補
     if (p.joinDate && /^\d{4}-\d{2}-\d{2}$/.test(p.joinDate)) {
-      const probEnd = dayBefore(addMonths(p.joinDate, 3));       // 試用期間の最終日
-      if (probEnd >= per.end) add('probation_all', '対象期間中ずっと試用期間', '入社 ' + p.joinDate + '／試用期間 〜' + probEnd, { status: '対象外', reason: '対象期間中は試用期間' });
+      const probEnd = dayBefore(addMonths(p.joinDate, 3));       // 試用期間の最終日（見込み）
+      if (probEnd >= per.end) add('probation_all', '対象期間中ずっと試用期間', '入社 ' + p.joinDate + '／試用期間 〜' + probEnd + '（入社＋3か月の見込み）', bp ? null : { status: '対象外', reason: '対象期間中は試用期間' });
       else if (probEnd >= per.start) {
         const from = dayAfter(probEnd);
-        add('probation_part', '対象期間の途中で試用期間が明けた', '入社 ' + p.joinDate + '／対象 ' + from + '〜' + per.end, { status: '一部期間', from, to: per.end, reason: '試用期間明け（' + from + '〜）' });
+        add('probation_part', '対象期間の途中で試用期間が明けた', '入社 ' + p.joinDate + '／対象 ' + from + '〜' + per.end + '（入社＋3か月の見込み）', bp ? null : { status: '一部期間', from, to: per.end, reason: '試用期間明け（' + from + '〜）' });
       }
     } else add('join', '入社日が分かりません', '試用期間を確かめられません');
-    if (p.bonusRatio !== undefined && p.bonusRatio !== null && Number(p.bonusRatio) < 1) add('bonus_ratio', '賞与の名簿で支給率が100%ではない', Math.round(p.bonusRatio * 100) + '%' + (p.bonusRatioReason ? '（' + p.bonusRatioReason + '）' : ''));
+    if (p.bonusRatio !== undefined && p.bonusRatio !== null && Number(p.bonusRatio) < 1) add('bonus_ratio', '賞与の名簿で支給率が100%ではない', Math.round(p.bonusRatio * 10000) / 100 + '%' + (p.bonusRatioReason ? '（' + p.bonusRatioReason + '）' : ''), bp);
     if (att) {
       const zero = att.months.filter(m => m.values && m.values.出勤日数 === 0).map(m => m.ym);
       if (zero.length) add('absent', '出勤0日の月がある（休職・育休などの候補）', zero.join('、'));

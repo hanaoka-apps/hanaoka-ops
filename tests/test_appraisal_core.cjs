@@ -128,6 +128,19 @@ const part = fl.find(f => f.code === 'probation_part');
 assert(part, '途中で試用期間が明けた');
 assert.strictEqual(part.suggest.from, '2026-04-10');
 assert(C.prepFlags(Object.assign({}, me, { joinDate: '2026-03-01' }), S, null, {}).some(f => f.code === 'probation_all'));
+// 賞与の名簿の辞令の日付を、入社日からの見込みより優先する
+{
+  const x = Object.assign({}, me, { joinDate: '2025-09-01', bonusRatio: 0.4111, bonusRatioReason: '試用明け 03/01〜（2か月14日÷6・辞令）' });
+  const fl2 = C.prepFlags(x, S, null, {});
+  const sug = fl2.map(f => f.suggest).find(Boolean);
+  assert.deepStrictEqual([sug.status, sug.from, sug.to, sug.ratio], ['一部期間', '2026-03-01', '2026-05-15', 0.4111]);
+  assert(fl2.find(f => f.code === 'probation_part').suggest === null, '見込みの候補は出さない');
+  const lv = C.prepFlags(Object.assign({}, me, { joinDate: '2021-04-19', bonusRatio: 0.7624, bonusRatioReason: '休職 04/03〜（138/181日）' }), S, null, {}).map(f => f.suggest).find(Boolean);
+  assert.deepStrictEqual([lv.from, lv.to], ['2025-11-16', '2026-04-02']);
+  const dec = C.prepFlags(Object.assign({}, me, { joinDate: '2025-07-16', bonusRatio: 0.66, bonusRatioReason: '試用明け 12/16〜' }), S, null, {}).map(f => f.suggest).find(Boolean);
+  assert.strictEqual(dec.from, '2025-12-16', '12月は期首の年');
+  assert.strictEqual(C.prepFlags(Object.assign({}, me, { joinDate: '2020-01-01', bonusRatio: 0.5, bonusRatioReason: 'その他' }), S, null, {}).map(f => f.suggest).find(Boolean), undefined, '読めないときは推測しない');
+}
 assert(fl.some(f => f.code === 'absent'));
 assert(fl.some(f => f.code === 'att_missing'));
 const dec = { status: '一部期間', from: '2026-04-10', to: '2026-05-15', reason: '試用期間明け', flagCodes: fl.map(f => f.code) };
