@@ -16,7 +16,7 @@
       periodId, per,
       access: (settings.access && settings.access.value) || { admins: [], viewers: [] },
       meta: Object.assign({ id: periodId, label: per && per.label, start: per && per.start, end: per && per.end }, v('period') || {}),
-      templates: v('templates') || [], rules: v('rules') || [], people: v('people') || [], routes: v('routes') || {}, heads: v('heads') || {}, skips: v('skips') || {}, skipLog: v('skipLog') || [], sync: v('sync') || {}
+      templates: v('templates') || [], rules: v('rules') || [], people: v('people') || [], routes: v('routes') || {}, heads: v('heads') || {}, skips: v('skips') || {}, skipLog: v('skipLog') || [], overrides: v('overrides') || {}, sync: v('sync') || {}
     };
   }
   const periodsIn = settings => Object.keys(settings).filter(k => k.startsWith('period|')).map(k => k.slice(7)).sort().reverse();
@@ -235,7 +235,7 @@
 
   /* 設定の保存（変わった部分だけ） */
   async function saveState(store, settings, state, parts) {
-    const map = { period: state.meta, templates: state.templates, rules: state.rules, people: state.people, routes: state.routes, heads: state.heads, skips: state.skips, skipLog: state.skipLog, sync: state.sync };
+    const map = { period: state.meta, templates: state.templates, rules: state.rules, people: state.people, routes: state.routes, heads: state.heads, skips: state.skips, skipLog: state.skipLog, overrides: state.overrides, sync: state.sync };
     for (const part of parts) {
       const title = part + '|' + state.periodId;
       settings[title] = await store.saveSetting(title, map[part], settings[title]);

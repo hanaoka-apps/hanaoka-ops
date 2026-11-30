@@ -133,9 +133,9 @@ table.grid td.nw,.nw{white-space:nowrap}
 <div class="toast" id="toast" hidden></div>
 
 <script src="org_grade_core.js?v=20261130"></script>
-<script src="appraisal_core.js?v=20261130i"></script>
-<script src="appraisal_store.js?v=20261130i"></script>
-<script src="appraisal_admin.js?v=20261130i"></script>
+<script src="appraisal_core.js?v=20261130j"></script>
+<script src="appraisal_store.js?v=20261130j"></script>
+<script src="appraisal_admin.js?v=20261130j"></script>
 <script>
 /* 人事考課（評価の入力・事前準備・設定）。最終評価・賞与の計算は賞与の画面（payroll_bonus.html）で行う。
    ★画面に実データは書かない。データはすべて SharePoint のリストから、サインインした人の権限で読む。 */
@@ -560,7 +560,7 @@ function prepRow(p) {
     '<td>' + ((p.flags || []).length ? p.flags.map(x => '<span class="flag ' + (open.includes(x) ? 'open' : 'closed') + '">' + (open.includes(x) ? '● ' : '') + esc(x.label) + (x.detail ? '：' + esc(x.detail) : '') + '</span>').join('') : '<span class="small mut">なし</span>') + '</td>' +
     '<td>' + (d ? '<span class="chip ' + (d.status === '対象' ? 'ok' : d.status === '一部期間' ? 'info' : 'none') + '">' + esc(d.status) + '</span>' + (d.status !== '対象' ? '<div class="small">' + esc(C.specialNote(p)) + '</div>' : '') : '<span class="chip empty">確認待ち</span>') + '</td>' +
     '<td class="small">' + (f ? (f.issue ? '<span class="chip ng">' + esc(f.issue) + '</span>' : esc(tname) + (f.individual ? '（個別）' : '')) : '<span class="mut">—</span>') + '</td>' +
-    '<td class="small">' + (d && !C.isTarget(p) ? '<span class="mut">—</span>' : route || '<span class="chip ng">未設定</span>') + '</td>' +
+    '<td class="small">' + (d && !C.isTarget(p) ? '<span class="mut">—</span>' : (route || '<span class="chip ng">未設定</span>') + ((STATE.overrides || {})[pk] ? ' <span class="chip info">個別</span>' : '')) + '</td>' +
     '<td><button class="btn sm' + (open.length || !d ? ' primary' : '') + '" data-ed="' + esc(pk) + '">確認・設定</button></td></tr>';
 }
 /* ---------- 評価経路をつくる（M365 の上司から） ---------- */
@@ -610,7 +610,8 @@ function routePlanHtml() {
   const byKey = C.indexPeople(STATE.people), nm = k => byKey[k] ? byKey[k].name : '?';
   const rows = STATE.people.filter(p => !p.reviewerOnly && (!p.decision || C.isTarget(p))).map(p => {
     const k = C.personKey(p), plan = RT_PLAN.routes[k] || [], cur = (STATE.routes[k] || []).filter(Boolean);
-    return { p, k, plan, cur, same: plan.join() === cur.join(), note: RT_PLAN.notes[k] || '' };
+    const ov = !!STATE.overrides[k];
+    return { p, k, plan: ov ? cur : plan, cur, same: ov || plan.join() === cur.join(), note: ov ? 'この人だけの経路（案では変えない）' : RT_PLAN.notes[k] || '' };
   }).sort((a, b) => (a.same - b.same) || String(a.p.site + a.p.dept).localeCompare(String(b.p.site + b.p.dept), 'ja'));
   const changed = rows.filter(r => !r.same).length;
   return '<p class="small">案と今の経路が違う人：<b>' + changed + '</b> 人／' + rows.length + ' 人。メモのある人は、入れたあとに「確認・設定」で見てください。</p>' +
@@ -681,7 +682,7 @@ function bindRouteCard() {
   };
   if ($('#rtapply')) $('#rtapply').onclick = async () => {
     if (!confirm('案のとおりに評価経路を入れます（今の経路は置き換わります）。よろしいですか？')) return;
-    Object.keys(RT_PLAN.routes).forEach(k => { const p = C.indexPeople(STATE.people)[k]; if (p && (!p.decision || C.isTarget(p))) STATE.routes[k] = RT_PLAN.routes[k].slice(); });
+    Object.keys(RT_PLAN.routes).forEach(k => { const p = C.indexPeople(STATE.people)[k]; if (p && (!p.decision || C.isTarget(p)) && !STATE.overrides[k]) STATE.routes[k] = RT_PLAN.routes[k].slice(); });
     refresh(); if (await persist(['routes'], '評価経路を入れました')) { log('経路をM365から入れる'); render(); }
   };
 }
@@ -738,6 +739,9 @@ function editPerson(pk) {
   const d = Object.assign({ status: '', reason: '', from: '', to: '', ratio: '' }, p.decision || {});
   const route = (STATE.routes[pk] || []).slice();
   let account = p.account || null;
+  let overrideOn = !!(STATE.overrides || {})[pk];
+  const gradeOk = C.REVIEWER_GRADES.includes(C.normGrade(p.grade));
+  let rex = p.reviewerException ? Object.assign({}, p.reviewerException) : null;
   const cands = STATE.people.filter(x => C.canReview(x) && C.personKey(x) !== pk).sort((a, b) => gradeSort(b.grade, a.grade));
   const sug = (p.flags || []).map(f => f.suggest).find(Boolean);
   const draw = () => {
@@ -752,9 +756,11 @@ function editPerson(pk) {
       '<div class="form-row' + (d.status === '一部期間' ? '' : ' hide') + '"><label>対象の始まり<input type="date" id="dfrom" value="' + esc(d.from) + '"></label><label>終わり<input type="date" id="dto" value="' + esc(d.to) + '"></label><label>割合（%・任意）<input type="number" id="dratio" min="0" max="100" step="0.1" value="' + (d.ratio ? Math.round(d.ratio * 1000) / 10 : '') + '"></label></div>' +
       '<div class="form-row' + (d.status && d.status !== '対象' ? '' : ' hide') + '"><label style="flex:1">理由（評価者の画面に「特記」として出ます）<input type="text" id="dreason" value="' + esc(d.reason) + '" style="width:100%"></label></div>' +
       (di.length ? '<div class="issues"><ul>' + di.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul></div>' : '') +
-      (C.canReview(p) ? '<h3>Microsoft 365 のアカウント（評価者になるときに必要）</h3><div class="small">' + (account ? '<b>' + esc(account.name) + '</b> ' + esc(account.upn) + ' <button class="btn sm" id="accx">はずす</button>' : '<span class="mut">まだ決まっていません。名前で自動では決めません。</span>') + '</div><div id="accpick" style="margin-top:4px"></div>' : '') +
-      '<div class="' + (d.status && !['対象', '一部期間'].includes(d.status) ? 'hide' : '') + '"><h3>評価経路</h3><div class="form-row">' + [0, 1, 2].map(n => '<label>' + C.STAGES[n] + '<select data-rt="' + n + '"><option value="">（なし）</option>' + cands.map(c => '<option value="' + esc(C.personKey(c)) + '"' + (route[n] === C.personKey(c) ? ' selected' : '') + '>' + esc(c.name) + '（' + esc(c.grade) + '・' + esc(c.dept) + ')' + (c.account ? '' : ' ※アカウント未設定') + '</option>').join('') + '</select></label>').join('') + '</div>' +
+      (!gradeOk && !p.reviewerOnly ? '<h3>評価者として認める（例外）</h3><p class="small mut">この人の等級（' + esc(p.grade || 'なし') + '）は、ふだんは評価者にしません。評価者にするときは理由を書きます（記録に残ります）。</p><div class="form-row"><label style="flex-direction:row;align-items:center;gap:6px;color:var(--txt)"><input type="checkbox" id="rexon"' + (rex ? ' checked' : '') + '>評価者として認める</label><label style="flex:1">理由<input type="text" id="rexr" value="' + esc(rex ? rex.reason : '') + '" style="width:100%"' + (rex ? '' : ' disabled') + '></label></div>' : '') +
+      (C.canReview(p) || rex ? '<h3>Microsoft 365 のアカウント（評価者になるときに必要）</h3><div class="small">' + (account ? '<b>' + esc(account.name) + '</b> ' + esc(account.upn) + ' <button class="btn sm" id="accx">はずす</button>' : '<span class="mut">まだ決まっていません。名前で自動では決めません。</span>') + '</div><div id="accpick" style="margin-top:4px"></div>' : '') +
+      '<div class="' + (d.status && !['対象', '一部期間'].includes(d.status) ? 'hide' : '') + '"><h3>評価経路 ' + (overrideOn ? '<span class="chip info">この人だけの経路</span>' : '<span class="chip none">M365 の流れから</span>') + '</h3><div class="form-row">' + [0, 1, 2].map(n => '<label>' + C.STAGES[n] + '<select data-rt="' + n + '"><option value="">（なし）</option>' + cands.map(c => '<option value="' + esc(C.personKey(c)) + '"' + (route[n] === C.personKey(c) ? ' selected' : '') + '>' + esc(c.name) + '（' + esc(c.grade) + '・' + esc(c.dept) + ')' + (c.account ? '' : ' ※アカウント未設定') + '</option>').join('') + '</select></label>').join('') + '</div>' +
       (ri.length ? '<div class="issues"><ul>' + ri.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul></div>' : '') +
+      '<div class="form-row"><label style="flex-direction:row;align-items:center;gap:6px;color:var(--txt)"><input type="checkbox" id="ovon"' + (overrideOn ? ' checked' : '') + '>この人だけの経路にする（「部署ごとの流れ」で作り直しても変えない。経路を選び直すと自動で付きます）</label></div>' +
       '<button class="btn sm" id="samedept">この経路を同じ部署（' + esc(p.dept) + '）で経路が空の人にも入れる</button>' +
       '<h3>様式</h3><div class="form-row"><label>使う様式<select id="tov"><option value="">部署・等級の割当に従う（' + esc(f.templateId && !p.templateOverride ? (STATE.templates.find(t => t.id === f.templateId) || {}).name : f.issue || '個別指定中') + '）</option>' + STATE.templates.map(t => '<option value="' + esc(t.id) + '"' + (p.templateOverride === t.id ? ' selected' : '') + '>個別：' + esc(t.name) + '</option>').join('') + '</select></label></div></div>' +
       '</div><div class="bf"><span class="small mut">保存すると、自動のチェックは「確認済み」になります（新しいチェックが出たら、また確認が要ります）。</span><div style="flex:1"></div><button class="btn" data-close>やめる</button><button class="btn primary" id="psave">保存する</button></div></div>';
@@ -766,12 +772,14 @@ function editPerson(pk) {
     if ($('#usesug')) $('#usesug').onclick = () => { Object.assign(d, { from: '', to: '', ratio: '' }, sug); mount(); };
     if ($('#accpick')) userPicker($('#accpick'), u => { account = { upn: u.upn, name: u.name, id: u.id }; mount(); });
     if ($('#accx')) $('#accx').onclick = () => { account = null; mount(); };
-    dlg.querySelectorAll('[data-rt]').forEach(s => s.onchange = () => { route[+s.dataset.rt] = s.value; mount(); });
+    dlg.querySelectorAll('[data-rt]').forEach(s => s.onchange = () => { route[+s.dataset.rt] = s.value; overrideOn = true; mount(); });
+    $('#ovon').onchange = e => { overrideOn = e.target.checked; mount(); };
+    if ($('#rexon')) { $('#rexon').onchange = e => { rex = e.target.checked ? { reason: '' } : null; mount(); }; $('#rexr').onchange = e => { if (rex) rex.reason = e.target.value; mount(); }; }
     $('#tov').onchange = e => { p.templateOverride = e.target.value || undefined; mount(); };
     $('#samedept').onclick = () => {
       const r = route.filter(Boolean); if (!r.length) { toast('先に経路を選んでください'); return; }
       const others = STATE.people.filter(x => x.site === p.site && x.dept === p.dept && C.personKey(x) !== pk && !(STATE.routes[C.personKey(x)] || []).filter(Boolean).length && !r.includes(C.personKey(x)));
-      others.forEach(x => { STATE.routes[C.personKey(x)] = r.slice(); });
+      others.forEach(x => { STATE.routes[C.personKey(x)] = r.slice(); STATE.overrides[C.personKey(x)] = r.slice(); });
       toast(others.length + ' 人に同じ経路を入れました（保存すると残ります）');
     };
     $('#psave').onclick = async () => {
@@ -782,9 +790,13 @@ function editPerson(pk) {
           ratio: d.status === '一部期間' && d.ratio !== '' ? d.ratio : undefined, flagCodes: (p.flags || []).map(x => x.code), by: ME.name || ME.upn, at: new Date().toISOString() };
       }
       if (account) p.account = account; else delete p.account;
+      if ($('#rexr') && rex) rex.reason = $('#rexr').value;
+      if (rex && !String(rex.reason || '').trim()) { toast('評価者として認める理由を書いてください'); return; }
+      if (rex) p.reviewerException = { reason: rex.reason.trim(), by: rex.by || ME.name || ME.upn, at: rex.at || new Date().toISOString() }; else if (!p.reviewerOnly) delete p.reviewerException;
       STATE.routes[pk] = route.filter(Boolean);
+      if (overrideOn) STATE.overrides[pk] = STATE.routes[pk].slice(); else delete STATE.overrides[pk];
       refresh();
-      if (await persist(['people', 'routes'], '保存しました')) { log('対象者の確認'); closeDlg(); render(); }
+      if (await persist(['people', 'routes', 'overrides'], '保存しました')) { log('対象者の確認'); closeDlg(); render(); }
     };
   });
   mount();
@@ -901,7 +913,7 @@ function editTemplate(id) {
   mount();
 }
 
-if (DEMO) { const s = document.createElement('script'); s.src = 'appraisal_demo.js?v=20261130i'; s.onload = boot; document.body.appendChild(s); }
+if (DEMO) { const s = document.createElement('script'); s.src = 'appraisal_demo.js?v=20261130j'; s.onload = boot; document.body.appendChild(s); }
 else boot();
 </script>
 </body>
