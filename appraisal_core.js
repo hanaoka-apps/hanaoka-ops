@@ -130,11 +130,13 @@
      - アカウントのない人：部署の上長（heads['拠点|部署'] = 人のキー）を一次にして、その人の上司をたどる
      名前では結ばない：人とアカウントは、名簿に入れたアカウント（p.account.upn）でだけ結ぶ */
   const normName = s => String(s || '').normalize('NFKC').replace(/[\s・･·]/g, '');
-  function routesFromDirectory(people, dir, heads, presidentUpn) {
+  /* skips: { '拠点|部署': [人のキー…] } … 考課では飛ばす人（部署ごと。M365 の上司は変えない） */
+  function routesFromDirectory(people, dir, heads, presidentUpn, skips) {
     const byUpn = {}, byId = {}, keyByUpn = {};
     (dir.users || []).forEach(u => { byUpn[String(u.upn).toLowerCase()] = u; byId[u.id] = u; });
     people.forEach(p => { if (p.account && p.account.upn) keyByUpn[p.account.upn.toLowerCase()] = personKey(p); });
     const index = indexPeople(people), pres = String(presidentUpn || '').toLowerCase();
+    let skip = new Set();
     const climb = (startId, out, selfKey) => {
       let cur = startId; const seen = new Set();
       while (cur && !seen.has(cur) && out.length < MAX_STAGES) {
@@ -142,7 +144,7 @@
         const u = byId[cur]; if (!u) break;
         const upn = String(u.upn).toLowerCase(); if (upn === pres) break;
         const k = keyByUpn[upn];
-        if (k && k !== selfKey && canReview(index[k]) && !out.includes(k)) out.push(k);
+        if (k && k !== selfKey && !skip.has(k) && canReview(index[k]) && !out.includes(k)) out.push(k);
         cur = dir.manager[cur];
       }
       return out;
@@ -151,6 +153,7 @@
     people.forEach(p => {
       const k = personKey(p);
       if (p.reviewerOnly) return;
+      skip = new Set((skips && skips[p.site + '|' + p.dept]) || []);
       const me = p.account && byUpn[p.account.upn.toLowerCase()];
       if (me) {
         routes[k] = climb(dir.manager[me.id], [], k);
@@ -160,7 +163,7 @@
       const head = heads && heads[p.site + '|' + p.dept];
       if (!head) { notes[k] = 'アカウントがないので、部署の上長を決めてください'; routes[k] = []; return; }
       const h = index[head], hu = h && h.account && byUpn[h.account.upn.toLowerCase()];
-      routes[k] = head === k ? [] : [head];
+      routes[k] = head === k || skip.has(head) ? [] : [head];        // 上長に飛ばす印が付いていたら、上長は入れずにその上から
       if (hu) climb(dir.manager[hu.id], routes[k], k);
       else notes[k] = '部署の上長に M365 のアカウントがないので、二次から先をたどれません';
     });
@@ -182,6 +185,46 @@
       out[d] = local.length ? personKey(local[0]) : c ? Object.keys(c).sort((a, b) => c[b] - c[a])[0] : '';
     });
     return out;
+  }
+  /* 部署ごとの「M365 の上司の流れ」をそのまま並べる（飛ばす前の姿）。設定の画面で見せて、外す人を選んでもらう。
+     戻り値：[{ dept: '拠点|部署', total, chains: [{ count, noAccount, nodes: [{ key, name, grade, eligible }] }] }] */
+  function deptChains(people, dir, heads, presidentUpn) {
+    const byUpn = {}, byId = {}, keyByUpn = {};
+    (dir.users || []).forEach(u => { byUpn[String(u.upn).toLowerCase()] = u; byId[u.id] = u; });
+    people.forEach(p => { if (p.account && p.account.upn) keyByUpn[p.account.upn.toLowerCase()] = personKey(p); });
+    const index = indexPeople(people), pres = String(presidentUpn || '').toLowerCase();
+    const node = k => { const p = index[k]; return { key: k, name: p ? p.name : '?', grade: p ? (p.grade || (p.reviewerException ? p.reviewerException.reason : '')) : '', eligible: canReview(p) }; };
+    const walk = (startId, nodes, selfKey) => {
+      let cur = startId; const seen = new Set();
+      while (cur && !seen.has(cur) && nodes.length < 8) {
+        seen.add(cur);
+        const u = byId[cur]; if (!u) break;
+        const upn = String(u.upn).toLowerCase(); if (upn === pres) break;
+        const k = keyByUpn[upn];
+        if (k !== selfKey) nodes.push(k ? node(k) : { key: null, name: u.name, grade: '名簿にいない', eligible: false });
+        cur = dir.manager[cur];
+      }
+      return nodes;
+    };
+    const groups = {};
+    people.forEach(p => {
+      if (p.reviewerOnly || (p.decision && !isTarget(p))) return;
+      const d = p.site + '|' + p.dept, k = personKey(p);
+      const g = groups[d] = groups[d] || { dept: d, total: 0, chains: {} };
+      g.total++;
+      const me = p.account && byUpn[p.account.upn.toLowerCase()];
+      let nodes = [], noAccount = !me;
+      if (me) walk(dir.manager[me.id], nodes, k);
+      else {
+        const head = heads && heads[d], h = head && index[head], hu = h && h.account && byUpn[h.account.upn.toLowerCase()];
+        if (head && head !== k) { nodes.push(node(head)); if (hu) walk(dir.manager[hu.id], nodes, k); }
+      }
+      const sig = (noAccount ? 'N:' : 'A:') + nodes.map(n => n.key || n.name).join('>');
+      const c = g.chains[sig] = g.chains[sig] || { count: 0, noAccount, nodes };
+      c.count++;
+    });
+    return Object.values(groups).sort((a, b) => a.dept.localeCompare(b.dept, 'ja'))
+      .map(g => Object.assign(g, { chains: Object.values(g.chains).sort((a, b) => b.count - a.count) }));
   }
   function gradeLevel(g) {                              // 比べるための数（R は同じ段の MGR と同じ高さに置く）
     const m = /^(MGR|R)(\d)(?:-(\d))?$/.exec(normGrade(g) || '');
@@ -454,7 +497,7 @@
   return {
     RANKS, THRESHOLDS, CHOICES, STAGES, MAX_STAGES, REVIEWER_GRADES, ATT_FIELDS, ATT_KEYS, SUM_SKIP, SETTING_FLAGS,
     round, uniformPoints, rankFor, templateIssues, normalizeTemplate, score, itemPoint, radarValues, submitIssues,
-    period, payrollMonths, addMonths, personKey, normGrade, normName, canReview, routesFromDirectory, suggestHeads, gradeLevel, eligibility, resolveForm, routeIssues,
+    period, payrollMonths, addMonths, personKey, normGrade, normName, canReview, routesFromDirectory, suggestHeads, deptChains, gradeLevel, eligibility, resolveForm, routeIssues,
     extractAttendance, prepFlags, openFlags, decisionIssues, isTarget, specialNote, setupIssues, indexPeople,
     planAccess, diffAccess, verifyAccess, upnFromLogin, evalKey, attKey, fingerprint, stableAccess, stageState, ageOn, matchPerson
   };

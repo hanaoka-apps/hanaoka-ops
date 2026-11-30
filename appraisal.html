@@ -106,6 +106,18 @@ tr.tot td{font-weight:800;background:var(--bg)}
 .att td,.att th{text-align:right}.att td:first-child,.att th:first-child{text-align:left;white-space:nowrap}
 table.grid td.nw,.nw{white-space:nowrap}
 .hide{display:none!important}
+/* 部署ごとの流れ（M365 の上司） */
+.flow{border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:8px 0;background:var(--surface)}
+.fh{margin-bottom:4px}
+.frow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0 2px}
+.fcnt{min-width:64px;font-weight:700;font-size:12px}.fcnt small{display:block;font-weight:400;color:var(--sub);font-size:10px}
+.node{display:inline-flex;gap:5px;align-items:center;border:1px solid var(--navy);border-radius:8px;padding:3px 9px;font-size:12px;cursor:pointer;background:var(--navy-soft)}
+.node small{color:var(--sub);font-size:10px}.node input{margin:0}
+.node.off{background:var(--surface);border-color:var(--line-strong);color:var(--sub);text-decoration:line-through}
+.node.na{background:var(--bg);border-style:dashed;border-color:var(--line-strong);color:var(--sub);cursor:default}
+.node.end{background:var(--bg);border-color:var(--line);cursor:default}
+.arrow{color:var(--sub);font-size:12px}
+.fres{font-size:12px;color:var(--navy);font-weight:700;margin:0 0 6px 70px}
 </style>
 </head>
 <body>
@@ -121,9 +133,9 @@ table.grid td.nw,.nw{white-space:nowrap}
 <div class="toast" id="toast" hidden></div>
 
 <script src="org_grade_core.js?v=20261130"></script>
-<script src="appraisal_core.js?v=20261130g"></script>
-<script src="appraisal_store.js?v=20261130g"></script>
-<script src="appraisal_admin.js?v=20261130g"></script>
+<script src="appraisal_core.js?v=20261130i"></script>
+<script src="appraisal_store.js?v=20261130i"></script>
+<script src="appraisal_admin.js?v=20261130i"></script>
 <script>
 /* 人事考課（評価の入力・事前準備・設定）。最終評価・賞与の計算は賞与の画面（payroll_bonus.html）で行う。
    ★画面に実データは書かない。データはすべて SharePoint のリストから、サインインした人の権限で読む。 */
@@ -567,10 +579,32 @@ function routeCard(ready) {
     '<h3>評価者だけの人（役員など。考課はされない）</h3><p class="small mut">名簿（賞与の対象者）にいない人を評価者にするときに足します。等級のない人は、理由を書いて「評価者として認める」ことが要ります。</p>' +
     (ro.length ? ro.map(p => '<div>' + esc(p.name) + ' <span class="mut small">' + esc(p.account ? p.account.upn : '') + '・' + esc((p.reviewerException || {}).reason || '') + '</span> <button class="btn sm" data-rox="' + esc(C.personKey(p)) + '">はずす</button></div>').join('') : '<p class="mut small">まだいません</p>') +
     '<div class="form-row"><label>理由<input type="text" id="roreason" value="役員" style="width:120px"></label><div id="ropick" style="min-width:320px"></div></div>' +
-    '<h3>部署の上長（アカウントのない人の一次）</h3>' + (depts.length ? '<table class="grid" style="min-width:0"><thead><tr><th>部署</th><th>アカウントのない人</th><th>一次（部署の上長）</th></tr></thead><tbody>' +
-      depts.map(d => '<tr><td>' + esc(d.replace('|', '・')) + '</td><td class="small">' + noAcc.filter(p => p.site + '|' + p.dept === d).length + ' 人</td><td><select data-head="' + esc(d) + '"><option value="">（決めていない）</option>' +
-        cands.map(c => '<option value="' + esc(C.personKey(c)) + '"' + (STATE.heads[d] === C.personKey(c) ? ' selected' : '') + '>' + esc(c.name) + '（' + esc(c.dept) + '・' + esc(c.grade || (c.reviewerException || {}).reason || '') + '）</option>').join('') + '</select></td></tr>').join('') + '</tbody></table>' : '<p class="mut small">アカウントのない人はいません</p>') +
-    '<div class="form-row"><button class="btn primary" id="rtplan"' + (ready && pres ? '' : ' disabled') + '>M365 の上司から経路の案を作る</button><span class="prog" id="rtp"></span></div><div id="rtres">' + (RT_PLAN ? routePlanHtml() : '') + '</div>';
+    '<h3>部署ごとの流れ（M365 の上司）</h3><p class="small mut">M365 の上司をそのまま並べています。<b>考課で飛ばす人はチェックをはずしてください</b>（その部署の考課のときだけ飛ばします。M365 は変えません）。点線の人は評価者にならない等級なので、自動で飛ばします。各行の下が、できあがる考課の経路（上から3人まで）です。</p>' +
+    (DIR ? flowHtml(cands) : '<div class="form-row"><button class="btn" id="dirload"' + (ready && pres ? '' : ' disabled') + '>M365 の上司を読む</button><span class="prog" id="dirp"></span>' + (pres ? '' : '<span class="small mut">先に社長を決めてください</span>') + '</div>') +
+    (STATE.skipLog.length ? '<details class="small"><summary>飛ばす人の変更の記録（' + STATE.skipLog.length + '件）</summary>' + STATE.skipLog.slice(-30).reverse().map(l => '<div>' + esc(fmtDate(l.at)) + '　' + esc(l.by) + '：' + esc(l.dept.replace('|', '・')) + ' の ' + esc(l.name) + ' を' + esc(l.action) + '</div>').join('') + '</details>' : '') +
+    '<div class="form-row"><button class="btn primary" id="rtplan"' + (ready && pres && DIR ? '' : ' disabled') + '>この流れで経路の案を作る</button><span class="prog" id="rtp"></span></div><div id="rtres">' + (RT_PLAN ? routePlanHtml() : '') + '</div>';
+}
+/* 部署ごとの流れ：M365 の上司の並びに、飛ばす人のチェックを付けて、できあがる経路を下に出す */
+function flowHtml(cands) {
+  const groups = C.deptChains(STATE.people, DIR, STATE.heads, STATE.access.president.upn);
+  const presName = STATE.access.president.name;
+  return groups.map(g => {
+    const skip = new Set(STATE.skips[g.dept] || []);
+    const rows = g.chains.map(c => {
+      const nodes = c.nodes.map(n => {
+        if (!n.eligible || !n.key) return '<span class="node na" title="評価者にならない等級（自動で飛ばす）">' + esc(n.name) + '<small>' + esc(n.grade || '') + '</small></span>';
+        const on = !skip.has(n.key);
+        return '<label class="node' + (on ? '' : ' off') + '"><input type="checkbox" data-skip="' + esc(g.dept) + '§' + esc(n.key) + '"' + (on ? ' checked' : '') + '>' + esc(n.name) + '<small>' + esc(n.grade || '') + '</small></label>';
+      });
+      const res = c.nodes.filter(n => n.key && n.eligible && !skip.has(n.key)).slice(0, C.MAX_STAGES);
+      const head = c.noAccount ? '<select data-head="' + esc(g.dept) + '" title="アカウントのない人の一次（部署の上長）"><option value="">（部署の上長を選ぶ）</option>' + cands.map(x => '<option value="' + esc(C.personKey(x)) + '"' + (STATE.heads[g.dept] === C.personKey(x) ? ' selected' : '') + '>' + esc(x.name) + '（' + esc(x.grade || (x.reviewerException || {}).reason || '') + '）</option>').join('') + '</select>' : '';
+      return '<div class="frow"><span class="fcnt">' + c.count + '人' + (c.noAccount ? '<small>アカウントなし</small>' : '') + '</span>' +
+        (c.noAccount ? head + (c.nodes.length > 1 ? '<span class="arrow">→</span>' : '') + nodes.slice(1).join('<span class="arrow">→</span>') : nodes.join('<span class="arrow">→</span>')) +
+        '<span class="arrow">→</span><span class="node end">' + esc(presName) + '<small>社長（ここで止める）</small></span></div>' +
+        '<div class="fres">考課の経路：' + (res.length ? res.map((n, i) => C.STAGES[i] + ' ' + esc(n.name)).join('　→　') : '<span class="chip ng">評価者がいません</span>') + '</div>';
+    }).join('');
+    return '<div class="flow"><div class="fh"><b>' + esc(g.dept.replace('|', '・')) + '</b> <span class="small mut">' + g.total + '人</span>' + (skip.size ? ' <span class="chip info">飛ばす ' + skip.size + '人</span>' : '') + '</div>' + rows + '</div>';
+  }).join('');
 }
 function routePlanHtml() {
   const byKey = C.indexPeople(STATE.people), nm = k => byKey[k] ? byKey[k].name : '?';
@@ -602,7 +636,28 @@ function bindRouteCard() {
     const k = b.dataset.rox; if (Object.values(STATE.routes).some(r => r.includes(k))) { toast('経路に入っているので、はずせません（先に経路を直してください）'); return; }
     STATE.people = STATE.people.filter(p => C.personKey(p) !== k); refresh(); if (await persist(['people'], 'はずしました')) redraw();
   });
-  document.querySelectorAll('[data-head]').forEach(s => s.onchange = async () => { STATE.heads[s.dataset.head] = s.value; if (await persist(['heads'], '部署の上長を保存しました')) { if (DIR) { RT_PLAN = C.routesFromDirectory(STATE.people, DIR, STATE.heads, STATE.access.president.upn); } redraw(); } });
+  const replan = () => { if (DIR && RT_PLAN) RT_PLAN = C.routesFromDirectory(STATE.people, DIR, STATE.heads, STATE.access.president.upn, STATE.skips); };
+  document.querySelectorAll('[data-head]').forEach(s => s.onchange = async () => { STATE.heads[s.dataset.head] = s.value; if (await persist(['heads'], '部署の上長を保存しました')) { replan(); redraw(); } });
+  document.querySelectorAll('[data-skip]').forEach(c => c.onchange = async () => {
+    const [dept, key] = c.dataset.skip.split('§'), list = new Set(STATE.skips[dept] || []);
+    if (c.checked) list.delete(key); else list.add(key);
+    STATE.skips[dept] = [...list];
+    const p = C.indexPeople(STATE.people)[key];
+    STATE.skipLog.push({ at: new Date().toISOString(), by: ME.name || ME.upn, dept, key, name: p ? p.name : key, action: c.checked ? '戻した' : '飛ばした' });
+    const y = window.scrollY;
+    if (await persist(['skips', 'skipLog'])) { log('考課で飛ばす人'); replan(); redraw(); window.scrollTo(0, y); }
+  });
+  if ($('#dirload')) $('#dirload').onclick = async () => {
+    try {
+      DIR = await STORE.directory(t => { $('#dirp').textContent = t; });
+      const first = C.routesFromDirectory(STATE.people, DIR, STATE.heads, STATE.access.president.upn, STATE.skips);
+      const sug = C.suggestHeads(STATE.people, first.routes);
+      let filled = 0; Object.keys(sug).forEach(d => { if (!STATE.heads[d] && sug[d]) { STATE.heads[d] = sug[d]; filled++; } });
+      if (filled) await persist(['heads']);
+      redraw();
+      if (filled) toast('部署の上長が空だった ' + filled + ' 部署に、同じ部署でいちばん下の等級の評価者を入れました（変えられます）', 8000);
+    } catch (e) { $('#dirp').textContent = e.message; }
+  };
   $('#accplan').onclick = async () => {
     try {
       $('#accp').textContent = 'アカウントを読んでいます…';
@@ -619,18 +674,10 @@ function bindRouteCard() {
       };
     } catch (e) { $('#accp').textContent = e.message; }
   };
-  $('#rtplan').onclick = async () => {
-    try {
-      $('#rtp').textContent = '読んでいます…';
-      DIR = DIR || await STORE.directory(t => { $('#rtp').textContent = t; });
-      const first = C.routesFromDirectory(STATE.people, DIR, STATE.heads, STATE.access.president.upn);
-      const sug = C.suggestHeads(STATE.people, first.routes);
-      let filled = 0; Object.keys(sug).forEach(d => { if (!STATE.heads[d] && sug[d]) { STATE.heads[d] = sug[d]; filled++; } });
-      if (filled) await persist(['heads']);
-      RT_PLAN = C.routesFromDirectory(STATE.people, DIR, STATE.heads, STATE.access.president.upn);
-      $('#rtp').textContent = filled ? '部署の上長が空だった ' + filled + ' 部署に、同じ部署の人の一次でいちばん多い人を入れました（変えられます）' : '';
-      redraw();
-    } catch (e) { $('#rtp').textContent = e.message; }
+  $('#rtplan').onclick = () => {
+    if (!DIR) return;
+    RT_PLAN = C.routesFromDirectory(STATE.people, DIR, STATE.heads, STATE.access.president.upn, STATE.skips);
+    redraw(); const r = $('#rtres'); if (r) r.scrollIntoView({ block: 'start' });
   };
   if ($('#rtapply')) $('#rtapply').onclick = async () => {
     if (!confirm('案のとおりに評価経路を入れます（今の経路は置き換わります）。よろしいですか？')) return;
@@ -854,7 +901,7 @@ function editTemplate(id) {
   mount();
 }
 
-if (DEMO) { const s = document.createElement('script'); s.src = 'appraisal_demo.js?v=20261130g'; s.onload = boot; document.body.appendChild(s); }
+if (DEMO) { const s = document.createElement('script'); s.src = 'appraisal_demo.js?v=20261130i'; s.onload = boot; document.body.appendChild(s); }
 else boot();
 </script>
 </body>

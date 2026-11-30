@@ -88,6 +88,19 @@ assert(C.canReview(Object.assign({}, off, { reviewerException: { reason: '役員
   assert.deepStrictEqual(r2.routes['工場-2'], ['工場-4', '工場-5', '本社-X1'], 'アカウントのない人は部署の上長から');
   assert(!('本社-X1' in r2.routes), '評価者だけの人は経路を作らない');
   assert.strictEqual(C.normName('ベイリー・クリストファー 龍'), C.normName('ベイリークリストファー龍'));
+  // 部署ごとに飛ばす人（M365 は変えない）：部長を飛ばすと、課長 → 役員 になる。ほかの部署には効かない
+  const r3 = C.routesFromDirectory(ppl, dir, heads, 'pres@x', { '工場|製造': ['工場-5'] });
+  assert.deepStrictEqual(r3.routes['工場-1'], ['工場-4', '本社-X1']);
+  assert.deepStrictEqual(r3.routes['工場-2'], ['工場-4', '本社-X1']);
+  assert.deepStrictEqual(C.routesFromDirectory(ppl, dir, heads, 'pres@x', { '工場|製造': ['工場-4'] }).routes['工場-2'], ['工場-5', '本社-X1'], '部署の上長を飛ばしたら、その上から');
+  assert.deepStrictEqual(C.routesFromDirectory(ppl, dir, heads, 'pres@x', { '本社|総務': ['工場-5'] }).routes['工場-1'], ['工場-4', '工場-5', '本社-X1']);
+  // 部署ごとの流れ（飛ばす前の姿）。評価者になれない班長も、流れの中には見せる
+  const ch = C.deptChains(ppl, dir, heads, 'pres@x');
+  const seizo = ch.find(g => g.dept === '工場|製造');
+  assert.strictEqual(seizo.total, 5);
+  const a = seizo.chains.find(c => !c.noAccount && c.nodes[0] && c.nodes[0].key === '工場-3');
+  assert.deepStrictEqual(a.nodes.map(n => n.key + ':' + n.eligible), ['工場-3:false', '工場-4:true', '工場-5:true', '本社-X1:true']);
+  assert(seizo.chains.some(c => c.noAccount && c.nodes[0].key === '工場-4'), 'アカウントのない人は部署の上長から');
 }
 
 // 勤怠：金額の列は写さない・照合できない月は推測しない
