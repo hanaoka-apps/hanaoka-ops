@@ -133,9 +133,9 @@ table.grid td.nw,.nw{white-space:nowrap}
 <div class="toast" id="toast" hidden></div>
 
 <script src="org_grade_core.js?v=20261130"></script>
-<script src="appraisal_core.js?v=20261130j"></script>
-<script src="appraisal_store.js?v=20261130j"></script>
-<script src="appraisal_admin.js?v=20261130j"></script>
+<script src="appraisal_core.js?v=20261130k"></script>
+<script src="appraisal_store.js?v=20261130k"></script>
+<script src="appraisal_admin.js?v=20261130k"></script>
 <script>
 /* 人事考課（評価の入力・事前準備・設定）。最終評価・賞与の計算は賞与の画面（payroll_bonus.html）で行う。
    ★画面に実データは書かない。データはすべて SharePoint のリストから、サインインした人の権限で読む。 */
@@ -503,6 +503,7 @@ function renderPrep() {
   const undecided = people.filter(p => !p.decision).length, openP = people.filter(p => C.openFlags(p.flags || [], p.decision).length || !p.decision).length;
   const step = (ok, title, sub) => '<div class="step ' + (ok ? 'done' : 'todo') + '"><b>' + (ok ? '✓ ' : '') + title + '</b><span class="small mut">' + sub + '</span></div>';
   const m = STATE.meta, last = m.lastSync, ready = A.listAccessReady(STATE.access);
+  const bulkN = bulkTargets().length;
   return (ready ? '' : '<div class="issues"><b>先に、設定の「リストの権限を整える」を押してください。</b>作った直後のリストはサイトの権限を引き継いでいて、サイトのメンバーが読めてしまいます。整えて照合できるまで、名簿・勤怠・依頼の作業は止めています。</div>') +
     '<div class="banner"><b>' + esc(m.label) + '</b><span class="mut">対象期間 ' + esc(m.start) + '〜' + esc(m.end) + '（給与の月 ' + esc(STATE.per.months[0]) + '〜' + esc(STATE.per.months.slice(-1)[0]) + '）</span>' +
     '<label class="small">提出の締切 <input type="date" id="dl" value="' + esc(m.deadline || '') + '"></label>' + (m.requestedAt ? '<span class="chip ok">依頼済み ' + esc(fmtDate(m.requestedAt)) + '</span>' : '<span class="chip draft">まだ依頼していません</span>') + '</div>' +
@@ -514,7 +515,8 @@ function renderPrep() {
     '<button class="btn primary" id="copy"' + (ready ? '' : ' disabled') + '>勤怠を写してチェックする</button><span class="prog" id="pp"></span></div>' +
     '<p class="small mut">名簿からは、社員番号・氏名・拠点・部署・等級・役職・入社日・年齢と、支給率（試用明け・休職の手がかり）だけを使います。基準給与などの金額は読み込みません。すでに確認した内容・アカウント・個別の様式は、同じ人（拠点＋社員番号）なら引き継ぎます。</p></div>' +
     '<div class="card" id="rtcard">' + routeCard(ready) + '</div>' +
-    '<div class="card"><h2>③ 1人ずつ確認</h2><div class="form-row"><label>探す<input type="search" id="pq" value="' + esc(PF.q) + '"></label><label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="popen"' + (PF.open ? ' checked' : '') + '>確認が要る人だけ（' + openP + '人）</label></div>' +
+    '<div class="card"><h2>③ 1人ずつ確認</h2><div class="form-row"><label>探す<input type="search" id="pq" value="' + esc(PF.q) + '"></label><label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="popen"' + (PF.open ? ' checked' : '') + '>確認が要る人だけ（' + openP + '人）</label>' +
+      (bulkN ? '<button class="btn primary" id="bulkok">チェックのない人をまとめて「対象」にする（' + bulkN + '人）</button>' : '') + '</div>' +
     '<div class="tw"><table class="grid"><thead><tr><th>社員</th><th>入社・年齢</th><th>チェック（自動の候補）</th><th>確認</th><th>様式</th><th>評価経路</th><th></th></tr></thead><tbody id="pb"></tbody></table></div></div>' +
     '<div class="card"><h2>④ 評価を依頼する</h2>' + (issues.length ? '<div class="issues"><b>依頼の前に直すところ（' + issues.length + '件）</b><ul>' + issues.slice(0, 30).map(x => '<li>' + esc(x) + '</li>').join('') + (issues.length > 30 ? '<li>ほか ' + (issues.length - 30) + ' 件</li>' : '') + '</ul></div>' : '<div class="okbox">依頼できます。押すと、評価の行を用意して、行ごとに権限を付け、SharePoint から読み直して照合します。</div>') +
     '<div class="form-row"><button class="btn primary" id="act"' + (issues.length || !ready ? ' disabled' : '') + '>' + (m.requestedAt ? '設定の変更を反映する（権限を合わせ直す）' : '評価を依頼する（権限を付けて照合）') + '</button>' +
@@ -550,6 +552,8 @@ function bindCheck() {
   };
   draw();
 }
+/* まとめて「対象」にできる人：まだ確認していなくて、自動のチェック（様式・経路を除く）が1つもない人 */
+function bulkTargets() { return STATE.people.filter(p => !p.decision && !p.reviewerOnly && !(p.flags || []).some(f => !C.SETTING_FLAGS.includes(f.code))); }
 function prepRow(p) {
   const pk = C.personKey(p), open = C.openFlags(p.flags || [], p.decision), byKey = C.indexPeople(STATE.people);
   const d = p.decision, f = C.isTarget(p) || !d ? C.resolveForm(p, STATE.rules, STATE.templates, p.templateOverride) : null;
@@ -698,6 +702,14 @@ function bindPrep() {
   };
   $('#pq').oninput = e => { PF.q = e.target.value; fill(); };
   $('#popen').onchange = e => { PF.open = e.target.checked; fill(); };
+  if ($('#bulkok')) $('#bulkok').onclick = async () => {
+    const list = bulkTargets();
+    if (!confirm(list.length + ' 人を「対象」にします。自動のチェックが何も出ていない人だけです（チェックの出ている人・評価者だけの人は入りません）。あとから1人ずつ変えられます。よろしいですか？')) return;
+    const at = new Date().toISOString(), by = ME.name || ME.upn;
+    list.forEach(p => { p.decision = { status: '対象', reason: '', flagCodes: (p.flags || []).map(f => f.code), by, at, bulk: true }; });
+    refresh();
+    if (await persist(['people'], list.length + ' 人を「対象」にしました')) { log('まとめて対象にする'); render(); }
+  };
   fill();
   $('#dl').onchange = async e => { STATE.meta.deadline = e.target.value; await persist(['period'], '締切を保存しました（評価者の画面には、次に「設定の変更を反映する」を押したときに出ます）'); };
   STORE.bonusSeasons().then(ss => { $('#season').innerHTML = ss.map(s => '<option>' + esc(s) + '</option>').join('') || '<option value="">見つかりません</option>'; }).catch(e => { $('#season').innerHTML = '<option value="">' + esc(e.message) + '</option>'; });
@@ -913,7 +925,7 @@ function editTemplate(id) {
   mount();
 }
 
-if (DEMO) { const s = document.createElement('script'); s.src = 'appraisal_demo.js?v=20261130j'; s.onload = boot; document.body.appendChild(s); }
+if (DEMO) { const s = document.createElement('script'); s.src = 'appraisal_demo.js?v=20261130k'; s.onload = boot; document.body.appendChild(s); }
 else boot();
 </script>
 </body>
