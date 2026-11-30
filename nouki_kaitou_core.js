@@ -107,6 +107,7 @@
       for (var i = 4; i < 3000; i++) {
         var fr = String(O(i, 0) || '').trim();
         if (!fr) { if (!String(O(i + 1, 0) || '').trim()) break; continue; }
+        if (fr.charAt(0) === '■' || fr === 'フレーム') break;   // 下の「出荷実績」のまとまりは注残ではない
         orders.push({
           frame: fr, ship: xlDate(O(i, 1)), model: String(O(i, 2) || '').trim(), cust: String(O(i, 3) || '').trim(),
           no: String(O(i, 4) == null ? '' : O(i, 4)).trim(), qty: num(O(i, 5)) || 0, per: num(O(i, 6)) || 1,
@@ -123,7 +124,98 @@
     /* 同じ型式が複数のフレームを使う（例：DMBT2DX は DX のフレームと DMトレー）。フレームごとに取数を覚える */
     if (!m.frames.some(function (x) { return x.frame === o.frame; })) m.frames.push({ frame: o.frame, per: o.per });
   });
-    return { dates: dates, frames: frames, frameOrder: order, orders: orders, models: models, note: note };
+    var kanri = null, hol = null;
+    try { kanri = parseKanri(sheet); } catch (e) { kanri = { error: e.message }; }
+    try { hol = parseHolidays(sheet); } catch (e) { hol = null; }
+    return { dates: dates, frames: frames, frameOrder: order, orders: orders, models: models, note: note, kanri: kanri, hol: hol };
+  }
+
+  /* ============================================================
+     「管理表」タブ（工場が入れる工程ごとの計画・実績）を読む
+     ・3行目に日付（今は M 列から。列を足しても見つかるように、続いている日付を探す）
+     ・見出しの行（A 列「品目」・B 列「工程」）の下に、工程ごとに 2 行（上＝計画、下＝実績）
+     ・品目が空の行（空き枠）は読まない
+     ============================================================ */
+  var KANRI_SHEET = '管理表', HOL_SHEET = '休日';
+  function parseKanri(sheet) {
+    var K = sheet(KANRI_SHEET);
+    if (!K) return null;
+    var c0 = -1;
+    for (var c = 3; c < 60 && c0 < 0; c++) {
+      var a = xlDate(K(2, c)), b = xlDate(K(2, c + 1));
+      if (a && b && b - a === 864e5) c0 = c;
+    }
+    if (c0 < 0) throw new Error('「' + KANRI_SHEET + '」の3行目に日付が見つかりません');
+    var dates = [];
+    for (var j = c0; j < c0 + 400; j++) { var d = xlDate(K(2, j)); if (!d) break; dates.push(d); }
+    var hr = -1;
+    for (var r = 0; r < 30 && hr < 0; r++) {
+      if (String(K(r, 0) || '').indexOf('品') >= 0 && String(K(r, 1) || '').indexOf('工程') >= 0) hr = r;
+    }
+    if (hr < 0) throw new Error('「' + KANRI_SHEET + '」の見出し（品目・工程）が見つかりません');
+    var vals = function (rr) { var v = []; for (var k = 0; k < dates.length; k++) v.push(num(K(rr, c0 + k))); return v; };
+    var rows = [], items = [];
+    for (r = hr + 1; r < hr + 600; r++) {
+      var kind = String(K(r, 2) || '').trim();
+      if (kind !== '計画') { if (!kind && !String(K(r, 1) || '').trim() && !String(K(r + 1, 2) || '').trim()) break; continue; }
+      var item = String(K(r, 0) || '').trim(), proc = String(K(r, 1) || '').trim();
+      if (!item || !proc) continue;                      // 空き枠
+      if (String(K(r + 1, 2) || '').trim() !== '実績') continue;
+      rows.push({ item: item, proc: proc, note: String(K(r, 3) || '').trim(), plan: vals(r), act: vals(r + 1), row: r + 1 });
+      if (items.indexOf(item) < 0) items.push(item);
+    }
+    return { dates: dates, rows: rows, items: items };
+  }
+  /* 「休日」タブ：A 列 日付、C 列 区分（休業／出勤）。休業の日を返す（'2026-12-28': true） */
+  function parseHolidays(sheet) {
+    var H = sheet(HOL_SHEET);
+    if (!H) return null;
+    var off = {}, n = 0;
+    for (var r = 1; r < 800; r++) {
+      var d = xlDate(H(r, 0));
+      if (!d) { if (++n > 3) break; continue; }
+      n = 0;
+      if (String(H(r, 2) || '').indexOf('休') >= 0) off[isoDay(d)] = true;
+    }
+    return off;
+  }
+  function isOff(hol, d) {
+    if (hol && Object.keys(hol).length) return !!hol[isoDay(d)];
+    var w = d.getDay(); return w === 0 || w === 6;
+  }
+  /* 品目のまとまり（DG8・DG6 は DG、トレーはそのまま） */
+  function itemGroup(item) { return String(item).replace(/\d+$/, ''); }
+  /* フレーム名（引き当て）が品目のまとまりに入るか。DL は管理表では DX */
+  function frameInGroup(frame, group) {
+    var g = itemGroup(frame);
+    return g === group || (g === 'DL' && group === 'DX') || (g === 'SM' && group === 'SL');
+  }
+
+  /* ---------- 管理表の数字（工程 1 つ分） ----------
+     着地     ＝ 今月の、昨日までの実績 ＋ 今日からの「実績（入っていれば）か計画」
+     翌月計画 ＝ 来月 1 日〜末日の計画の合計
+     遅延     ＝ 昨日までの（実績 − 計画）の合計。マイナスが遅れ、プラスが先行
+     月別     ＝ 月ごとの計画と実績の合計 */
+  function kanriCalc(dates, plan, act, today) {
+    var t = day0(today).getTime(), y = today.getFullYear(), m = today.getMonth();
+    var ny = m === 11 ? y + 1 : y, nm = (m + 1) % 12;
+    var land = 0, next = 0, delay = 0, months = {}, order = [];
+    for (var i = 0; i < dates.length; i++) {
+      var d = dates[i], p = plan[i] || 0, a = act[i], dt = d.getTime();
+      var key = d.getFullYear() + '-' + (d.getMonth() + 1);
+      if (!months[key]) { months[key] = { y: d.getFullYear(), m: d.getMonth() + 1, plan: 0, act: 0 }; order.push(key); }
+      months[key].plan += p; months[key].act += a || 0;
+      if (d.getFullYear() === y && d.getMonth() === m) land += dt < t ? (a || 0) : (a != null ? a : p);
+      if (d.getFullYear() === ny && d.getMonth() === nm) next += p;
+      if (dt < t) delay += (a || 0) - p;
+    }
+    return { land: land, next: next, delay: delay, months: order.map(function (k) { return months[k]; }) };
+  }
+  /* 実績のマスの状態：'miss'＝計画があるのに昨日までに入っていない、'short'＝計画より少ない、'' */
+  function actState(d, p, a, today) {
+    if (day0(d).getTime() >= day0(today).getTime()) return '';
+    if (a == null) return p ? 'miss' : '';
+    return p && a < p ? 'short' : '';
   }
 
   /* ---------- フレームの計算（Excel の値をそのまま使う） ---------- */
@@ -307,7 +399,26 @@
       FR.orders.push({ frame: m[1], ship: dates[Math.min(dates.length - 1, T + 2 + i * 3)], model: m[0], cust: custs[i % 4],
                        no: String(900100 + i), qty: q, per: m[2], need: q * m[2], note: '' });
     }
-    mods.forEach(function (m) { FR.models[norm(m[0])] = { model: m[0], frame: m[1], per: m[2] }; });
+    mods.forEach(function (m) { FR.models[norm(m[0])] = { model: m[0], frame: m[1], per: m[2], frames: [{ frame: m[1], per: m[2] }] }; });
+    /* 期限切れの注残（出荷予定日を過ぎてまだ出ていない）を 1 件 */
+    var late = Math.max(0, T - 3);
+    FR.frames['フレームB'].order[late] = 4;
+    FR.orders.push({ frame: 'フレームB', ship: dates[late], model: 'SAMPLE-300', cust: '見本商事', no: '900199', qty: 2, per: 2, need: 4, note: '' });
+    /* 管理表（工程ごとの計画・実績）の見本 */
+    var procs = ['絞り(入荷)', 'スポット', '鍍金出し', '鍍金戻り', '全周ゴム'], krows = [];
+    ['フレームA', 'フレームB'].forEach(function (nm, fi) {
+      procs.forEach(function (pr, pi) {
+        var plan = [], act = [];
+        for (var j = 0; j < dates.length; j++) {
+          var w = dates[j].getDay(), work = w !== 0 && w !== 6, p = work && (j + pi + fi) % 3 === 0 ? 10 + 5 * fi : null;
+          plan.push(p);
+          act.push(j < T && p ? (j % 7 === 0 ? null : j % 5 === 0 ? p - 3 : p) : null);
+        }
+        krows.push({ item: nm, proc: pr, note: '', plan: plan, act: act, row: 0 });
+      });
+    });
+    FR.kanri = { dates: dates, rows: krows, items: ['フレームA', 'フレームB'] };
+    FR.hol = null;
 
     var PLd = [];
     for (i = -14; i < 100; i++) PLd.push(isoDay(new Date(t.getFullYear(), t.getMonth(), t.getDate() + i)));
@@ -382,5 +493,7 @@
   return { norm: norm, jno: jno, ymd: ymd, juchuDates: juchuDates, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, addBizDays: addBizDays, fromSheetJS: fromSheetJS,
            parseWorkbook: parseWorkbook, todayIndex: todayIndex, frameInfo: frameInfo, frameEarliest: frameEarliest,
            plCalc: plCalc, plEarliest: plEarliest, plOrders: plOrders, modelList: modelList, answer: answer, sample: sample,
+           parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
+           kanriCalc: kanriCalc, actState: actState,
            FRAME_CODES: FRAME_CODES, KLAB: KLAB };
 });

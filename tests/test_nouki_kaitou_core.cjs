@@ -103,6 +103,53 @@ const S = C.sample(new Date(2026, 10, 27));
 const b = C.answer(S.FR, S.PL, 'SAMPLE-200', 5, new Date(2026, 10, 27));
 assert.ok(b && b.parts.length === 4);
 assert.equal(C.modelList(S.FR, S.PL).length, 3);
+// ---- 管理表（工程ごとの計画・実績） ----
+// 3行目：D〜L は月別などの列、M 列（c=12）から 11/1〜12/31 の日付。6行目が見出し。7行目から 計画・実績 の 2 行ずつ
+function makeKanri() {
+  const K = {}, put = (r, c, v) => { (K[r] = K[r] || {})[c] = v; };
+  const d0 = 46327; // 2026/11/1
+  put(2, 7, '11月'); for (let j = 0; j < 61; j++) put(2, 12 + j, d0 + j);
+  put(5, 0, '品目'); put(5, 1, '工程'); put(5, 2, '区分');
+  const day = n => 12 + n - 1;               // 11月 n 日の列
+  // 実際の DA 全周ゴムの形：計画 11/7 57・11/27 69・11/30 68・12/2 69、実績 11/7 57・11/26 21・11/27 92
+  put(6, 0, 'DA'); put(6, 1, '全周ゴム'); put(6, 2, '計画'); put(7, 0, 'DA'); put(7, 1, '全周ゴム'); put(7, 2, '実績');
+  put(6, day(7), 57); put(6, day(27), 69); put(6, day(30), 68); put(6, day(32), 69);
+  put(7, day(7), 57); put(7, day(26), 21); put(7, day(27), 92);
+  // 空き枠（品目が空）は読まない
+  put(8, 1, '絞り(入荷)'); put(8, 2, '計画'); put(9, 1, '絞り(入荷)'); put(9, 2, '実績');
+  put(10, 0, 'DG8'); put(10, 1, '袖穴'); put(10, 2, '計画'); put(11, 0, 'DG8'); put(11, 1, '袖穴'); put(11, 2, '実績');
+  const Hl = {}; const hp = (r, c, v) => { (Hl[r] = Hl[r] || {})[c] = v; };
+  hp(0, 0, '日付'); hp(1, 0, '2026/11/1'); hp(1, 2, '休業'); hp(2, 0, '2026/11/2'); hp(2, 2, '出勤'); hp(3, 0, '2026/11/7'); hp(3, 2, '出勤');
+  const fn = S => (r, c) => (S[r] && S[r][c] != null ? S[r][c] : null);
+  return { K: fn(K), H: fn(Hl) };
+}
+const KS = makeKanri();
+const KR = C.parseKanri(n => (n === '管理表' ? KS.K : null));
+assert.equal(KR.dates.length, 61);
+assert.equal(C.isoDay(KR.dates[0]), '2026-11-01');
+assert.deepEqual(KR.items, ['DA', 'DG8']);
+assert.equal(KR.rows.length, 2);
+const k30 = C.kanriCalc(KR.dates, KR.rows[0].plan, KR.rows[0].act, new Date(2026, 10, 30));
+assert.equal(k30.land, 238);      // 実績 170 ＋ 今日の計画 68
+assert.equal(k30.delay, 44);      // 昨日までの 実績 170 − 計画 126
+assert.equal(k30.next, 69);       // 12月の計画
+assert.deepEqual(k30.months[0], { y: 2026, m: 11, plan: 194, act: 170 });
+assert.equal(C.actState(KR.dates[26], 69, 92, new Date(2026, 10, 30)), '');
+assert.equal(C.actState(KR.dates[29], 68, null, new Date(2026, 10, 30)), '');      // 今日はまだ未入力でよい
+assert.equal(C.actState(KR.dates[26], 69, null, new Date(2026, 10, 30)), 'miss');
+const HOL = C.parseHolidays(n => (n === '休日' ? KS.H : null));
+assert.ok(C.isOff(HOL, new Date(2026, 10, 1)));
+assert.ok(!C.isOff(HOL, new Date(2026, 10, 7)));   // 土曜でも出勤日
+assert.equal(C.itemGroup('DG8'), 'DG');
+assert.ok(C.frameInGroup('DL', 'DX') && C.frameInGroup('DG6', 'DG') && !C.frameInGroup('DA', 'DG'));
+// 管理表が無くても引き当ては読める
+assert.equal(FR.kanri, null);
+
+// 注残の下の「■出荷実績」のまとまりは注残に入れない
+const sh3 = makeSheets(), base3 = sh3('注残・出荷明細');
+const O3 = (r, c) => { const m = { 6: { 0: '■出荷実績' }, 7: { 0: 'フレーム' }, 8: { 0: 'X', 1: 46350, 2: 'MODEL-Z', 5: 9 } }; return m[r] && m[r][c] != null ? m[r][c] : base3(r, c); };
+assert.equal(C.parseWorkbook(n => (n === '注残・出荷明細' ? O3 : sh3(n))).orders.length, 1);
+
 // ---- 受注入力日・納期（受注明細出力.csv を後ろから読む） ----
 (async () => {
   const csv = '\uFEFF受注日付\t受注№\t品目\t納期\n20261101\t000123\tA\t20261215\n20261105\t124\tB\t2026/12/20\n';
