@@ -1,6 +1,7 @@
 /* 人事考課：データの読み書き（SharePoint のリスト）と、行ごとの権限の付け替え。
    - サインインは共通の hanaoka_auth.js。新しいアプリ登録・新しい権限は使わない
      （Graph の Sites.ReadWrite.All と、SharePoint の AllSites.FullControl はどちらも付与済み）。
+   - 置き場は Executive Workspace。サイトの管理者は、リストの権限に関係なく全部見られるので、名簿の人だけであることを確かめる。
    - 誰が何を読めるかは SharePoint の権限がそのまま決める。画面のコードで「見せない」ことに頼らない。
    - 権限を変えられるのは、サインインした人がサイトの所有者のときだけ（委任なので、本人の権限の範囲まで）。
    ★このファイルに実データ（氏名・評価・給与・アカウント）は入れない。リポジトリは公開されている。 */
@@ -8,7 +9,9 @@
   'use strict';
   const C = root.AppraisalCore;
   const TENANT_HOST = 'hanaokacorp.sharepoint.com';
-  const SITE_PATH = '/sites/msteams_7aab51';                         // 花岡車輌サイト
+  // 置き場は Executive Workspace（給与データと同じ、役員と指定の人の限定サイト）。
+  // 花岡車輌サイトは Teams のサイトで、グループの所有者（指定の4名以外も含む）がサイトの管理者として全部見られるため使わない（2026-11-30 福田決定）。
+  const SITE_PATH = '/sites/executive-workspace';
   const PAYROLL_SITE = TENANT_HOST + ':/sites/executive-workspace';   // 給与データ（指定の人だけが読める）
   const GRAPH = 'https://graph.microsoft.com/v1.0';
   const SCOPES = ['User.Read', 'Sites.ReadWrite.All'];
