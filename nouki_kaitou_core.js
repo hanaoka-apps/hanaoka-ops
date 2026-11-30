@@ -369,7 +369,7 @@
       if (kind === 'frame') {
         var fn = frameNameOf(PL, code, FR);
         if (fn && FR && FR.frames[fn]) { parts.push(framePart(FR, fn, per, qty, today, code)); frameDone = true; return; }
-        notes.push('フレーム ' + code + ' は Excel の表にないため、FUJIN の数字で出しています');
+        notes.push('フレーム ' + code + ' は工場の計画にないため、FUJIN の数字で出しています');
       }
       parts.push(plPart(PL, code, per, kind, qty, cache));
     });
@@ -379,7 +379,7 @@
   if (frM && FR) (frM.frames || [{ frame: frM.frame, per: frM.per }]).slice().reverse().forEach(function (x) {
     if (!covered[x.frame] && FR.frames[x.frame]) { parts.unshift(framePart(FR, x.frame, x.per, qty, today, null)); covered[x.frame] = true; }
   });
-    if (!parts.some(function (p) { return p.kind === 'frame'; })) notes.push('この型式のフレームが分かりません（Excel の注残にも FUJIN の型式の部品にも出てきません）');
+    if (!parts.some(function (p) { return p.kind === 'frame'; })) notes.push('この型式のフレームが分かりません（注残にも FUJIN の型式の部品にも出てきません）');
     if (!M) notes.push('FUJIN の型式の部品に無いので、ハンドル・キャスターは出せません（フレームだけで判断しています）');
 
     /* まとめ */
