@@ -102,12 +102,12 @@
     }
     if (!order.length) throw new Error('「' + FRAME_SHEET + '」にフレームのまとまりが見つかりません');
     var note = String(H(1, 3) || '').trim();
-    var orders = [], O = sheet(ORDER_SHEET);
+    var orders = [], ships = [], O = sheet(ORDER_SHEET), shipFrom = -1;
     if (O) {
       for (var i = 4; i < 3000; i++) {
         var fr = String(O(i, 0) || '').trim();
-        if (!fr) { if (!String(O(i + 1, 0) || '').trim()) break; continue; }
-        if (fr.charAt(0) === '■' || fr === 'フレーム') break;   // 下の「出荷実績」のまとまりは注残ではない
+        if (!fr) { if (!String(O(i + 1, 0) || '').trim() && !String(O(i + 2, 0) || '').trim()) break; continue; }
+        if (fr.charAt(0) === '■' || fr === 'フレーム') { shipFrom = i; break; }   // 下の「出荷実績」のまとまりは注残ではない
         orders.push({
           frame: fr, ship: xlDate(O(i, 1)), model: String(O(i, 2) || '').trim(), cust: String(O(i, 3) || '').trim(),
           no: String(O(i, 4) == null ? '' : O(i, 4)).trim(), qty: num(O(i, 5)) || 0, per: num(O(i, 6)) || 1,
@@ -115,6 +115,7 @@
         });
       }
     }
+    if (O && shipFrom >= 0) ships = parseShips(O, shipFrom);
     /* 型式 → フレーム・取数（注残に出てきた組み合わせ） */
     var models = {};
     orders.forEach(function (o) {
@@ -127,7 +128,29 @@
     var kanri = null, hol = null;
     try { kanri = parseKanri(sheet); } catch (e) { kanri = { error: e.message }; }
     try { hol = parseHolidays(sheet); } catch (e) { hol = null; }
-    return { dates: dates, frames: frames, frameOrder: order, orders: orders, models: models, note: note, kanri: kanri, hol: hol };
+    return { dates: dates, frames: frames, frameOrder: order, orders: orders, ships: ships, models: models, note: note, kanri: kanri, hol: hol };
+  }
+  /* 「注残・出荷明細」タブの下の出荷実績（売上）のまとまり。見出しの名前で列を探す */
+  function parseShips(O, from) {
+    var hr = -1;
+    for (var r = from; r < from + 6 && hr < 0; r++) if (String(O(r, 0) || '').trim() === 'フレーム') hr = r;
+    if (hr < 0) return [];
+    var hd = []; for (var c = 0; c < 15; c++) hd.push(String(O(hr, c) || '').trim());
+    var col = function (re) { for (var k = 1; k < hd.length; k++) if (re.test(hd[k])) return k; return -1; };
+    var cD = col(/日/), cM = col(/型式/), cC = col(/客|得意/), cN = col(/No|№|ＮＯ|伝票|番号/i), cQ = col(/台数|数量/), cP = col(/取数/),
+        cF = col(/フレーム.*(枚|数)|枚数/), cR = col(/備考/);
+    var out = [], blank = 0;
+    for (r = hr + 1; r < hr + 3000; r++) {
+      var fr = String(O(r, 0) || '').trim();
+      if (!fr) { if (++blank > 2) break; continue; }
+      blank = 0;
+      if (fr.charAt(0) === '■') break;
+      var g = function (k) { return k >= 0 ? O(r, k) : null; };
+      out.push({ frame: fr, ship: xlDate(g(cD)), model: String(g(cM) || '').trim(), cust: String(g(cC) || '').trim(),
+                 no: String(g(cN) == null ? '' : g(cN)).trim(), qty: num(g(cQ)) || 0, per: num(g(cP)) || 1, need: num(g(cF)),
+                 note: String(g(cR) || '').trim() });
+    }
+    return out;
   }
 
   /* ============================================================
@@ -233,6 +256,24 @@
     for (var i = T; i < FR.dates.length && a == null; i++) a = f.atp[i];
     if (a == null && f.after) a = f.after.atp;
     return { f: f, T: T, avail: a, noStock: f.stock0 == null };
+  }
+  /* 足りないところ：見込み在庫が最初にマイナスになる日（この日の出荷予定の一部が出せない）と、
+     いちばん足りなくなる枚数（＝計画をこれだけ増やさないと注残を全部は出せない） */
+  function frameShort(FR, name, today) {
+    var x = frameInfo(FR, name, today);
+    if (!x) return null;
+    var f = x.f, first = null, worst = null;
+    for (var i = x.T; i < FR.dates.length; i++) {
+      var v = f.stock[i];
+      if (v == null) continue;
+      if (v < 0 && !first) first = { date: FR.dates[i], stock: v };
+      if (v < 0 && (!worst || v < worst.stock)) worst = { date: FR.dates[i], stock: v };
+    }
+    if (f.after && f.after.stock != null && f.after.stock < 0) {
+      if (!first) first = { date: null, label: f.after.label, stock: f.after.stock };
+      if (!worst || f.after.stock < worst.stock) worst = { date: null, label: f.after.label, stock: f.after.stock };
+    }
+    return { first: first, worst: worst, short: worst ? -worst.stock : 0 };
   }
   /* need 枚がそろう最初の日。{ date, after:true（期間の外）}。そろわなければ null */
   function frameEarliest(FR, name, need, today) {
@@ -400,6 +441,11 @@
                        no: String(900100 + i), qty: q, per: m[2], need: q * m[2], note: '' });
     }
     mods.forEach(function (m) { FR.models[norm(m[0])] = { model: m[0], frame: m[1], per: m[2], frames: [{ frame: m[1], per: m[2] }] }; });
+    /* 出荷実績（売上）の見本 */
+    FR.ships = [];
+    ['フレームA', 'フレームB'].forEach(function (nm) {
+      FR.frames[nm].used.forEach(function (u, j) { if (u) FR.ships.push({ frame: nm, ship: dates[j], model: nm === 'フレームA' ? 'SAMPLE-100' : 'SAMPLE-300', cust: custs[j % 4], no: String(800000 + j), qty: u, per: 1, need: u, note: '' }); });
+    });
     /* 期限切れの注残（出荷予定日を過ぎてまだ出ていない）を 1 件 */
     var late = Math.max(0, T - 3);
     FR.frames['フレームB'].order[late] = 4;
@@ -492,7 +538,7 @@
 
   return { norm: norm, jno: jno, ymd: ymd, juchuDates: juchuDates, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, addBizDays: addBizDays, fromSheetJS: fromSheetJS,
            parseWorkbook: parseWorkbook, todayIndex: todayIndex, frameInfo: frameInfo, frameEarliest: frameEarliest,
-           plCalc: plCalc, plEarliest: plEarliest, plOrders: plOrders, modelList: modelList, answer: answer, sample: sample,
+           frameShort: frameShort, plCalc: plCalc, plEarliest: plEarliest, plOrders: plOrders, modelList: modelList, answer: answer, sample: sample,
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
            kanriCalc: kanriCalc, actState: actState,
            FRAME_CODES: FRAME_CODES, KLAB: KLAB };

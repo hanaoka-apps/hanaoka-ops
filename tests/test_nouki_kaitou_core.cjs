@@ -54,6 +54,10 @@ assert.equal(C.frameInfo(FR, 'X', t4).avail, 0);
 assert.equal(C.isoDay(C.frameEarliest(FR, 'X', 3, t4).date), '2026-12-05');
 assert.equal(C.frameEarliest(FR, 'X', 6, t4), null);
 assert.ok(C.frameInfo(FR, 'Y', t1).noStock);
+// 足りないところ：12/1 から見ると 12/3 に −5 → 5 枚足りない
+const sh1 = C.frameShort(FR, 'X', t1);
+assert.equal(C.isoDay(sh1.first.date), '2026-12-03'); assert.equal(sh1.short, 5);
+assert.equal(C.frameShort(FR, 'X', t4).short, 0);
 // 起点日より前（Excel が空欄）は、起点日からの数字を使う
 FR.frames.X.atp[0] = null; FR.frames.X.atp[1] = null;
 assert.equal(C.frameInfo(FR, 'X', t1).avail, -5);
@@ -148,7 +152,14 @@ assert.equal(FR.kanri, null);
 // 注残の下の「■出荷実績」のまとまりは注残に入れない
 const sh3 = makeSheets(), base3 = sh3('注残・出荷明細');
 const O3 = (r, c) => { const m = { 6: { 0: '■出荷実績' }, 7: { 0: 'フレーム' }, 8: { 0: 'X', 1: 46350, 2: 'MODEL-Z', 5: 9 } }; return m[r] && m[r][c] != null ? m[r][c] : base3(r, c); };
-assert.equal(C.parseWorkbook(n => (n === '注残・出荷明細' ? O3 : sh3(n))).orders.length, 1);
+const FR3 = C.parseWorkbook(n => (n === '注残・出荷明細' ? O3 : sh3(n)));
+assert.equal(FR3.orders.length, 1);
+// 出荷実績は見出しの名前で列を探して読む
+const O4 = (r, c) => { const m = { 6: { 0: '■出荷実績（売上）' }, 7: { 0: 'フレーム', 1: '出荷日', 2: '型式', 3: '客先', 4: '伝票No', 5: '台数', 6: '取数', 7: 'フレーム枚数' }, 8: { 0: 'X', 1: 46350, 2: 'MODEL-Z', 3: '見本商事', 4: 77, 5: 3, 6: 2, 7: 6 } }; return m[r] && m[r][c] != null ? m[r][c] : base3(r, c); };
+const FR4 = C.parseWorkbook(n => (n === '注残・出荷明細' ? O4 : sh3(n)));
+assert.equal(FR4.orders.length, 1);
+assert.equal(FR4.ships.length, 1);
+assert.deepEqual([FR4.ships[0].frame, C.isoDay(FR4.ships[0].ship), FR4.ships[0].no, FR4.ships[0].need], ['X', '2026-11-24', '77', 6]);
 
 // ---- 受注入力日・納期（受注明細出力.csv を後ろから読む） ----
 (async () => {
