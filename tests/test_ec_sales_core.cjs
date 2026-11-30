@@ -620,6 +620,11 @@ t('報告本文：お客様の名前・住所・電話・社内メモの値は�
   const q = EC.buildReport({ batchId: 'b', counts: { slips: 1, fresh: 0 }, orders: [o], url: 'u' }).join('\n');
   ['山田花子', '09012345678', '千代田', 'a@example.com'].forEach(w => assert.ok(!q.includes(w), w));
 });
+t('報告本文：見出しはアプリの名前（title。無ければ EC売上）', () => {
+  assert.ok(EC.buildReport({ batchId: 'b', counts: { slips: 1, fresh: 0 }, orders: [rOrders[0]], url: 'u' })[0].startsWith('【EC売上】'));
+  assert.ok(EC.buildReport({ title: 'ふるさと納税', batchId: 'b', counts: { slips: 1, fresh: 0 }, orders: [rOrders[0]], url: 'u' })[0].startsWith('【ふるさと納税】'));
+  assert.strictEqual(JSON.parse(fs.readFileSync(__dirname + '/../furusato_config.json', 'utf8')).rpaImport.reportTitle, 'ふるさと納税');
+});
 t('報告本文：長いときは分割する（各パートが上限以内・番号つき・全件が漏れず入る）', () => {
   const many = []; for (let i = 0; i < 200; i++) many.push({ name: '#' + (2000 + i), juchuNo: String(91000 + i), shipDate: '2026-10-19', status: 'confirm' });
   const parts = EC.buildReport({ batchId: 'ec-0123456789abcdef', counts: { slips: 200, fresh: 0 }, orders: many, url: 'u', maxChars: 1200 });
