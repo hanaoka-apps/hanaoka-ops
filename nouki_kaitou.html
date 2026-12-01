@@ -688,7 +688,7 @@ function aheadHtml(K) {
     const c = kcalc(x.ri); return { r: x.r, d: c.delay, rp: c.recPlan };
   }).filter(x => x.d);
   const rule = S.src === 'html' && S.kj
-    ? `<div class="sub" style="margin:4px 0">毎日：その日の夜までに実績を入れる。過ぎた日の計画は触らない。遅れたら翌日以降の計画のマスに<b>「+61」</b>（もとの計画があれば「94+61」）と入れる＝挽回分。遅延は挽回分を作り終わると 0 に戻る。先に作ったら先の計画を「42-42」のように減らす</div>`
+    ? `<div class="sub" style="margin:4px 0">毎日：その日の夜までに実績を入れる。過ぎた日の計画は触らない。遅れたら翌日以降の空いている日の計画を<b>増やすだけ</b>（増やした分が自動で挽回分になり、「挽回予定」に出る）。遅延は挽回分を作り終わると 0 に戻る。先に作ったら先の計画を減らす</div>`
     : `<div class="sub" style="margin:4px 0">毎日：その日の夜までに実績を入れる。<b>計画は触らない</b>。遅れは空いている日に多めに作って実績を入れる（遅れの数は作り終わるまで出る）。先に作った分は、先の計画から自動で引いて引き当てしている</div>`;
   const late = list.filter(x => x.d < 0), ah = list.filter(x => x.d > 0);
   return rule + (late.length ? `<div class="warn"><b>遅れている工程</b><br>${late.map(x => `${esc(x.r.item)} ${esc(x.r.proc)}：遅れ <b>${fmt(-x.d)}</b> 枚${x.rp > 0 ? `（挽回予定 ${fmt(x.rp)}${x.rp >= -x.d ? ' ✓' : '・あと ' + fmt(-x.d - x.rp)}）` : '（挽回の計画なし）'}`).join('　／　')}</div>` : '') +
@@ -892,22 +892,34 @@ function updChg() {
   document.querySelectorAll('#srcSeg [data-src]').forEach(b => b.setAttribute('aria-pressed', b.dataset.src === S.src));
   $('trialMsg').innerHTML = S.sample ? '見本データです（保存されません）' : !html
     ? 'Excel の数字を出しています。ここでマスを変えても<b>保存されません</b>（試すだけ）'
-    : S.kj ? 'ここで入れた計画・実績は<b>「保存する」</b>で保存されます（Excel は使いません）。計画のマスに「94+61」と入れると、＋の後ろが<b>挽回分</b>（遅延から外して数える）'
+    : S.kj ? 'ここで入れた計画・実績は<b>「保存する」</b>で保存されます（Excel は使いません）。遅れている工程で今日から先の計画を増やすと、増やした分は自動で<b>挽回分</b>になる（マスが青・「50+100」の形で出る）'
     : '保存ファイルがまだありません（本番の初日だけ） <button class="btn" id="kjImport">Excel の今の数字から作る</button>';
   if (S.kj && !S.sample && /reimport/.test(location.search) && S.xlKanri) $('trialMsg').innerHTML += ' <button class="btn ghost" id="kjImport">Excel の今の数字で作り直す（上書き）</button>';   // 切り替えの日だけ（URL に ?reimport を付けたとき）
   if ($('kjImport')) $('kjImport').onclick = importFromExcel;
   $('chgInfo').innerHTML = n ? `<b>${n}マス</b>変えています ${canSave ? `<button class="btn" id="chgSave"${S.saving ? ' disabled' : ''}>${S.saving ? '保存中…' : '保存する'}</button>` : ''} <button class="linkbtn" id="chgReset">元に戻す</button>` : '';
   if (n) { $('chgReset').onclick = () => { S.edits = {}; renderPlan(); }; if ($('chgSave')) $('chgSave').onclick = saveKanri; }
 }
+function K_isFuture(di) { return S.FR.kanri.dates[di] >= day0(S.today); }
 function onEdit(e) {
   const inp = e.target.closest('input[data-k]'); if (!inp) return;
   const key = inp.dataset.k, [ri, k, di] = key.split(':'), r = S.FR.kanri.rows[+ri];
   const raw = inp.value.normalize('NFKC').trim();
   if (k === 'p') {
-    const v = NC.parsePlanCell(raw);
+    let v = NC.parsePlanCell(raw);
     inp.parentElement.classList.toggle('bad', v === undefined);
     if (v === undefined) return;                                   // 打ちかけ（「94+」など）は待つ
     const ot = r.plan[+di], orc = r.rec ? r.rec[+di] : null;
+    /* ＋−を書かずに数字だけ入れたとき：今日から先の計画を増やした分は、まだ挽回の計画が無い遅れの分まで「挽回分」として数える
+       （先に作った工程で減らしたときは、その分を先行分の調整として数える）。工場は普通に数字を入れるだけでよい */
+    if (v && !/[+\-ー−–]/.test(raw) && K_isFuture(+di)) {
+      S.edits[key] = { total: ot == null ? 0 : ot, rec: orc };      // このマスを元のままにして、残りの遅れ・先行を見る
+      const c0 = kcalc(+ri), diff = v.total - (ot || 0);
+      let add = 0;
+      if (diff > 0) add = Math.min(diff, Math.max(0, -c0.delay - Math.max(0, c0.recPlan)));
+      else if (diff < 0) add = -Math.min(-diff, Math.max(0, c0.delay + Math.min(0, c0.recPlan)));
+      const rc = (orc || 0) + add;
+      v = { total: v.total, rec: rc || null };
+    }
     if ((v == null && ot == null) || (v && v.total === ot && (v.rec || null) === (orc || null))) delete S.edits[key]; else S.edits[key] = v;
     inp.parentElement.classList.toggle('rec', !!(v && v.rec));
   } else {
@@ -948,6 +960,10 @@ $('orderSeg').onclick = e => { const b = e.target.closest('[data-o]'); if (b) { 
 $('viewSeg').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { S.view = b.dataset.v; renderPlan(); } };
 $('spanSeg').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { S.span = b.dataset.s; renderPlan(); } };
 $('planBody').addEventListener('input', onEdit);
+$('planBody').addEventListener('change', e => {   // 入れ終わったら「0+100」のように挽回分が分かる形で見せる
+  const inp = e.target.closest('input[data-k*=":p:"]'); if (!inp) return;
+  const [ri, , di] = inp.dataset.k.split(':'); inp.value = NC.planText(kval(+ri, 'p', +di), krec(+ri, +di));
+});
 $('srcSeg').onclick = e => { const b = e.target.closest('[data-src]'); if (b && b.dataset.src !== S.src) { if (Object.keys(S.edits).length && !confirm('変えたマスは消えます。切り替えますか？')) return; setSrc(b.dataset.src); } };
 window.addEventListener('beforeunload', e => { if (S.src === 'html' && Object.keys(S.edits).length) { e.preventDefault(); e.returnValue = ''; } });
 $('planBody').addEventListener('click', e => {
