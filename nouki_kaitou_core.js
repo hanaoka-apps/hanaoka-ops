@@ -555,10 +555,16 @@
     var frames = {}, order = [];
     frameList.forEach(function (fl) {
       var name = fl.name, item = FRAME_ITEM_OF[name] || name;
-      var mk = new Array(N).fill(0), used = new Array(N).fill(0), ord = new Array(N).fill(0), ordAfter = 0, late = 0;
+      var mk = new Array(N).fill(0), used = new Array(N).fill(0), ord = new Array(N).fill(0), ordAfter = 0, late = 0, ahead = 0;
       kanri.rows.forEach(function (r) {
         if (r.item !== item || r.proc !== '全周ゴム') return;
         for (var i = 0; i < N; i++) { var a = r.act[i], p = r.plan[i]; mk[i] += i < T ? (a || 0) : (a != null ? a : (p || 0)); }
+        /* 先に作った分（昨日までの実績−計画が＋）は、先の計画からその分を引く。
+           工場は計画を触らない運用（遅れも先行も実績だけで直す）なので、引かないと二重に数える。遅れ（−）は足さない（作るまで数えない） */
+        var sur = 0;
+        for (i = 0; i < T && i < N; i++) sur += (r.act[i] || 0) - (r.plan[i] || 0);
+        ahead += Math.max(0, sur);
+        for (i = T; i < N && sur > 0; i++) { if (r.act[i] != null) continue; var cut = Math.min(sur, r.plan[i] || 0); mk[i] -= cut; sur -= cut; }
       });
       data.ships.forEach(function (x) { if (x.frame !== name || !x.ship) return; var i = dIdx[isoDay(x.ship)]; if (i != null && i <= T) used[i] += x.need; });
       data.orders.forEach(function (o) {
@@ -579,7 +585,7 @@
       }
       var stockAfter = s == null ? null : s - ordAfter, atp = new Array(N).fill(null), mn = stockAfter == null ? Infinity : stockAfter;
       for (i = N - 1; i >= 0; i--) { if (stock[i] != null) mn = Math.min(mn, stock[i]); if (i >= T && stock[i] != null) atp[i] = mn; }
-      frames[name] = { name: name, start: start, stock0: fl.stock == null ? null : fl.stock, make: mk, used: used, order: ord, stock: stock, atp: atp,
+      frames[name] = { name: name, start: start, stock0: fl.stock == null ? null : fl.stock, ahead: ahead, make: mk, used: used, order: ord, stock: stock, atp: atp,
                        after: { label: afterLabel, order: ordAfter, stock: stockAfter, atp: stockAfter } };
       order.push(name);
     });
