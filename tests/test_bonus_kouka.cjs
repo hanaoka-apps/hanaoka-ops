@@ -75,7 +75,7 @@ const s1 = B.snapshot(rows, '2099-summer', '管理者', '2099-06-01T00:00:00Z');
 assert.strictEqual(s1.締め, true); assert.strictEqual(s1.人['本社-900'].部門評価, 'A');
 const rows2 = rows.map(r => r.stage === 1 ? Object.assign({}, r, { entry: Object.assign({}, r.entry, { choices: { a: 1, b: 1, c: 1 } }) }) : r);
 const s2 = B.snapshot(rows2, '2099-summer', '管理者');
-assert.deepStrictEqual(B.diff(s1, s2).map(d => d.内容), ['部門評価 A → B']);
+assert.deepStrictEqual(B.diff(s1, s2).map(d => d.内容), ['考課の結果 A → B']);
 assert.strictEqual(B.diff(null, s1)[0].内容.slice(0, 5), '新しく入っ');
 assert.deepStrictEqual(B.diff(s1, s1), []);
 
