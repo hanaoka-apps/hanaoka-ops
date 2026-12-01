@@ -209,6 +209,25 @@
     }
     return off;
   }
+  /* 会社の共通予定表（Outlook）の予定 → 休みの日の辞書（parseHolidays と同じ形）。
+     件名に「休日」「祝」＝休み、「土曜出社」＝その土曜は出勤。それ以外の土日は休み（支払予定の画面と同じ読み方） */
+  function holidaysFromEvents(events, from, to) {
+    var hol = {}, sat = {}, off = {};
+    (events || []).forEach(function (e) {
+      var subj = String(e.subject || ''), a = fromIso(String(e.start || '').slice(0, 10)), b = fromIso(String(e.end || '').slice(0, 10));
+      if (!a) return;
+      if (!e.allDay || !b || b.getTime() <= a.getTime()) b = new Date(a.getFullYear(), a.getMonth(), a.getDate() + 1);
+      for (var d = a, g = 0; d.getTime() < b.getTime() && g < 40; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1), g++) {
+        if (/土曜出社/.test(subj)) sat[isoDay(d)] = true; else if (/休日|祝/.test(subj)) hol[isoDay(d)] = true;
+      }
+    });
+    for (var x = day0(from); x.getTime() <= day0(to).getTime(); x = new Date(x.getFullYear(), x.getMonth(), x.getDate() + 1)) {
+      var k = isoDay(x), w = x.getDay();
+      if (hol[k] || ((w === 0 || w === 6) && !sat[k])) off[k] = true;
+    }
+    off.__src = 'calendar';
+    return off;
+  }
   function isOff(hol, d) {
     if (hol && Object.keys(hol).length) return !!hol[isoDay(d)];
     var w = d.getDay(); return w === 0 || w === 6;
@@ -771,7 +790,7 @@
            parseWorkbook: parseWorkbook, todayIndex: todayIndex, frameInfo: frameInfo, frameEarliest: frameEarliest,
            frameShort: frameShort, plCalc: plCalc, plEarliest: plEarliest, plOrders: plOrders, modelList: modelList, answer: answer, sample: sample,
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
-           kanriCalc: kanriCalc, actState: actState, parsePlanCell: parsePlanCell, planText: planText, kanriToJson: kanriToJson, kanriFromJson: kanriFromJson,
+           kanriCalc: kanriCalc, actState: actState, holidaysFromEvents: holidaysFromEvents, parsePlanCell: parsePlanCell, planText: planText, kanriToJson: kanriToJson, kanriFromJson: kanriFromJson,
            parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
            FRAME_CODES: FRAME_CODES, KLAB: KLAB };
 });

@@ -278,4 +278,17 @@ assert.equal(D2.ships.find(x => x.model === 'DAT2').need, 8);
   al = C.buildAlloc(mk(p, r, a), [{ name: 'DA', start: kd[0], stock: 0 }], none, kd[3]);
   assert.equal(al.frames.DA.make[4], 0);
 }
+// ---- 会社の共通予定表 → 休み ----
+{
+  const ev = [{ subject: '会社休日', start: '2026-12-07T00:00:00', end: '2026-12-08T00:00:00', allDay: true },
+              { subject: '土曜出社', start: '2026-12-05T00:00:00', end: '2026-12-06T00:00:00', allDay: true },
+              { subject: '年末年始休日', start: '2026-12-29T00:00:00', end: '2027-01-04T00:00:00', allDay: true },
+              { subject: '朝礼', start: '2026-12-01T09:00:00', end: '2026-12-01T09:30:00', allDay: false }];
+  const h = C.holidaysFromEvents(ev, new Date(2026, 11, 1), new Date(2027, 0, 10));
+  assert.ok(!C.isOff(h, new Date(2026, 11, 1)));     // 火・朝礼は休みではない
+  assert.ok(!C.isOff(h, new Date(2026, 11, 5)));     // 土曜出社
+  assert.ok(C.isOff(h, new Date(2026, 11, 6)));      // 日
+  assert.ok(C.isOff(h, new Date(2026, 11, 7)));      // 会社休日（月）
+  assert.ok(C.isOff(h, new Date(2027, 0, 1)) && C.isOff(h, new Date(2027, 0, 3)) && !C.isOff(h, new Date(2027, 0, 4)));
+}
 console.log('ok2');
