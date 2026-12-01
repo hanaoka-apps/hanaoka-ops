@@ -13,7 +13,8 @@
   ・画面は 2 つ：①管理表（Excel の「管理表」タブと同じ形。計画・実績の 2 行で 1 組、横に日付）②現場ビュー（班ごと、縦に人・横に日付）
   ・試行中は Excel「GSEトレーラー_生産進捗.xlsx」を開くたびに読む（Excel → HTML の一方向。HTML から Excel には書かない）。
   ・「HTML（試行）」に切り替えると、管理表のマスに Excel と同じように入れられる。保存先は SharedMasters の gse_kanri.json（福田さん了承）。
-    最初は「Excel から作成」で今の Excel の中身をコピーし、Excel 側が進んだら「Excel から取り込み直す」で合わせる（HTML で付けた挽回分 +2 は残す）。
+    最初は「Excel から作成」で今の Excel の中身をコピーする。そのあとは Excel と HTML を同時に使い、開いたとき Excel のほうが新しければ自動で「Excel から同期」する。
+    同期では HTML で入れたマスを残す（Excel 側でもそのマスが直されていたら Excel を正にする）。挽回分 +2 も計画の合計が同じなら残す。
   ・本番では Excel をやめて gse_kanri.json だけにする（Excel の読み込みを外す）。
   ・人の名前は Excel・SharePoint から読むだけで、このファイルには入れない。見本データはすべて架空。
   計算は gse_kanri_core.js（テスト tests/test_gse_kanri_core.cjs）。
@@ -88,6 +89,7 @@
   .kg td.rec{background:var(--cyan-soft)!important;color:var(--navy);font-weight:700}
   .kg td.miss{background:var(--red-soft)!important}
   .kg td.short{color:var(--red-ink);font-weight:700}
+  .kg td.hin{color:var(--purple);font-weight:700;text-decoration:underline dotted}
   .kg td.chgd{box-shadow:inset 0 0 0 2px var(--cyan)}
   .kg td.sel{outline:2px solid var(--navy);outline-offset:-2px;background:var(--navy-soft)!important}
   .kg td.ro{cursor:default}
@@ -168,6 +170,7 @@
           <span><i style="background:var(--red-soft)"></i>計画があるのに実績が空</span>
           <span><i style="background:var(--cyan-soft)"></i>挽回分あり（例 6+2 の +2 は遅れを取り戻す分）</span>
           <span><i style="background:#eceef4"></i>休み</span>
+          <span style="color:var(--purple);font-weight:700;text-decoration:underline dotted">8</span><span>HTML だけで入れた値（Excel と違う）</span>
           <span>マスにマウスを乗せると、その日の担当（当て込み）が出ます</span>
         </div>
       </div>
@@ -188,7 +191,7 @@
   </main>
 </div>
 
-<script src="gse_kanri_core.js?v=20261201a"></script>
+<script src="gse_kanri_core.js?v=20261201b"></script>
 <script>
 const G = GseCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -216,6 +219,7 @@ function setSrc(v) {
   if (Object.keys(S.edits).length && !confirm('保存していない入力があります。切り替えると消えます。よろしいですか？')) return;
   try { localStorage.setItem('gse_src', v); } catch (e) {}
   S.src = v; useData(); render();
+  if (v === 'html' && !S.sample && S.xl && S.kj && xlNewer()) syncExcel(true);
 }
 
 /* ---------- サインインと読み込み ---------- */
@@ -270,6 +274,7 @@ async function loadAll() {
     loadKj().catch(e => { S.kj = null; S.errs.push('HTML の保存ファイルを読めませんでした：' + e.message); })
   ]);
   useData(); fillFilters(); render();
+  if (S.src === 'html' && S.xl && S.kj && xlNewer()) await syncExcel(true);
 }
 async function loadKj() {
   const d = await smDrive();
@@ -315,32 +320,36 @@ async function save() {
     const [ri, k, j] = key.split(':'), r = K.rows[+ri], e = S.edits[key];
     log.push({ at, by, row: r.xlRow, co: r.co, model: r.model, proc: r.proc, kind: k === 'p' ? '計画' : '実績', day: G.isoDay(K.dates[+j]), from: e.from, to: k === 'p' ? G.planText(r.plan[+j], r.rec[+j]) : (r.act[+j] == null ? '' : String(r.act[+j])) });
   });
-  const js = G.toJson(K, { savedAt: at, savedBy: by, log });
-  if (S.sample) { S.kj = { etag: null, at, js }; S.edits = {}; render(); flash('見本なので、この画面の中だけで保存しました'); return; }
+  const edited = Object.assign({}, S.kj && S.kj.js.edited || {});
+  keys.forEach(key => { const [ri, k, j] = key.split(':'); G.markEdited(edited, S.xl, K.rows[+ri], +j, k, at, by, G.isoDay(K.dates[+j])); });
+  const js = G.toJson(K, { savedAt: at, savedBy: by, log, edited, xlAt: S.kj && S.kj.js.xlAt });
+  if (S.sample) { S.kj = { etag: null, at, js }; useData(); render(); flash('見本なので、この画面の中だけで保存しました'); return; }
   S.saving = true; updTrial();
   try { await putKj(js, S.kj ? S.kj.etag : null); await loadKj(); useData(); render(); flash('保存しました'); }
   catch (e) { alert('保存できませんでした：' + e.message); }
   S.saving = false; updTrial();
 }
-/* Excel から作成（最初の 1 回）／取り込み直す（Excel 側が進んだとき。HTML で付けた挽回分は残す） */
-async function importExcel() {
-  if (!S.xl || S.saving) return;
+/* Excel から作成（最初の 1 回）／Excel から同期（Excel と HTML を同時に使う間。HTML で入れたマスは、Excel 側でそのマスが変わっていなければ残す）
+   auto：開いたとき Excel のほうが新しければ、聞かずに同期する */
+async function syncExcel(auto) {
+  if (!S.xl || S.saving || Object.keys(S.edits).length) return;
   const again = !!S.kj;
-  const q = again
-    ? 'Excel の今の計画・実績で、HTML の保存ファイルを置き換えます。\nHTML で入れた数字は Excel の数字になります（挽回分の +2 などは、計画の数が同じなら残します）。よろしいですか？'
-    : 'Excel の今の計画・実績を、HTML の保存ファイルにコピーします。よろしいですか？';
-  if (!confirm(q)) return;
+  if (!auto && !confirm(again
+    ? 'Excel の今の中身を HTML に取り込みます。\nHTML で入れたマスは、Excel 側でそのマスが変わっていなければ HTML の値を残します（変わっていたら Excel を正にします）。よろしいですか？'
+    : 'Excel の今の計画・実績を、HTML の保存ファイルにコピーします。よろしいですか？')) return;
   const prev = again ? G.fromJson(S.kj.js) : null;
-  const m = G.mergeFromExcel(S.xl, prev), at = new Date().toISOString(), by = who();
+  const m = G.syncFromExcel(S.xl, prev, again ? S.kj.js.edited : {}), at = new Date().toISOString(), by = who();
   const log = (again && S.kj.js.log ? S.kj.js.log : []).slice(-3000);
-  log.push({ at, by, kind: again ? 'Excelから取り込み直し' : 'Excelから作成', kept: m.kept });
-  const js = G.toJson(m, { savedAt: at, savedBy: by, log });
-  if (S.sample) { S.kj = { etag: null, at, js }; useData(); render(); return; }
+  log.push({ at, by, kind: again ? (auto ? 'Excelから同期（自動）' : 'Excelから同期') : 'Excelから作成', kept: m.kept, dropped: m.dropped, recKept: m.recKept });
+  const js = G.toJson(m, { savedAt: at, savedBy: by, log, edited: m.edited, xlAt: S.xlMeta && S.xlMeta.lastModifiedDateTime || at });
+  const msg = again ? `Excel から同期しました（HTML で入れた ${m.kept} マスを残す${m.dropped ? `、Excel 側で直された ${m.dropped} マスは Excel に合わせた` : ''}）` : '作成しました';
+  if (S.sample) { S.kj = { etag: null, at, js }; useData(); render(); flash(msg); return; }
   S.saving = true; updTrial();
-  try { await putKj(js, again ? S.kj.etag : null); await loadKj(); useData(); render(); flash(again ? `取り込み直しました（挽回分 ${m.kept} マスを残しました）` : '作成しました'); }
-  catch (e) { alert('できませんでした：' + e.message); }
+  try { await putKj(js, again ? S.kj.etag : null); await loadKj(); useData(); render(); flash(msg); }
+  catch (e) { if (auto) S.errs.push('Excel からの自動の同期ができませんでした（「Excel から同期」を押してください）：' + e.message), render(); else alert('できませんでした：' + e.message); }
   S.saving = false; updTrial();
 }
+function xlNewer() { return !!(S.kj && S.xlMeta && S.xlMeta.lastModifiedDateTime && S.xlMeta.lastModifiedDateTime > (S.kj.js.xlAt || '')); }
 function undoAll() {
   if (!confirm('保存していない入力を全部取り消します。よろしいですか？')) return;
   useData(); render();
@@ -363,7 +372,10 @@ function updTrial() {
   let t;
   if (!html) t = '今は Excel が正です。Excel の中身を表示しています（ここでは入れられません）。';
   else if (!S.kj) t = 'HTML の保存ファイルがまだありません。「Excel から作成」で始めます。';
-  else t = `HTML（試行）：マスに入れて「保存」。保存先は SharedMasters の ${FILE}${S.kj.at ? `（最後の保存 ${new Date(S.kj.at).toLocaleString('ja-JP')}${S.kj.js.savedBy ? ' ' + esc(S.kj.js.savedBy) : ''}）` : ''}。Excel には書きません。`;
+  else {
+    const ne = Object.keys(S.kj.js.edited || {}).length;
+    t = `HTML（試行）：マスに入れて「保存」（保存先 SharedMasters の ${FILE}。Excel には書きません）。${S.kj.js.xlAt ? `Excel を取り込んだのは <b>${new Date(S.kj.js.xlAt).toLocaleString('ja-JP')}</b> 時点の分。` : ''}${xlNewer() ? '<b class="err">Excel のほうが新しくなっています。</b>' : ''}${ne ? `HTML だけで入れたマス ${ne}。` : ''}`;
+  }
   if (S.sample) t += ' 見本データなので SharePoint には保存しません。';
   $('trialMsg').innerHTML = t;
   $('chgInfo').textContent = n ? `保存していない入力 ${n} マス` : '';
@@ -371,7 +383,7 @@ function updTrial() {
   $('saveBtn').textContent = S.saving ? '保存中…' : '保存';
   $('undoBtn').hidden = !n;
   $('importBtn').hidden = !html || !S.xl;
-  $('importBtn').textContent = S.kj ? 'Excel から取り込み直す' : 'Excel から作成';
+  $('importBtn').textContent = S.kj ? 'Excel から同期' : 'Excel から作成';
   $('importBtn').disabled = S.saving || n > 0;
 }
 function fillFilters() {
@@ -448,8 +460,9 @@ function rowHtml(ri, first) {
     const names = st[iso] ? '担当：' + st[iso].join('、') : '';
     const pv = r.plan[j], rc = r.rec[j], av = r.act[j];
     const pEd = html && j > bi, aEd = html && K.dates[j].getTime() <= G.day0(S.today).getTime();
-    const pc = (j <= bi ? ' past' : '') + (rc ? ' rec' : '') + (S.edits[ri + ':p:' + j] ? ' chgd' : '') + (pEd ? '' : ' ro');
-    const ac = ' ' + G.actState(j, bi, pv, av) + (S.edits[ri + ':a:' + j] ? ' chgd' : '') + (aEd ? '' : ' ro');
+    const ed = S.src === 'html' && S.kj && S.kj.js.edited || {};
+    const pc = (ed[G.cellKey(r, iso, 'p')] ? ' hin' : '') + (j <= bi ? ' past' : '') + (rc ? ' rec' : '') + (S.edits[ri + ':p:' + j] ? ' chgd' : '') + (pEd ? '' : ' ro');
+    const ac = (ed[G.cellKey(r, iso, 'a')] ? ' hin' : '') + ' ' + G.actState(j, bi, pv, av) + (S.edits[ri + ':a:' + j] ? ' chgd' : '') + (aEd ? '' : ' ro');
     p += `<td class="d${off}${tod}${pc}" id="c-${ri}-p-${j}"${names ? ` title="${esc(names)}"` : ''}>${esc(G.planText(pv, rc))}</td>`;
     a += `<td class="d${off}${tod}${ac}" id="c-${ri}-a-${j}"${names ? ` title="${esc(names)}"` : ''}>${av == null ? '' : fmt(av)}</td>`;
   });
@@ -608,7 +621,7 @@ document.querySelectorAll('#spanSeg button').forEach(b => b.onclick = () => {
 $('fvPrint').onclick = () => window.print();
 $('saveBtn').onclick = save;
 $('undoBtn').onclick = undoAll;
-$('importBtn').onclick = importExcel;
+$('importBtn').onclick = () => syncExcel(false);
 $('reloadBtn').onclick = () => S.sample ? startSample() : loadAll();
 window.addEventListener('beforeunload', e => { if (Object.keys(S.edits).length) { e.preventDefault(); e.returnValue = ''; } });
 init();

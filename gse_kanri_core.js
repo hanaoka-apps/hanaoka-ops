@@ -262,6 +262,7 @@
                  order: r.order, before: r.before, spec: r.spec, inout: r.inout, staff: r.staff,
                  plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act) };
       }),
+      xlAt: meta && meta.xlAt || null, edited: meta && meta.edited || {},
       log: meta && meta.log || []
     };
   }
@@ -279,30 +280,55 @@
     });
     return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows };
   }
-  /* Excel から取り込み直す：Excel の今の形と数字にする。HTML で付けた挽回分（+2）は、
-     同じ行・同じ日の計画の合計が変わっていなければ残す */
-  function mergeFromExcel(xl, prev) {
-    var out = { dates: xl.dates, off: xl.off, rows: [] };
-    var pIdx = {};
+  /* ---------- Excel から同期（Excel と HTML を同時に使う間） ----------
+     ・形（行・日付・受注数など）と数字は Excel に合わせる
+     ・HTML で入れたマス（edited に記録）は、そのとき Excel にあった値から Excel が変わっていなければ HTML の値を残す。
+       Excel 側でも同じマスが変わっていたら Excel を正とする（後から Excel で直した、とみなす）
+     ・HTML で付けた挽回分（+2）は、計画の合計が Excel と同じなら残す
+     edited のキー：cellKey(行, 日付, 'p'|'a') → { at, by, xl: その時の Excel の値（文字） } */
+  function cellKey(r, iso, k) { return rowKey(r) + '|' + iso + '|' + k; }
+  function cellText(r, j, k) {
+    if (k === 'p') return planText(r.plan[j], r.rec ? r.rec[j] : null);
+    return r.act[j] == null ? '' : String(r.act[j]);
+  }
+  function syncFromExcel(xl, prev, edited) {
+    edited = edited || {};
+    var out = { dates: xl.dates, off: xl.off, rows: [], kept: 0, recKept: 0, dropped: 0, edited: {} };
+    var pIdx = {}, pIso = {};
     if (prev) {
-      var pIso = prev.dates.map(isoDay);
-      prev.rows.forEach(function (r) {
-        var m = {};
-        pIso.forEach(function (k, j) { if (r.rec[j]) m[k] = { total: r.plan[j], rec: r.rec[j] }; });
-        pIdx[rowKey(r)] = m;
-      });
+      prev.dates.forEach(function (d, j) { pIso[isoDay(d)] = j; });
+      prev.rows.forEach(function (r) { pIdx[rowKey(r)] = r; });
     }
-    var iso = xl.dates.map(isoDay), kept = 0;
+    var iso = xl.dates.map(isoDay);
     xl.rows.forEach(function (r) {
-      var m = pIdx[rowKey(r)] || {};
-      var rec = r.rec.slice();
+      var pr = pIdx[rowKey(r)];
+      var n = Object.assign({}, r, { plan: r.plan.slice(), rec: r.rec.slice(), act: r.act.slice() });
       iso.forEach(function (k, j) {
-        if (!rec[j] && m[k] && m[k].total === r.plan[j]) { rec[j] = m[k].rec; kept++; }
+        var pj = pIso[k];
+        ['p', 'a'].forEach(function (t) {
+          var ck = cellKey(r, k, t), e = edited[ck];
+          if (!e) return;
+          if (!pr || pj == null || cellText(r, j, t) !== e.xl) { out.dropped++; return; }   // Excel 側が変わった → Excel を正
+          if (t === 'p') { n.plan[j] = pr.plan[pj]; n.rec[j] = pr.rec[pj]; } else n.act[j] = pr.act[pj];
+          out.edited[ck] = e; out.kept++;
+        });
+        if (pr && pj != null && !edited[cellKey(r, k, 'p')] && !n.rec[j] && pr.rec[pj] && pr.plan[pj] === n.plan[j]) { n.rec[j] = pr.rec[pj]; out.recKept++; }
       });
-      out.rows.push(Object.assign({}, r, { plan: r.plan.slice(), rec: rec, act: r.act.slice() }));
+      out.rows.push(n);
     });
-    out.kept = kept;
     return out;
+  }
+  /* HTML で入れたマスを edited に記録する（Excel と同じ値に戻したら記録を消す） */
+  function markEdited(edited, xl, r, j, k, at, by, dateIso) {
+    var xr = null;
+    if (xl) for (var i = 0; i < xl.rows.length; i++) if (rowKey(xl.rows[i]) === rowKey(r)) { xr = xl.rows[i]; break; }
+    var xj = -1;
+    if (xr) for (var q = 0; q < xl.dates.length; q++) if (isoDay(xl.dates[q]) === dateIso) { xj = q; break; }
+    var xv = xr && xj >= 0 ? cellText(xr, xj, k) : '';
+    var key = cellKey(r, dateIso, k);
+    if (cellText(r, j, k) === xv) delete edited[key];
+    else if (!edited[key]) edited[key] = { at: at, by: by, xl: xv };
+    else edited[key].at = at;
   }
 
   /* ---------- 見本データ（架空。会社名・人の名前はすべて作りもの） ---------- */
@@ -349,5 +375,5 @@
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
            baseIndex: baseIndex, rowCalc: rowCalc, actState: actState, staffByRow: staffByRow, fieldView: fieldView, hans: hans, clsRank: clsRank,
-           toJson: toJson, fromJson: fromJson, mergeFromExcel: mergeFromExcel, sample: sample };
+           toJson: toJson, fromJson: fromJson, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
 });

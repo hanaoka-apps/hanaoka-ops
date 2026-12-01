@@ -97,15 +97,40 @@ assert.deepEqual(js.off, ['2026-12-05', '2026-12-06']);
 const back = C.fromJson(JSON.parse(JSON.stringify(js)));
 assert.deepEqual(back.rows[0].plan.slice(0, 4), [3, 3, 3, 3]);
 assert.deepEqual(back.off, W.off);
-// HTML で 12/4 を「1+2」（合計 3）にしていた → Excel も 3 のままなら挽回分を残す。Excel が変わっていたら残さない
-back.rows[0].rec[3] = 2;
-back.rows[0].rec[2] = 1;                            // 12/3 は Excel が 3 なので合計 3 と同じ → 残る
-let m = C.mergeFromExcel(W, back);
-assert.equal(m.rows[0].rec[3], 2);
-assert.equal(m.kept, 2);
-const W2 = C.parseWorkbook(makeBook()); W2.rows[0].plan[3] = 5;
-m = C.mergeFromExcel(W2, back);
-assert.equal(m.rows[0].rec[3], null);
+// ---- Excel から同期（Excel と HTML を同時に使う間） ----
+// HTML で 12/4 の計画を 5、12/2 の実績を 2 に直した（そのときの Excel は 3 と 1）。12/3 の計画に挽回分 1（合計 3 のまま）
+const ed = {};
+back.rows[0].plan[3] = 5; C.markEdited(ed, W, back.rows[0], 3, 'p', 't1', '見本', '2026-12-04');
+back.rows[0].act[1] = 2;  C.markEdited(ed, W, back.rows[0], 1, 'a', 't1', '見本', '2026-12-02');
+back.rows[0].rec[2] = 1;
+assert.equal(Object.keys(ed).length, 2);
+assert.equal(ed[C.cellKey(back.rows[0], '2026-12-04', 'p')].xl, '3');
+// Excel が変わっていなければ、HTML の値を残す
+let m = C.syncFromExcel(W, back, ed);
+assert.equal(m.rows[0].plan[3], 5);
+assert.equal(m.rows[0].act[1], 2);
+assert.equal(m.rows[0].rec[2], 1);
+assert.equal(m.kept, 2); assert.equal(m.dropped, 0); assert.equal(m.recKept, 1);
+assert.equal(Object.keys(m.edited).length, 2);
+// Excel 側で 12/4 の計画が 4 に直された → Excel を正にする。12/2 の実績は残す。Excel の新しい行も入る
+const W2 = C.parseWorkbook(makeBook()); W2.rows[0].plan[3] = 4; W2.rows[0].order = 30;
+W2.rows.push(Object.assign({}, W2.rows[2], { proc: '塗装', plan: W2.rows[2].plan.slice(), rec: W2.rows[2].rec.slice(), act: W2.rows[2].act.slice() }));
+m = C.syncFromExcel(W2, back, ed);
+assert.equal(m.rows[0].plan[3], 4);
+assert.equal(m.rows[0].act[1], 2);
+assert.equal(m.rows[0].order, 30);
+assert.equal(m.rows.length, 4);
+assert.equal(m.dropped, 1);
+assert.equal(Object.keys(m.edited).length, 1);
+// HTML で Excel と同じ値に戻したら、記録を消す
+back.rows[0].act[1] = 1; C.markEdited(ed, W, back.rows[0], 1, 'a', 't2', '見本', '2026-12-02');
+assert.equal(ed[C.cellKey(back.rows[0], '2026-12-02', 'a')], undefined);
+// 最初の作成（前の保存ファイルなし）は Excel そのまま
+m = C.syncFromExcel(W, null, {});
+assert.deepEqual(m.rows[0].plan.slice(0, 4), [3, 3, 3, 3]);
+// 保存ファイルに edited と xlAt が入る
+const js2 = C.toJson(m, { edited: { a: 1 }, xlAt: '2026-12-01T00:00:00Z' });
+assert.deepEqual(js2.edited, { a: 1 }); assert.equal(js2.xlAt, '2026-12-01T00:00:00Z');
 assert.throws(() => C.fromJson({ kind: 'frame_kanri' }));
 
 // ---- 見本データ（架空）が動く ----
