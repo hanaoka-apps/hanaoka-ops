@@ -139,7 +139,7 @@ td.fcnt{white-space:nowrap}
 <div class="toast" id="toast" hidden></div>
 
 <script src="org_grade_core.js?v=20261130"></script>
-<script src="appraisal_core.js?v=20261130o"></script>
+<script src="appraisal_core.js?v=20261201b"></script>
 <script src="appraisal_store.js?v=20261130o"></script>
 <script src="appraisal_admin.js?v=20261130o"></script>
 <script>
@@ -247,17 +247,22 @@ function personRows() {
     return x;
   }).sort((a, b) => (b.mineOpen - a.mineOpen) || gradeSort(b.person.grade, a.person.grade) || String(a.person.dept).localeCompare(String(b.person.dept), 'ja') || String(a.person.code).localeCompare(String(b.person.code), 'ja', { numeric: true }));
 }
+function raterName(r) {
+  const x = r.status === 'submitted' && r.entry && r.entry.source === 'excel' ? String(r.entry.rater || '').trim() : '';
+  return x && !C.sameRater(r.meta.reviewer.name, x) ? x + '（エクセルで記入）' : r.meta.reviewer.name;
+}
 const canShow = r => r.status === 'submitted' || r.meta.reviewer.upn === ME.upn;   // 下書きは書いた本人だけに中身を見せる
 function rateHtml(r) {
   if (!r) return '<div class="rate none">—</div>';
-  const sc = canShow(r) ? C.score(r.meta.template, (r.entry || {}).choices) : null;
+  const sc = canShow(r) ? C.entryScore(r.meta.template, r.entry || {}) : null;
   return sc === null ? '<div class="rate none">' + (r.status === 'draft' && !canShow(r) ? '…' : '—') + '</div>' : '<div class="rate">' + esc(C.rankFor(sc)) + '<small>（' + sc + '点）</small></div>';
 }
 function stageCell(r, n, row) {
   if (!r) return '<td><div class="rate none">—</div><span class="chip none">' + (n < row.route.length ? '担当未設定' : '対象外') + '</span></td>';
-  const st = C.stageState(r), mine = r.meta.reviewer.upn === ME.upn;
+  let st = C.stageState(r); const mine = r.meta.reviewer.upn === ME.upn;
+  if (st.code === 'empty' && row.period.locked) st = { code: 'none', label: '入力なし' };   // 締めたあとは「未入力」（出し忘れ）に見せない
   return '<td' + (mine ? ' class="mycol"' : '') + '>' + rateHtml(r) + '<span class="chip ' + st.code + '">' + st.label + '</span>' + (mine ? ' <span class="chip mine">自分</span>' : '') +
-    '<div class="rv">' + esc(r.meta.reviewer.name) + '</div></td>';
+    '<div class="rv">' + esc(raterName(r)) + '</div></td>';
 }
 function filterBar(rows, extra) {
   const uniq = k => [...new Set(rows.map(r => r.person[k]).filter(Boolean))].sort((a, b) => k === 'grade' ? gradeSort(a, b) : String(a).localeCompare(String(b), 'ja'));
@@ -343,7 +348,7 @@ function evalDetail(r) {
   const entryOf = s => (ed && s && s.spId === ed.item.spId) ? ed.entry : (s && canShow(s) ? s.entry || {} : null);
   const head = '<tr><th>評価項目</th><th>満点</th>' + cols.map(n => {
     const s = r.stages[n];
-    return '<th' + (ed && s && s.spId === ed.item.spId ? ' class="mycol"' : '') + '>' + C.STAGES[n] + 'の評価とコメント' + (s ? '<div class="small" style="font-weight:600">' + esc(s.meta.reviewer.name) + '</div>' : '') + '</th>';
+    return '<th' + (ed && s && s.spId === ed.item.spId ? ' class="mycol"' : '') + '>' + C.STAGES[n] + 'の評価とコメント' + (s ? '<div class="small" style="font-weight:600">' + esc(raterName(s)) + '</div>' : '') + '</th>';
   }).join('') + '</tr>';
   const cell = (s, it) => {
     if (!s) return '<td><span class="chip none">' + (r.route.length > 0 ? '対象外' : '担当未設定') + '</span></td>';
@@ -354,21 +359,23 @@ function evalDetail(r) {
         '<textarea data-ic="' + esc(it.id) + '" rows="2" placeholder="この項目の根拠・コメント（提出に必要）">' + esc((e.itemComments || {})[it.id] || '') + '</textarea></td>';
     }
     if (!e) return '<td><span class="chip ' + C.stageState(s).code + '">' + C.stageState(s).label + '</span></td>';
-    const c = e.choices && e.choices[it.id], pt = C.itemPoint(it, c);
-    return '<td' + (mine ? ' class="mycol"' : '') + '><div class="sc"><div class="v">' + (pt === null ? '<span class="mut">未</span>' : C.CHOICES[c] + '<small>（' + pt + '）</small>') + '</div><div class="c">' + esc((e.itemComments || {})[it.id] || '') + '</div></div></td>';
+    const c = e.choices && e.choices[it.id], pt = C.entryPoint(it, e), lv = pt === null ? -1 : C.uniformPoints(it.max).findIndex(v => Math.abs(v - pt) < 1e-6), pick = lv >= 0;
+    return '<td' + (mine ? ' class="mycol"' : '') + '><div class="sc"><div class="v">' + (pt === null ? '<span class="mut">未</span>' : pick ? C.CHOICES[lv] + '<small>（' + pt + '）</small>' : pt + '<small>点</small>') + '</div><div class="c">' + esc((e.itemComments || {})[it.id] || '') + '</div></div></td>';
   };
   const body = t.items.map(it => '<tr><td class="lbl">' + esc(it.label) + '</td><td class="max">' + it.max + '</td>' + cols.map(n => cell(r.stages[n], it)).join('') + '</tr>').join('');
   const tot = '<tr class="tot"><td>合計／ランク</td><td class="max">100</td>' + cols.map(n => {
     const s = r.stages[n], e = entryOf(s); if (!s || !e) return '<td>' + (s ? '<span class="chip ' + C.stageState(s).code + '">' + C.stageState(s).label + '</span>' : '') + '</td>';
-    const sc = C.score(t, e.choices); return '<td id="tot' + n + '">' + (sc === null ? '<span class="mut">全項目そろっていません</span>' : C.rankFor(sc) + '（' + sc + '点）') + '</td>';
+    const sc = C.entryScore(t, e); return '<td id="tot' + n + '">' + (sc === null ? '<span class="mut">全項目そろっていません</span>' : C.rankFor(sc) + '（' + sc + '点）') + '</td>';
   }).join('') + '</tr>';
   const textRow = (key, label, req) => '<tr><td class="lbl">' + label + '</td><td></td>' + cols.map(n => {
     const s = r.stages[n], mine = ed && s && s.spId === ed.item.spId, e = entryOf(s);
     if (mine && canEdit) return '<td class="mycol"><textarea data-tx="' + key + '" rows="3" placeholder="' + (req ? '提出に必要' : '任意') + '">' + esc(e[key] || '') + '</textarea></td>';
     return '<td' + (mine ? ' class="mycol"' : '') + '><div class="c small" style="white-space:pre-wrap">' + (e ? esc(e[key] || '') : '') + '</div></td>';
   }).join('') + '</tr>';
-  const series = cols.map(n => { const s = r.stages[n], e = entryOf(s); return s && e ? { label: C.STAGES[n] + '（' + s.meta.reviewer.name + '）', values: C.radarValues(t, e.choices), color: STAGE_COLORS[n] } : null; }).filter(Boolean);
-  return (any.meta.vision ? '<div class="vision"><b>部署のビジョン</b>　' + esc(any.meta.vision) + '</div>' : '') +
+  const series = cols.map(n => { const s = r.stages[n], e = entryOf(s); return s && e ? { label: C.STAGES[n] + '（' + raterName(s) + '）', values: C.entryRadar(t, e), color: STAGE_COLORS[n] } : null; }).filter(Boolean);
+  const fromXl = r.stages.some(s => s && s.status === 'submitted' && s.entry && s.entry.source === 'excel');
+  return (fromXl ? '<div class="vision"><b>エクセルの考課表から取り込んだ評価</b>　点はエクセルのまま（5段階に直していません）。経路の人と実際に付けた人が違う段は、名前の横に「エクセルで記入」と出ます。</div>' : '') +
+    (any.meta.vision ? '<div class="vision"><b>部署のビジョン</b>　' + esc(any.meta.vision) + '</div>' : '') +
     '<div class="layout"><div><table class="items"><thead>' + head + '</thead><tbody>' + body + tot + textRow('goodPoints', '良かった点', true) + textRow('improvementPoints', '反省・改善すべき点', true) + textRow('note', '特記事項', false) + '</tbody></table></div>' +
     '<div class="card radar"><h3 style="margin-top:0">項目ごとのバランス</h3>' + radar(t, series) + '<div class="legend">' + series.map(s => '<span><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>').join('') + '</div>' +
     '<p class="small mut">満点に対する割合。まだ選んでいない項目は 0 にせず、線を切って表示します。</p>' +
@@ -402,8 +409,9 @@ function bindEval() {
   const dirty = () => { if (!ed.dirty) { ed.dirty = true; $('#mfoot').innerHTML = footHtml(); bindFoot(); } };
   box.querySelectorAll('.pick button').forEach(b => b.onclick = () => {
     ed.entry.choices = ed.entry.choices || {}; ed.entry.choices[b.dataset.it] = +b.dataset.k;
+    if (ed.entry.points) delete ed.entry.points[b.dataset.it];
     b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
-    const t = ed.item.meta.template, sc = C.score(t, ed.entry.choices), cell = $('#tot' + (ed.item.stage - 1));
+    const t = ed.item.meta.template, sc = C.entryScore(t, ed.entry), cell = $('#tot' + (ed.item.stage - 1));
     if (cell) cell.innerHTML = sc === null ? '<span class="mut">全項目そろっていません</span>' : C.rankFor(sc) + '（' + sc + '点）';
     dirty();
   });
@@ -531,7 +539,9 @@ function renderPrep() {
     '<h3>実際の権限を人ごとに確かめる</h3><p class="small mut">SharePoint の「実効の権限」（グループ経由なども含めた、その人が実際にできること）を、行ごとに読んで、あるべき権限と比べます。本人がサインインしなくても確かめられます。評価者でない人（一般の社員）も入れて、何も見えないことを確かめてください。人数×行数だけ問い合わせるので、時間がかかります。</p>' +
     '<div class="form-row"><div id="ckpick" style="min-width:320px"></div><button class="btn sm" id="ckrev">評価者を全員入れる</button><button class="btn sm" id="ckvw">全件を見る人を入れる</button></div><div id="cklist" class="small"></div>' +
     '<div class="form-row"><button class="btn primary" id="ckrun"' + (m.requestedAt ? '' : ' disabled') + '>確かめる</button><span class="prog" id="ckp"></span></div><div id="ckres">' + (CHECK ? checkResult(CHECK) : '') + '</div>' +
-    '<p class="small mut">見られる人：設定する人＝すべて（管理）／全件を見る人＝すべて（見るだけ）／評価者＝担当する人の全段（見るだけ）と、自分の段（書ける）。経路から外れた人の権限は外します。照合が合わない行は、設定する人だけが見られる状態に戻し、ここに残します。</p></div>';
+    '<p class="small mut">見られる人：設定する人＝すべて（管理）／全件を見る人＝すべて（見るだけ）／評価者＝担当する人の全段（見るだけ）と、自分の段（書ける）。経路から外れた人の権限は外します。照合が合わない行は、設定する人だけが見られる状態に戻し、ここに残します。</p></div>' +
+    (m.requestedAt ? '<div class="card"><h2>⑤ エクセルの考課を取り込む（エクセルで行った回だけ）</h2><p class="small mut">賞与の名簿（エクセルの考課表から読んだもの）の点とコメントを、評価の行に「提出済み」として入れます。点はエクセルのまま（5段階に直しません）。評定者は名前で段を合わせ、合わない段は順番で入れて、実際に付けた人の名前を残します。考課アプリで提出済みの段には入れません。押すと、先に中身を見せます。</p>' +
+      '<div class="form-row"><button class="btn" id="xlimp">取り込む中身を見る</button><span class="prog" id="xp"></span></div></div>' : '');
 }
 function syncResult(l) {
   return '<div class="' + (l.ok ? 'okbox' : 'issues') + '">' + esc(fmtDate(l.at)) + '：' + l.rows + ' 行のうち ' + l.checked + ' 行の権限を付けて照合しました' + (l.skipped ? '（変わりのない ' + l.skipped + ' 行は前回の照合のまま）' : '') + '。' +
@@ -752,6 +762,36 @@ function bindPrep() {
     await reload(STATE.meta.lastSync.ok ? '権限を付けて照合しました' : '照合できない行があります。結果を見てください');
   });
   bindCheck();
+  if ($('#xlimp')) $('#xlimp').onclick = () => busy('#xp', async say => {
+    say('賞与の名簿を読んでいます…');
+    const folder = (await STORE.bonusSeasons()).find(x => C.seasonPeriod(x) === PERIOD);
+    const roster = folder ? await STORE.payrollFile('賞与/' + folder + '/対象者.json') : null;
+    if (!roster || !roster.対象者) throw new Error('この回の賞与の名簿が見つかりません');
+    EVAL = await STORE.loadEval();
+    const res = C.excelImportPlan(EVAL.filter(r => r.periodId === PERIOD), roster.対象者, new Date().toISOString());
+    say('');
+    const nm = r => (r.meta.person ? r.meta.person.name : r.personKey) + '・' + C.STAGES[r.stage - 1];
+    const others = res.plan.filter(x => x.other);
+    openDlg('<div class="box narrow"><div class="bh"><h2>エクセルの考課を取り込む（' + esc(folder) + '）</h2></div><div class="bb">' +
+      '<p>取り込む段：<b>' + res.plan.length + '</b>（' + new Set(res.plan.map(x => x.row.personKey)).size + '人）</p>' +
+      (others.length ? '<h3>経路の人と、実際に付けた人が違う段（' + others.length + '）</h3><p class="small mut">考課アプリの経路の段に入れ、実際に付けた人の名前を残します。見られるのは経路の人です。</p><ul class="small">' + others.map(x => '<li>' + esc(nm(x.row)) + '：経路 ' + esc(x.row.meta.reviewer.name) + ' ／ エクセル ' + esc(x.rater) + '</li>').join('') + '</ul>' : '') +
+      (res.problems.length ? '<div class="issues"><b>入れられないもの（' + res.problems.length + '）</b><ul>' + res.problems.map(x => '<li>' + esc(x.name) + '：' + esc(x.msg) + '</li>').join('') + '</ul></div>' : '') +
+      '</div><div class="bf"><span class="prog" id="xp2"></span><div style="flex:1"></div><button class="btn" data-close>やめる</button><button class="btn primary" id="xlgo"' + (res.plan.length ? '' : ' disabled') + '>取り込む（' + res.plan.length + '段）</button></div></div>', dlg => {
+      $('#xlgo').onclick = async () => {
+        if (BUSY) return; BUSY = true; $('#xlgo').disabled = true;
+        let done = 0; const fail = [];
+        try {
+          for (const x of res.plan) {
+            $('#xp2').textContent = '入れています… ' + (++done) + ' / ' + res.plan.length;
+            try { await STORE.saveEntry(x.row, x.entry, 'submitted'); } catch (e) { fail.push(nm(x.row) + '：' + e.message); }
+          }
+        } finally { BUSY = false; }
+        log('エクセルの考課を取り込む'); closeDlg();
+        await reload(fail.length ? '取り込めなかった段があります（' + fail.length + '）' : 'エクセルの考課を取り込みました（' + res.plan.length + '段）');
+        if (fail.length) showIssues('取り込めなかった段', fail);
+      };
+    });
+  });
   $('#act').onclick = () => run({}, () => confirm(STATE.meta.requestedAt ? '設定の変更を反映します。よろしいですか？' : '評価を依頼します。評価者に権限が付き、評価一覧に担当の人が出ます。よろしいですか？'));
   if ($('#actfull')) $('#actfull').onclick = () => run({ full: true });
   if ($('#lock')) $('#lock').onclick = () => run({}, () => { const to = !STATE.meta.locked; if (!confirm(to ? '締めます。評価者は入力できなくなります（見るのはできます）。よろしいですか？' : '締めを解除します。評価者がまた入力できるようになります。よろしいですか？')) return false; STATE.meta.locked = to; return true; });
