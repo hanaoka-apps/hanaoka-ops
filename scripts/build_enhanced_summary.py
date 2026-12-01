@@ -2982,7 +2982,7 @@ body.fullpanel #detail .dv-meta { font-size: 11px !important; }
 </script>
 <header>
   <h1>FUJIN 手配判断ダッシュボード</h1>
-  <div class="meta">生成: __GEN__ ／ 対象: __NREC__ 件 ／ 在庫基準日: __STOCK_AS_OF__</div>
+  <div class="meta" id="rpBuildMeta">生成: — ／ 対象: — 件 ／ 在庫基準日: —</div>
 </header>
 <main>
 
@@ -3207,7 +3207,7 @@ body.fullpanel #detail .dv-meta { font-size: 11px !important; }
       <div class="dv-legend">
         <div class="dv-legend-row"><strong>状態</strong>（クリックで絞込）：
           <span class="dv-lg-chip" data-state="warn-mihaire" title="親に需要があるのに自身に手配なし＋現在庫が所要量未満">手配漏れ疑い</span>
-          <span class="dv-lg-chip" data-state="warn-neg" title="現在庫(__TODAY__基準・物理在庫)＜0。出荷済売上で枯渇">マイナス在庫</span>
+          <span class="dv-lg-chip" data-state="warn-neg" id="rpNegChip" title="現在庫(物理在庫)＜0。出荷済売上で枯渇">マイナス在庫</span>
           <span class="dv-lg-chip" data-state="warn-short" title="現在庫≧0だが所要量＞現在庫。即手当が必要">不足</span>
         </div>
         <div class="dv-legend-row">
@@ -3323,9 +3323,19 @@ const _RP = (function(){ try { var _t = window.top; return (_t && _t._fujinResul
 if (!_RP.DATA) { console.warn("[results_production] window.top._fujinResultsData 未取得 → データ空で描画(縮退)"); }
 const DATA = _RP.DATA || [];
 const NAMES = _RP.NAMES || {};
-const TODAY = "__TODAY__";
-const LEDGER_DATE = "__LEDGER_DATE__";  // 有効在庫一覧 の作成日(現在庫の基準日)
-const LEDGER_DAYS_OLD = __LEDGER_DAYS_OLD__;  // 何日前のデータか(3以上で警告)
+// 2026-12-01: 日付・件数は HTML に埋め込まず、データ(_RP.META)から読む。
+// 埋め込むとビルドのたびに fujin/results_production.html が変わって main に書き込みが入り、
+// 新しい公開先の「main の変更はすべて PR」の検査で公開が止まるため。
+const _RPM = _RP.META || {};
+const TODAY = _RPM.TODAY || (function(){ var d = new Date(); return d.getFullYear() + "/" + String(d.getMonth() + 1).padStart(2, "0") + "/" + String(d.getDate()).padStart(2, "0"); })();
+const LEDGER_DATE = _RPM.LEDGER_DATE || "未取得";  // 有効在庫一覧 の作成日(現在庫の基準日)
+const LEDGER_DAYS_OLD = (typeof _RPM.LEDGER_DAYS_OLD === "number") ? _RPM.LEDGER_DAYS_OLD : 0;  // 何日前のデータか(3以上で警告)
+try {
+  var _bm = document.getElementById("rpBuildMeta");
+  if (_bm) _bm.textContent = "生成: " + (_RPM.GEN || "—") + " ／ 対象: " + (_RPM.NREC != null ? _RPM.NREC : "—") + " 件 ／ 在庫基準日: " + (_RPM.STOCK_AS_OF || "—");
+  var _nc = document.getElementById("rpNegChip");
+  if (_nc) _nc.title = "現在庫(" + TODAY + "基準・物理在庫)＜0。出荷済売上で枯渇";
+} catch (_) {}
 const BOM_P2C = _RP.BOM_P2C || {};  // parent → [children]  (2026-07-14〜 通常構成のみ・全件。製番別はWI_BOM_BY_SEIBANで補完)
 const BOM_C2P = _RP.BOM_C2P || {};  // child → [parents]   (2026-07-14〜 通常構成のみ・全件。親方向は dvGetParentsSeiban を使う)
 const NODE_INFO = _RP.NODE_INFO || {};  // code → {n, e, d, s, rid, ol}
@@ -6605,14 +6615,17 @@ document.addEventListener("keydown", e=>{
 </html>
 """
 
-html_out = (html_tpl
-    .replace("__GEN__", today_str)
-    .replace("__NREC__", str(len(records)))
-    .replace("__STOCK_AS_OF__", STOCK_AS_OF)
-    .replace("__TODAY__", TODAY.strftime("%Y/%m/%d"))
-    .replace("__LEDGER_DATE__", stock_basis_date_ledger or "未取得")
-    .replace("__LEDGER_DAYS_OLD__", str(_ledger_days_old))
-)
+# 2026-12-01: 日付・件数は HTML に埋め込まない（下の _rp_data["META"] に入れて、画面が読む）。
+# HTML をビルドのたびに同じ中身にして、日次ビルドが main に書き込まないようにするため。
+html_out = html_tpl
+_rp_meta = {
+    "GEN": today_str,
+    "NREC": len(records),
+    "STOCK_AS_OF": STOCK_AS_OF,
+    "TODAY": TODAY.strftime("%Y/%m/%d"),
+    "LEDGER_DATE": stock_basis_date_ledger or "未取得",
+    "LEDGER_DAYS_OLD": int(_ledger_days_old or 0),
+}
 
 # ── 2026-06-13 セキュリティ移行: 本体データを results_production.html に埋め込まない ──
 # 手配記録(DATA)・品目名(NAMES)・BOM(P2C/C2P)・品目情報/在庫(NODE_INFO) を別JSONに出力し、
@@ -6714,6 +6727,7 @@ _rp_data = {
     "KOUTEI_MASTER": _koutei_master,
     "ITEM_MASTER": _item_master,
     "SUPPLIER_MASTER": _supplier_master,
+    "META": _rp_meta,  # 生成日時・件数・在庫基準日（画面のヘッダーと判定の基準日。2026-12-01〜）
 }
 _rp_path = DATA / "results_production_data.json"
 _rp_path.write_text(json.dumps(_rp_data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

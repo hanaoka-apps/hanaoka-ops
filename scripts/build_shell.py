@@ -11,11 +11,12 @@
     日付プレースホルダだけ差し込んで出力する方式に変更。これで日次ビルドが
     白版を出し続ける。HTML本体(タブ構成・デザイン)はテンプレ側を編集すればよい。
 
-  テンプレ内プレースホルダ:
-    __LAST_UPDATE__  最終更新 (MM-DD)
-    __DATA_BASIS__   データ基準日 (未確定_購買手配データ.csv mtime)
-    __STOCK_BASIS__  現在庫基準日 (有効在庫一覧表.csv / _stock_mtime.txt)
-    __GEN_TIME__     統合版生成 (このビルド時刻)
+  ヘッダーの日付（2026-12-01〜 HTML には埋め込まず data/fujin_build_meta.json に書く）:
+    lastUpdate  最終更新 (MM-DD)
+    dataBasis   データ基準日 (未確定_購買手配データ.csv mtime)
+    stockBasis  現在庫基準日 (有効在庫一覧表.csv / _stock_mtime.txt)
+    genTime     統合版生成 (このビルド時刻)
+  画面（テンプレの _loadBuildMeta）が SharePoint の fujin_build_meta.json を読んで表示する。
 """
 from __future__ import annotations
 from pathlib import Path
@@ -71,18 +72,32 @@ if not TEMPLATE_PATH.exists():
     raise SystemExit(f"[ERROR] テンプレートが見つかりません: {TEMPLATE_PATH}")
 
 html = TEMPLATE_PATH.read_text(encoding="utf-8")
+# 2026-12-01: 日付は HTML に埋め込まない（埋め込むとビルドのたびに fujin/FUJIN.html が変わって
+# main に書き込みが入り、新しい公開先の「main の変更はすべて PR」の検査で公開が止まるため）。
+# data/fujin_build_meta.json に書き、upload_fujin_data.py が SharePoint に置く。画面は開いたときに読む。
+# 古いテンプレの印が残っていても日付が入らないよう、念のため「—」にする。
 html = (
-    html.replace("__LAST_UPDATE__", last_update)
-        .replace("__DATA_BASIS__", data_basis_full)
-        .replace("__STOCK_BASIS__", stock_basis_full)
-        .replace("__GEN_TIME__", now)
+    html.replace("__LAST_UPDATE__", "—")
+        .replace("__DATA_BASIS__", "—")
+        .replace("__STOCK_BASIS__", "—")
+        .replace("__GEN_TIME__", "—")
 )
 
 out_path = ROOT / "FUJIN.html"
 out_path.write_text(html, encoding="utf-8")
 print(f"出力: {out_path}")
 print(f"テンプレ: {TEMPLATE_PATH.name} ({len(html):,} chars)")
-print(f"最終更新: {last_update} / データ基準日: {data_basis_full} / 現在庫基準日: {stock_basis_full} / 生成: {now}")
+
+import json as _json
+_meta_path = ROOT / "data" / "fujin_build_meta.json"
+_meta_path.parent.mkdir(parents=True, exist_ok=True)
+_meta_path.write_text(_json.dumps({
+    "lastUpdate": last_update,
+    "dataBasis": data_basis_full,
+    "stockBasis": stock_basis_full,
+    "genTime": now,
+}, ensure_ascii=False), encoding="utf-8")
+print(f"最終更新: {last_update} / データ基準日: {data_basis_full} / 現在庫基準日: {stock_basis_full} / 生成: {now} → {_meta_path.name}")
 
 # ── 静的タブHTMLを auth_dist/ にコピー ──────────────────────────────────
 # auth_wrapper.py はROOT直下のファイルをコピーするが、GitHub Actions では
