@@ -96,6 +96,10 @@
   .kg td.late{color:var(--red-ink);font-weight:800}
   .kg td.ahead{color:var(--green-ink);font-weight:700}
   .kg td.neg{color:var(--red-ink);font-weight:700}
+  .kg td small{display:block;font-size:9.5px;line-height:1.1;font-weight:700}
+  .kg .rcvok{color:var(--green-ink)} .kg .rcvng{color:var(--red-ink)}
+  .kg tr.cu td{background:#f6f7fb;color:var(--sub);font-size:11px;height:18px}
+  .kg tr.cu td.fx{background:#eef0f6}
   .kg .gai{display:inline-block;font-size:10px;font-weight:700;border-radius:5px;padding:0 5px;background:var(--purple-soft);color:var(--purple)}
   .kg tr.ended td.fx{color:var(--mute)}
   .kg td.d input{width:100%;border:none;outline:none;font:inherit;text-align:right;background:#fff;padding:0}
@@ -104,6 +108,7 @@
   .fv{border-collapse:collapse;width:100%;table-layout:fixed}
   .fv th,.fv td{border:1px solid #9aa0b8;vertical-align:top;padding:3px 5px;font-size:12.5px}
   .fv thead th{background:var(--navy);color:#fff;font-size:13px;text-align:center}
+  .fv thead th.off{background:#8a90a8} .fv td.off{background:#eceef4}
   .fv td.pn{background:var(--navy-soft);font-weight:800;font-size:14px;width:110px;vertical-align:middle}
   .fv .tk{border-radius:5px;padding:2px 5px;margin:1px 0;display:flex;justify-content:space-between;gap:4px;line-height:1.3}
   .fv .tk b{font-size:14px;white-space:nowrap}
@@ -162,6 +167,8 @@
           <span class="lbl">班</span><select id="fHan"></select>
           <span class="lbl">表示月</span><select id="fMonth"></select>
           <span class="lbl">期間</span><span class="seg" id="spanSeg"><button data-s="near" aria-pressed="true">先週〜来月末</button><button data-s="all" aria-pressed="false">全部</button></span>
+          <span class="lbl">並び</span><span class="seg" id="ordSeg"><button data-o="han" aria-pressed="true">班の順</button><button data-o="xl" aria-pressed="false">Excel の順</button></span>
+          <label class="lbl"><input type="checkbox" id="fCum"> 累計実績の行</label>
           <label class="lbl"><input type="checkbox" id="fEnded" checked> 終了を隠す</label>
           <label class="lbl"><input type="checkbox" id="fLate"> 遅れている行だけ</label>
         </div>
@@ -182,7 +189,7 @@
         <div class="bar">
           <span class="lbl">班</span><select id="fvHan"></select>
           <span class="lbl">始まり</span><input type="date" id="fvStart">
-          <span class="lbl">日数</span><select id="fvDays"><option>5</option><option selected>10</option><option>15</option></select>
+          <span class="lbl">日数</span><select id="fvDays"><option value="week" selected>1週間（月〜土）</option><option value="5">稼働日 5 日</option><option value="10">稼働日 10 日</option></select>
           <button class="btn ghost" id="fvPrint">印刷（A3 横）</button>
         </div>
       </div>
@@ -191,7 +198,7 @@
   </main>
 </div>
 
-<script src="gse_kanri_core.js?v=20261201d"></script>
+<script src="gse_kanri_core.js?v=20261201e"></script>
 <script>
 const G = GseCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -213,7 +220,7 @@ let pca = null, account = null;
 let S = {
   sample: false, today: new Date(), smDrive: null, xlMeta: null, xl: null, kj: null, K: null, errs: [],
   src: srcPref(), edits: {}, saving: false, tab: 'kanri', span: 'near',
-  vis: [], cols: [], sel: null, editing: null, staff: {}
+  vis: [], cols: [], sel: null, editing: null, staff: {}, order: 'han'
 };
 function srcPref() { try { return localStorage.getItem('gse_src') === 'html' ? 'html' : 'excel'; } catch (e) { return 'excel'; } }
 function setSrc(v) {
@@ -432,6 +439,8 @@ function renderKanri() {
     if (onlyLate && !(c.delay > 0)) return;
     rows.push(ri);
   });
+  if (S.order === 'han') { const sorted = G.sortByHan(K.rows, rows); rows.length = 0; sorted.forEach(x => rows.push(x)); }
+  S.cum = $('fCum').checked;
   S.vis = []; rows.forEach(ri => { S.vis.push([ri, 'p'], [ri, 'a']); });
   const tIso = G.isoDay(G.day0(S.today)), base = bi >= 0 ? K.dates[bi] : null;
   const mLbl = mo ? mo.m + '月' : '月';
@@ -443,7 +452,7 @@ function renderKanri() {
   S.cols.forEach(j => { const d = K.dates[j], iso = G.isoDay(d); h += `<th class="${K.off[j] ? 'off' : ''}${iso === tIso ? ' tod' : ''}">${mdS(d)}<small>${WD[d.getDay()]}</small></th>`; });
   h += '</tr></thead><tbody>';
   let prevKey = '';
-  rows.forEach(ri => { const r = K.rows[ri], g = r.co + '|' + r.model; h += rowHtml(ri, g !== prevKey); prevKey = g; });
+  rows.forEach(ri => { const r = K.rows[ri], g = (S.order === 'han' ? r.han + '|' : '') + r.co + '|' + r.model; h += rowHtml(ri, g !== prevKey); prevKey = g; });
   h += '</tbody></table>';
   if (!rows.length) h += '<div style="padding:16px;color:var(--sub)">条件に合う行がありません。</div>';
   $('kgBody').innerHTML = h;
@@ -455,7 +464,8 @@ function renderKanri() {
 function rowHtml(ri, first) {
   const K = S.K, r = K.rows[ri], c = S.calc[ri], bi = S.bi, html = S.src === 'html' && !!S.kj;
   const tIso = G.isoDay(G.day0(S.today)), st = S.staff[r.xlRow] || {};
-  const dl = c.delay == null ? '' : c.delay > 0 ? `<td class="s gD bR late">${fmt(c.delay)}</td>` : c.delay < 0 ? `<td class="s gD bR ahead" title="計画より先に進んでいる">${fmt(c.delay)}</td>` : '<td class="s gD bR">0</td>';
+  const rcv = c.delay > 0 && c.short != null ? (c.short > 0 ? `<small class="rcvng" title="先の計画を足しても受注数に届かない分">未計画${fmt(c.short)}</small>` : '<small class="rcvok" title="先の計画で受注数まで届く（遅れは挽回できる計画）">挽回○</small>') : '';
+  const dl = c.delay == null ? '' : c.delay > 0 ? `<td class="s gD bR late">${fmt(c.delay)}${rcv}</td>` : c.delay < 0 ? `<td class="s gD bR ahead" title="計画より先に進んでいる">${fmt(c.delay)}</td>` : '<td class="s gD bR">0</td>';
   const gai = c.outside ? ' <span class="gai">外作</span>' : '';
   const cls = (first ? ' first' : '') + (c.ended ? ' ended' : '');
   let p = `<tr class="pl${cls}" data-ri="${ri}"><td class="fx c0" title="${esc(r.co)}">${esc(r.co)}</td><td class="fx c1" title="${esc(r.model)}${r.spec ? '\n仕様：' + esc(r.spec) : ''}">${esc(r.model)}</td><td class="fx c2">${esc(r.han)}</td><td class="fx c3" title="${esc(r.proc)}">${esc(r.proc)}${gai}</td><td class="fx c4">計画</td><td class="fx c5">${esc(r.state)}</td>
@@ -474,7 +484,13 @@ function rowHtml(ri, first) {
     p += `<td class="d${off}${tod}${pc}" id="c-${ri}-p-${j}"${names ? ` title="${esc(names)}"` : ''}>${esc(G.planText(pv, rc))}</td>`;
     a += `<td class="d${off}${tod}${ac}" id="c-${ri}-a-${j}"${names ? ` title="${esc(names)}"` : ''}>${av == null ? '' : fmt(av)}</td>`;
   });
-  return p + '</tr>' + a + '</tr>';
+  let cr = '';
+  if (S.cum) {
+    const cu = G.cumActs(r);
+    cr = `<tr class="cu" data-ri="${ri}"><td class="fx c0"></td><td class="fx c1"></td><td class="fx c2"></td><td class="fx c3"></td><td class="fx c4" style="font-size:10px">累計</td><td class="fx c5"></td><td class="s gA"></td><td class="s gA"></td><td class="s gA bR"></td><td class="s gM"></td><td class="s gM bR"></td><td class="s gD bR"></td>`
+      + S.cols.map(j => `<td class="d ro${K.off[j] ? ' off' : ''}">${K.dates[j].getTime() <= G.day0(S.today).getTime() ? fmt(cu[j]) : ''}</td>`).join('') + '</tr>';
+  }
+  return p + '</tr>' + a + '</tr>' + cr;
 }
 /* 1 組（計画・実績の 2 行）だけ描き直す（入れるたびに全部描き直すと重いので） */
 function redrawRow(ri) {
@@ -483,8 +499,9 @@ function redrawRow(ri) {
   const tr = document.querySelector(`#kgBody tr.pl[data-ri="${ri}"]`); if (!tr) return;
   const first = tr.classList.contains('first');
   const tmp = document.createElement('tbody'); tmp.innerHTML = rowHtml(ri, first);
-  const ac = tr.nextElementSibling;
+  const ac = tr.nextElementSibling, cu = ac.nextElementSibling && ac.nextElementSibling.classList.contains('cu') ? ac.nextElementSibling : null;
   tr.replaceWith(tmp.children[0]); ac.replaceWith(tmp.children[0]);
+  if (cu && tmp.children[0]) cu.replaceWith(tmp.children[0]);
 }
 
 /* ---- Excel のような選択と入力 ---- */
@@ -597,15 +614,15 @@ function renderField() {
   const K = S.K || S.xl, ate = S.xl && S.xl.ate;
   if (!K || !ate) { $('printArea').innerHTML = '<div style="color:var(--sub)">Excel の「当て込み」タブを読めませんでした。</div>'; return; }
   const han = $('fvHan').value, start = $('fvStart').value ? G.fromIso($('fvStart').value) : G.day0(S.today);
-  const V = G.fieldView(K, ate, han, start, +$('fvDays').value);
+  const dv = $('fvDays').value, V = G.fieldView(K, ate, han, start, dv === 'week' ? 'week' : +dv);
   const kc = i => ['k0', 'k1', 'k2c', 'k3', 'k4', 'k5', 'k6', 'k7'][i % 8];
   const tk = (x, second) => x ? `<div class="tk ${kc(x.color)}${second ? ' k2' : ''}"><span>${second ? '2つ目 ' : ''}${esc(x.text)}</span>${x.qty ? `<b>${fmt(x.qty)}台</b>` : ''}</div>` : '';
   let h = `<div class="fvHead"><h2>現場ビュー　${esc(han || 'すべての班')}</h2><div class="lbl">${mdS(V.dates[0])}〜${mdS(V.dates[V.dates.length - 1])}　台数は管理表のその日の計画</div></div>`;
   if (!V.people.length) h += '<div style="color:var(--sub)">この班の人が当て込みにいません。</div>';
   else {
-    h += '<table class="fv"><thead><tr><th style="width:110px">名前</th>' + V.dates.map(d => `<th>${mdS(d)}（${WD[d.getDay()]}）</th>`).join('') + '</tr></thead><tbody>';
+    h += '<table class="fv"><thead><tr><th style="width:110px">名前</th>' + V.dates.map((d, j) => `<th class="${V.off[j] ? 'off' : ''}">${mdS(d)}（${WD[d.getDay()]}）${V.off[j] ? '<br><small>休み</small>' : ''}</th>`).join('') + '</tr></thead><tbody>';
     V.people.forEach(p => {
-      h += `<tr><td class="pn">${esc(p.name)}</td>` + V.dates.map((d, j) => `<td>${tk(p.c1[j]) + tk(p.c2[j], true)}</td>`).join('') + '</tr>';
+      h += `<tr><td class="pn">${esc(p.name)}</td>` + V.dates.map((d, j) => `<td class="${V.off[j] ? 'off' : ''}">${tk(p.c1[j]) + tk(p.c2[j], true)}</td>`).join('') + '</tr>';
     });
     h += '</tbody></table>';
   }
@@ -624,7 +641,11 @@ document.querySelectorAll('#srcSeg button').forEach(b => b.onclick = () => setSr
 document.querySelectorAll('#spanSeg button').forEach(b => b.onclick = () => {
   S.span = b.dataset.s; document.querySelectorAll('#spanSeg button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); S.sel = null; renderKanri();
 });
-['fCo', 'fHan', 'fMonth', 'fEnded', 'fLate'].forEach(id => $(id).onchange = () => { if (S.editing) commitEdit(0, 0); S.sel = null; renderKanri(); });
+document.querySelectorAll('#ordSeg button').forEach(b => b.onclick = () => {
+  if (S.editing) commitEdit(0, 0);
+  S.order = b.dataset.o; document.querySelectorAll('#ordSeg button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); S.sel = null; renderKanri();
+});
+['fCo', 'fHan', 'fMonth', 'fEnded', 'fLate', 'fCum'].forEach(id => $(id).onchange = () => { if (S.editing) commitEdit(0, 0); S.sel = null; renderKanri(); });
 ['fvHan', 'fvStart', 'fvDays'].forEach(id => $(id).onchange = renderField);
 $('fvPrint').onclick = () => window.print();
 $('saveBtn').onclick = save;
