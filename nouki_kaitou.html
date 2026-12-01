@@ -525,6 +525,15 @@ function renderPlan() {
   $('allocBody').innerHTML = allocHtml();
 }
 function inGrp(item) { return !S.grp || NC.itemGroup(item) === S.grp; }
+/* 計画より先に作った行（遅延が＋）の知らせ。先の計画が残ったままだと、引き当てで二重に数えてしまう */
+function aheadHtml(K) {
+  const list = K.rows.map((r, ri) => ({ r, ri })).filter(x => inGrp(x.r.item)).map(x => {
+    const { p, a } = krow(x.ri); return { r: x.r, d: NC.kanriCalc(K.dates, p, a, S.today).delay };
+  }).filter(x => x.d > 0);
+  if (!list.length) return '';
+  return `<div class="warn"><b>計画より先に作った工程があります。</b>先の日の計画をこの枚数だけ減らしてください（減らさないと、引き当てで二重に数えて「出せる」が多く出ます）<br>` +
+    list.map(x => `${esc(x.r.item)} ${esc(x.r.proc)}：先に <b>${fmt(x.d)}</b> 枚`).join('　／　') + '</div>';
+}
 function gridHtml(K) {
   const [from, to] = span(K.dates), ds = K.dates.slice(from, to), t = S.today, y = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1);
   const nm = (t.getMonth() + 1) % 12 + 1;
@@ -550,9 +559,10 @@ function gridHtml(K) {
       `<td class="fx f6" id="dl-${ri}">${sgn(c.delay)}</td>${ds.map((d, i) => cell('a', i)).join('')}</tr>`;
   });
   return `<div class="card"><div class="hd"><b>計画・実績（工程ごと）</b><span class="sub">上の行が計画、下の行（黄色）が実績${byProc ? '。紺の行＝その工程の1日の合計（黄色の「なし」＝空いている日。そこに計画を入れられる）' : ''}</span></div>
+    <div id="aheadBox">${aheadHtml(K)}</div>
     <div class="kgwrap" style="margin-top:8px"><table class="kg"><thead>${head}</thead><tbody>${body || '<tr><td class="c">この品目の行がありません</td></tr>'}</tbody></table></div>
     <div class="legend"><span><i style="background:var(--red-soft)"></i>計画があるのに実績が未入力（昨日まで）</span><span><i style="background:#eceef4"></i>休み（会社カレンダー）</span><span><i style="background:var(--orange)"></i>今日</span><span><i style="background:var(--cyan-soft)"></i>ここで変えたマス（保存されない）</span>
-    <span>着地＝今月の実績＋今月の残りの計画。遅延＝昨日までの実績−計画（＋先行／−遅れ）</span></div></div>`;
+    <span>着地＝今月の実績＋今月の残りの計画。遅延＝昨日までの実績−計画（＋先行／−遅れ。表の始めからの通し）</span></div></div>`;
 }
 /* 工程の合計の行（並び：工程ごと）。空いている日（出勤日で 0）は黄色、多い日（1日平均の1.5倍超）は赤 */
 function procDayTotals(K, proc) {
@@ -729,6 +739,7 @@ function onEdit(e) {
   inp.parentElement.classList.toggle('chg', key in S.edits);
   const { p, a } = krow(+ri), c = NC.kanriCalc(S.FR.kanri.dates, p, a, S.today);
   $('ld-' + ri).textContent = fmt(c.land); $('nx-' + ri).textContent = c.next ? fmt(c.next) : ''; $('dl-' + ri).innerHTML = sgn(c.delay);
+  if ($('aheadBox')) $('aheadBox').innerHTML = aheadHtml(S.FR.kanri);
   const actTd = document.querySelector(`input[data-k="${ri}:a:${di}"]`);
   if (actTd) { const td = actTd.parentElement; td.classList.remove('miss', 'short'); const st = NC.actState(S.FR.kanri.dates[+di], p[+di], a[+di], S.today); if (st) td.classList.add(st); }
   if (k === 'p' && S.order === 'proc') updProcTotal(r.proc, +di);
