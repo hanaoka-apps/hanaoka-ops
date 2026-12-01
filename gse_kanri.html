@@ -102,6 +102,7 @@
   .kg tr.cu td.fx{background:#eef0f6}
   .kg .gai{display:inline-block;font-size:10px;font-weight:700;border-radius:5px;padding:0 5px;background:var(--purple-soft);color:var(--purple)}
   .kg tr.ended td.fx{color:var(--mute)}
+  .kg.xt td{max-width:220px;overflow:hidden;text-overflow:ellipsis;text-align:left}
   .kg td.d input{width:100%;border:none;outline:none;font:inherit;text-align:right;background:#fff;padding:0}
 
   /* ---- 現場ビュー（A3 横で印刷） ---- */
@@ -147,6 +148,7 @@
   <div class="tabs" role="tablist">
     <button role="tab" data-tab="kanri" aria-selected="true">① 管理表</button>
     <button role="tab" data-tab="field" aria-selected="false">② 現場ビュー（班ごと）</button>
+    <button role="tab" data-tab="xltab" aria-selected="false">③ Excel のタブ（見るだけ）</button>
   </div>
   <div id="msg"></div>
   <main>
@@ -194,6 +196,16 @@
         </div>
       </div>
       <div class="card" id="printArea"></div>
+    </section>
+    <section id="tab-xltab" hidden>
+      <div class="card">
+        <div class="bar">
+          <span class="lbl">タブ</span><select id="xtSel"></select>
+          <span class="lbl" id="xtInfo"></span>
+        </div>
+        <div class="legend">Excel の各タブを、そのまま見るだけの表示です（隠している行・列は出しません）。HTML だけにする前に、必要な項目がそろっているか確かめるためのものです。</div>
+      </div>
+      <div class="kgwrap" id="xtWrap"><div id="xtBody"></div></div>
     </section>
   </main>
 </div>
@@ -270,14 +282,15 @@ async function smDrive() {
 }
 async function loadAll() {
   if (Object.keys(S.edits).length && !confirm('保存していない入力があります。読み直すと消えます。よろしいですか？')) return;
-  S.sample = false; S.errs = []; S.today = new Date(); S.edits = {};
+  S.sample = false; S.errs = []; S.today = new Date(); S.edits = {}; S.wb = null;
   $('msg').textContent = '読み込み中…（Excel「GSEトレーラー_生産進捗」と保存ファイル）';
   await Promise.all([
     (async () => {
       await loadXlsxLib();
       S.xlMeta = await gget(`/drives/${XL.drive}/items/${XL.item}?$select=name,lastModifiedDateTime,lastModifiedBy,webUrl`);
       const buf = await gget(`/drives/${XL.drive}/items/${XL.item}/content`, 'buf');
-      const wb = XLSX.read(buf, { type: 'array', cellFormula: false, cellHTML: false, cellStyles: false });
+      const wb = XLSX.read(buf, { type: 'array', cellFormula: false, cellHTML: false, cellStyles: true });   // 隠した行・列を知るため
+      S.wb = wb;
       S.xl = G.parseWorkbook(G.fromSheetJS(XLSX, wb));
     })().catch(e => { S.xl = null; S.errs.push('Excel を読めませんでした：' + e.message); }),
     loadKj().catch(e => { S.kj = null; S.errs.push('HTML の保存ファイルを読めませんでした：' + e.message); })
@@ -295,7 +308,7 @@ async function loadKj() {
 }
 function startSample() {
   showApp();
-  S.sample = true; S.errs = []; S.today = new Date(); S.edits = {};
+  S.sample = true; S.errs = []; S.today = new Date(); S.edits = {}; S.wb = null;
   S.xl = G.sample(S.today);
   S.xlMeta = { name: '見本データ（架空）' };
   S.kj = { etag: null, at: null, js: G.toJson(S.xl, { savedAt: null, savedBy: '見本', log: [] }) };
@@ -378,7 +391,7 @@ function render() {
   const m = S.xlMeta;
   $('srcInfo').innerHTML = m ? `<span>Excel：<b>${esc(m.name || '')}</b>${m.lastModifiedDateTime ? `（${new Date(m.lastModifiedDateTime).toLocaleString('ja-JP')}${m.lastModifiedBy && m.lastModifiedBy.user ? ' ' + esc(m.lastModifiedBy.user.displayName) : ''}）` : ''}</span>` : '';
   updTrial();
-  if (S.tab === 'kanri') renderKanri(); else renderField();
+  if (S.tab === 'kanri') renderKanri(); else if (S.tab === 'field') renderField(); else renderXlTab();
 }
 function updTrial() {
   document.querySelectorAll('#srcSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.src === S.src)));
@@ -629,12 +642,38 @@ function renderField() {
   $('printArea').innerHTML = h;
 }
 
+/* ---- ③ Excel のタブ（見るだけ。HTML だけにする前の確認用） ---- */
+function renderXlTab() {
+  const wb = S.wb;
+  if (!wb) { $('xtBody').innerHTML = `<div style="padding:16px;color:var(--sub)">${S.sample ? '見本データでは Excel のタブはありません。' : 'Excel を読めませんでした。'}</div>`; $('xtSel').innerHTML = ''; return; }
+  if (!$('xtSel').options.length) $('xtSel').innerHTML = wb.SheetNames.map(n => `<option>${esc(n)}</option>`).join('');
+  const name = $('xtSel').value || wb.SheetNames[0], ws = wb.Sheets[name];
+  if (!ws || !ws['!ref']) { $('xtBody').innerHTML = '<div style="padding:16px;color:var(--sub)">空のタブです。</div>'; return; }
+  const R = XLSX.utils.decode_range(ws['!ref']);
+  const hc = new Set(), hr = new Set();
+  (ws['!cols'] || []).forEach((c, i) => { if (c && c.hidden) hc.add(i); });
+  (ws['!rows'] || []).forEach((r, i) => { if (r && r.hidden) hr.add(i); });
+  const MAXR = 1200, MAXC = 400;
+  const txt = (r, c) => { const x = ws[XLSX.utils.encode_cell({ r, c })]; return x ? (x.w != null ? x.w : x.v) : ''; };
+  /* 中身のある最後の行・列まで */
+  let lastR = R.s.r, lastC = R.s.c;
+  for (let r = R.s.r; r <= R.e.r; r++) for (let c = R.s.c; c <= R.e.c; c++) { const v = txt(r, c); if (v !== '' && v != null) { if (r > lastR) lastR = r; if (c > lastC) lastC = c; } }
+  const cols = []; for (let c = R.s.c; c <= Math.min(lastC, R.s.c + MAXC - 1); c++) if (!hc.has(c)) cols.push(c);
+  const rows = []; for (let r = R.s.r; r <= Math.min(lastR, R.s.r + MAXR - 1); r++) if (!hr.has(r)) rows.push(r);
+  let h = '<table class="kg xt"><thead><tr><th class="fx" style="left:0">行</th>' + cols.map(c => `<th>${XLSX.utils.encode_col(c)}</th>`).join('') + '</tr></thead><tbody>';
+  rows.forEach(r => { h += `<tr><td class="fx" style="left:0;text-align:right;color:var(--sub)">${r + 1}</td>` + cols.map(c => { const v = txt(r, c); return `<td title="${esc(v)}">${esc(v)}</td>`; }).join('') + '</tr>'; });
+  h += '</tbody></table>';
+  $('xtBody').innerHTML = h;
+  const cut = (lastR - R.s.r + 1 > MAXR) || (lastC - R.s.c + 1 > MAXC);
+  $('xtInfo').textContent = `${rows.length} 行 × ${cols.length} 列${hr.size || hc.size ? `（隠している 行 ${hr.size}・列 ${hc.size} は出さない）` : ''}${cut ? '（大きいので途中まで）' : ''}`;
+}
+
 /* ---------- ボタン ---------- */
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   if (S.editing) commitEdit(0, 0);
   S.tab = b.dataset.tab;
   document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', String(x === b)));
-  $('tab-kanri').hidden = S.tab !== 'kanri'; $('tab-field').hidden = S.tab !== 'field';
+  $('tab-kanri').hidden = S.tab !== 'kanri'; $('tab-field').hidden = S.tab !== 'field'; $('tab-xltab').hidden = S.tab !== 'xltab';
   render();
 });
 document.querySelectorAll('#srcSeg button').forEach(b => b.onclick = () => setSrc(b.dataset.src));
@@ -647,6 +686,7 @@ document.querySelectorAll('#ordSeg button').forEach(b => b.onclick = () => {
 });
 ['fCo', 'fHan', 'fMonth', 'fEnded', 'fLate', 'fCum'].forEach(id => $(id).onchange = () => { if (S.editing) commitEdit(0, 0); S.sel = null; renderKanri(); });
 ['fvHan', 'fvStart', 'fvDays'].forEach(id => $(id).onchange = renderField);
+$('xtSel').onchange = renderXlTab;
 $('fvPrint').onclick = () => window.print();
 $('saveBtn').onclick = save;
 $('undoBtn').onclick = undoAll;
