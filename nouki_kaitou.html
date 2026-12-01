@@ -199,11 +199,13 @@
     <h1>納期回答</h1><span class="tag">試作</span>
     <div class="src" id="srcInfo"></div>
     <button class="btn ghost" id="reloadBtn" title="工場の計画と FUJIN のデータを読み直す">↻ 読み直す</button>
+    <button class="btn ghost" id="regenBtn" title="RPA専用機に、SMILE の出荷明細・受注明細の出力と出荷実績のファイル（ship_index.json）の作り直しを頼む">🔄 再集計をリクエスト</button>
+    <span id="regenStatus" class="sub"></span>
   </header>
   <div class="tabs" role="tablist">
-    <button role="tab" data-tab="answer" aria-selected="true">① 納期回答（営業）</button>
-    <button role="tab" data-tab="plan" aria-selected="false">② 計画・実績（工場）</button>
-    <button role="tab" data-tab="alloc" aria-selected="false">③ 引き当て（営業・業務）</button>
+    <button role="tab" data-tab="plan" aria-selected="false">① 製造計画・実績</button>
+    <button role="tab" data-tab="answer" aria-selected="true">② 納期回答</button>
+    <button role="tab" data-tab="alloc" aria-selected="false">③ 引き当て</button>
   </div>
   <div id="msg"></div>
   <main id="main">
@@ -225,7 +227,7 @@
         <span id="orderWrap"><span class="lbl" style="margin-left:10px">並び</span><span class="seg" id="orderSeg"><button data-o="item" aria-pressed="true">品目ごと</button><button data-o="proc" aria-pressed="false">工程ごと</button></span></span>
         <span id="spanWrap"><span class="lbl" style="margin-left:10px">期間</span><span class="seg" id="spanSeg"><button data-s="near" aria-pressed="true">先週〜来月末</button><button data-s="all" aria-pressed="false">全部</button></span></span>
       </div>
-      <div class="trial" id="trial"><span class="seg" id="srcSeg"><button data-src="excel">入力：Excel（今）</button><button data-src="html">HTML（試行）</button></span><span id="trialMsg"></span><span id="chgInfo"></span></div>
+      <div class="trial" id="trial"><span class="seg" id="srcSeg" hidden></span><span id="trialMsg"></span><span id="chgInfo"></span></div>
     </div>
     <section id="tab-plan" hidden><div id="planBody"></div></section>
     <section id="tab-alloc" hidden><div id="allocBody"></div></section>
@@ -234,7 +236,8 @@
 
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
-<script src="nouki_kaitou_core.js?v=20261201e"></script>
+<script src="rpa_queue.js"></script>
+<script src="nouki_kaitou_core.js?v=20261202a"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -243,7 +246,8 @@ const PL_DRIVE = 'b!JT-BVyiLrECv-h59BtVoApKOQutjbKlGoUT2oig6LyO5ej8pUQ4QQIYH904C
 const SITE_ID = 'hanaokacorp.sharepoint.com,57813f25-8b28-40ac-affa-1e7d06d56802,eb428e92-6c63-46a9-a144-f6a2283a2f23';  // SharedMasters のあるサイト
 const SCOPES = ['User.Read', 'Files.Read.All', 'Sites.Read.All'];
 const WSCOPES = ['Files.ReadWrite.All'];   // 保存するときだけ（HTML で入れた計画・実績を SharedMasters に書く）
-const KANRI_FILE = 'frame_kanri.json';       // SharedMasters に置く、HTML で入れた工場の計画・実績（福田さん了承の保存先）
+const KANRI_FILE = 'frame_kanri.json';
+const CAL_MAIL = 'company-calendar@hanaoka-corp.co.jp';   // 会社の共通予定表（休日・土曜出社。支払予定の画面と同じ）       // SharedMasters に置く、HTML で入れた工場の計画・実績（福田さん了承の保存先）
 const XLSX_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const $ = id => document.getElementById(id);
@@ -257,7 +261,8 @@ let S = { jd: {}, jdState: '', smDrive: null, FR: null, PL: null, xlMeta: null, 
           grp: '', view: 'day', span: 'near', edits: {}, src: srcPref(), kj: null, xlKanri: null, saving: false, wk: 0, order: 'item', sort: { key: 'ship', dir: 1 }, sheetKind: '' };
 
 /* 工場の計画・実績をどこから読むか：'excel'（今）／'html'（試行。SharedMasters の frame_kanri.json）。見る人ごとの設定 */
-function srcPref() { try { return localStorage.getItem('nouki_src') === 'html' ? 'html' : 'excel'; } catch (e) { return 'excel'; } }
+/* 2026/12/2 から本番：工場の計画・実績は HTML（frame_kanri.json）だけ。Excel は読み込みの元（最初の 1 回）と、休日・フレームの名前の予備 */
+function srcPref() { return 'html'; }
 function setSrc(v) { try { localStorage.setItem('nouki_src', v); } catch (e) {} S.src = v; useKanri(); applyAuto(); afterLoad(); }
 /* ---------- サインインと読み込み ---------- */
 async function init() {
@@ -320,10 +325,74 @@ async function loadAll() {
   ];
   await Promise.all(jobs);
   S.xlKanri = S.FR ? S.FR.kanri : null;
+  if (!S.FR && S.kj) {   // Excel が読めなくても、HTML の保存ファイルがあれば動く
+    S.FR = { dates: [], frames: {}, frameOrder: [], orders: [], ships: [], models: {}, note: '', kanri: null, hol: null };
+    S.errs = S.errs.filter(e => !/フレーム（工場の計画）/.test(e));
+  }
   useKanri();
+  await loadCalendar();
   applyAuto();
   afterLoad();
   if (S.FR && !S.FR.autoOrders) enrichDates(S.FR.orders.map(o => o.no));
+}
+/* 「再集計をリクエスト」：RPA専用機に ship_export（SMILE の出荷明細・受注明細を出力し ship_index.json を作り直す）を頼む。
+   Sales HUB の再集計と同じ仕組み（rpa_queue.js）。終わって ship_index.json が新しくなったら読み直す。
+   注残の元（item_history.json）は FUJIN が 1 日 2 回作るので、新しい受注はそちらの更新で入る */
+const REGEN_JOB = 'ship_export';
+let stopRegen = null;
+async function requestRegen() {
+  if (!confirm('SMILE の最新の出荷・受注で集計し直します（RPA専用機で 10 分前後）。よろしいですか？')) return;
+  const btn = $('regenBtn'), since = Date.now();
+  btn.disabled = true; btn.textContent = '送信中…';
+  try {
+    RpaQueue.init({ getToken: token, getWriteToken: wtoken, driveId: await smDrive() });
+    const req = await RpaQueue.request(REGEN_JOB, { app: '製造・納期確認（外作フレーム）', requestedBy: account ? account.username : '' });
+    watchRegen(req.name, since);
+  } catch (e) { alert('リクエストに失敗しました：' + e.message); btn.disabled = false; btn.textContent = '🔄 再集計をリクエスト'; }
+}
+function watchRegen(name, since) {
+  const btn = $('regenBtn'), st = $('regenStatus'), min = () => Math.floor((Date.now() - since) / 60000);
+  btn.textContent = '⏳ 再集計中…';
+  if (stopRegen) stopRegen();
+  stopRegen = RpaQueue.watch(name, async s => {
+    const warn = RpaQueue.workerWarning(s);
+    if (warn) st.textContent = warn;
+    else if (s.state === 'pending') st.textContent = s.ahead ? `順番待ち（前に${s.ahead}件／${min()}分）` : `RPA専用機の受付待ち（${min()}分）`;
+    else if (s.state === 'running' || s.state === 'unknown') st.textContent = `SMILE 出力・集計中（${min()}分／通常10分前後）`;
+    else if (s.state === 'done') {
+      if (stopRegen) stopRegen(); stopRegen = null;
+      st.textContent = '完了。ファイルの同期を待っています…';
+      const d = await smDrive(), end = Date.now() + 5 * 60 * 1000;
+      while (Date.now() < end) {
+        try { const m = await gget(`/drives/${d}/root:/ship_index.json?$select=lastModifiedDateTime`); if (Date.parse(m.lastModifiedDateTime) > since) break; } catch (e) {}
+        await new Promise(r => setTimeout(r, 15000));
+      }
+      st.textContent = '✅ 再集計しました'; btn.disabled = false; btn.textContent = '🔄 再集計をリクエスト';
+      if (!Object.keys(S.edits).length) loadAll(); else st.textContent += '（入力中のマスがあるので、保存してから「読み直す」を押してください）';
+    } else {
+      if (stopRegen) stopRegen(); stopRegen = null;
+      st.textContent = s.state === 'failed' ? '⚠ 再集計に失敗しました：' + (s.error || '') : '⚠ 時間内に終わりませんでした';
+      btn.disabled = false; btn.textContent = '🔄 再集計をリクエスト';
+    }
+  }, { timeoutMs: 60 * 60 * 1000 });
+}
+/* 会社の共通予定表から休みの日を読む（読めなければ Excel の休日タブ、それも無ければ土日） */
+async function loadCalendar() {
+  const K = S.FR && S.FR.kanri; if (!K || !K.dates.length) return;
+  let tk;
+  try { tk = (await pca.acquireTokenSilent({ scopes: ['Calendars.Read.Shared'], account })).accessToken; } catch (e) { return; }   // 権限が無い人は予備で
+  try {
+    const a = NC.isoDay(K.dates[0]), b = NC.isoDay(K.dates[K.dates.length - 1]);
+    let next = `/users/${CAL_MAIL}/calendarView?startDateTime=${a}T00:00:00&endDateTime=${b}T23:59:59&$select=subject,start,end,isAllDay,isCancelled&$top=500`, evs = [];
+    for (let g = 0; next && g < 20; g++) {
+      const r = await fetch('https://graph.microsoft.com/v1.0' + next, { headers: { Authorization: 'Bearer ' + tk, Prefer: 'outlook.timezone="Tokyo Standard Time"' } });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json(); evs = evs.concat(d.value || []);
+      next = d['@odata.nextLink'] ? d['@odata.nextLink'].replace('https://graph.microsoft.com/v1.0', '') : null;
+    }
+    const list = evs.filter(e => !e.isCancelled).map(e => ({ subject: e.subject, start: e.start && e.start.dateTime, end: e.end && e.end.dateTime, allDay: e.isAllDay }));
+    S.FR.hol = NC.holidaysFromEvents(list, K.dates[0], K.dates[K.dates.length - 1]);
+  } catch (e) { S.errs.push('会社の共通予定表（休日）を読めませんでした。Excel の休日タブ（無ければ土日）で出しています：' + e.message); }
 }
 /* HTML で入れた計画・実績（frame_kanri.json）を読む。まだ無ければ null */
 async function loadKj(d) {
@@ -380,11 +449,12 @@ async function putKj(js, etag) {
 /* 最初の 1 回：Excel の今の計画・実績から frame_kanri.json を作る */
 async function importFromExcel() {
   if (!S.xlKanri || S.saving) return;
-  if (!confirm('Excel の今の計画・実績を、HTML の保存ファイルにコピーします。よろしいですか？')) return;
+  if (!confirm(S.kj ? 'Excel の今の計画・実績で、保存ファイルを作り直します（今の保存ファイルの数字は上書きされます）。よろしいですか？' : 'Excel の今の計画・実績を、HTML の保存ファイルにコピーします。よろしいですか？')) return;
   S.saving = true;
   try {
     const by = account ? (account.name || account.username || '') : '', at = new Date().toISOString();
-    await putKj(NC.kanriToJson(S.xlKanri, { savedAt: at, savedBy: by, log: [{ at, by, kind: 'Excelから作成' }] }), null);
+    const log = (S.kj && S.kj.js.log ? S.kj.js.log.slice(-1500) : []).concat([{ at, by, kind: S.kj ? 'Excelから作り直し' : 'Excelから作成' }]);
+    await putKj(NC.kanriToJson(S.xlKanri, { savedAt: at, savedBy: by, log }), S.kj ? S.kj.etag : null);
     await loadKj(); useKanri(); applyAuto(); afterLoad();
   } catch (e) { alert('作れませんでした：' + e.message); }
   S.saving = false;
@@ -452,11 +522,11 @@ function startSample() {
 function afterLoad() {
   $('msg').innerHTML = S.errs.map(e => `<div class="err">⚠ ${esc(e)}</div>`).join('');
   $('msg').style.display = S.errs.length ? 'block' : 'none';
-  const xl = S.sample ? '見本データ（架空）' : S.src === 'html' && S.kj ? `HTML で入力（試行） 保存 <b>${esc(stamp(S.kj.at))}</b>${S.kj.js.savedBy ? '（' + esc(S.kj.js.savedBy) + '）' : ''}` : S.xlMeta ? `工場の計画 最終更新 <b>${esc(stamp(S.xlMeta.lastModifiedDateTime))}</b>${S.xlMeta.lastModifiedBy && S.xlMeta.lastModifiedBy.user ? '（' + esc(S.xlMeta.lastModifiedBy.user.displayName) + '）' : ''}` : '工場の計画：読めていません';
+  const xl = S.sample ? '見本データ（架空）' : S.src === 'html' && S.kj ? `工場の計画・実績 保存 <b>${esc(stamp(S.kj.at))}</b>${S.kj.js.savedBy ? '（' + esc(S.kj.js.savedBy) + '）' : ''}` : S.xlMeta ? `工場の計画 最終更新 <b>${esc(stamp(S.xlMeta.lastModifiedDateTime))}</b>${S.xlMeta.lastModifiedBy && S.xlMeta.lastModifiedBy.user ? '（' + esc(S.xlMeta.lastModifiedBy.user.displayName) + '）' : ''}` : '工場の計画：読めていません';
   const note = S.sample ? '' : S.FR && S.FR.autoOrders ? `<span>注残 <b>${esc(stamp(S.auto.histAt))}</b> 時点（FUJIN・1日2回自動）</span>${S.auto.ship && S.auto.ship.generatedAt ? `<span>出荷実績 <b>${esc(stamp(S.auto.ship.generatedAt))}</b> 時点（毎時自動）</span>` : ''}<span>起点在庫 ${S.FR.stockSrc && S.FR.stockSrc !== 'file' ? esc(S.FR.stockSrc) + ' 入力' : '工場の計画のファイルから'}</span>` : S.FR && S.FR.note ? `<span>${esc(S.FR.note)}</span>` : '';
   const pl = S.PL ? `FUJIN 基準日 <b>${esc((S.PL.asOf || '').replace(/-/g, '/'))}</b>` : 'FUJIN：読めていません';
   $('srcInfo').innerHTML = `<span>フレーム：${xl}</span>${note}<span>ハンドル・キャスター：${pl}</span>`;
-  $('reloadBtn').style.display = S.sample ? 'none' : '';
+  $('reloadBtn').style.display = S.sample ? 'none' : ''; $('regenBtn').style.display = S.sample ? 'none' : '';
   const list = NC.modelList(S.FR, S.PL);
   $('modelList').innerHTML = list.map(m => `<option value="${esc(m.code)}">${esc(m.name)}</option>`).join('');
   S.edits = {};
@@ -605,10 +675,14 @@ function renderPlan() {
   document.querySelectorAll('#orderSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.o === S.order));
   $('trial').style.display = tab === 'plan' && S.view === 'day' ? '' : 'none';
   updChg();
-  if (!S.FR) { $('planBody').innerHTML = '<div class="card err">工場の計画を読めていません</div>'; $('allocBody').innerHTML = ''; return; }
+  if (!S.FR) { $('planBody').innerHTML = S.errs.length ? '<div class="card err">工場の計画を読めていません</div>' : '<div class="card sub">読み込み中…</div>'; $('allocBody').innerHTML = ''; return; }
   const K = S.FR.kanri;
   if (!K || K.error) $('planBody').innerHTML = `<div class="card"><div class="warn">工場の計画・実績を読めませんでした${K && K.error ? '：' + esc(K.error) : ''}</div></div>`;
-  else $('planBody').innerHTML = S.view === 'month' ? monthHtml(K) : S.view === 'load' ? loadHtml(K) : S.view === 'work' ? workHtml(K) : gridHtml(K);
+  else {
+    const fr = S.FR.frameOrder ? S.FR.frameOrder.filter(f => !S.grp || NC.frameInGroup(f, S.grp)) : [];
+    const chk = S.view !== 'work' && fr.length && S.FR.autoOrders ? factoryCheckHtml(fr) : '';
+    $('planBody').innerHTML = chk + (S.view === 'month' ? monthHtml(K) : S.view === 'load' ? loadHtml(K) : S.view === 'work' ? workHtml(K) : gridHtml(K));
+  }
   $('allocBody').innerHTML = allocHtml();
 }
 function inGrp(item) { return !S.grp || NC.itemGroup(item) === S.grp; }
@@ -618,7 +692,7 @@ function aheadHtml(K) {
     const c = kcalc(x.ri); return { r: x.r, d: c.delay, rp: c.recPlan };
   }).filter(x => x.d);
   const rule = S.src === 'html' && S.kj
-    ? `<div class="sub" style="margin:4px 0">毎日：その日の夜までに実績を入れる。過ぎた日の計画は触らない。遅れたら翌日以降の計画のマスに<b>「+61」</b>（もとの計画があれば「94+61」）と入れる＝挽回分。遅延は挽回分を作り終わると 0 に戻る。先に作ったら先の計画を「42-42」のように減らす</div>`
+    ? `<div class="sub" style="margin:4px 0">毎日：その日の夜までに実績を入れる。過ぎた日の計画は触らない。遅れたら翌日以降の空いている日の計画を<b>増やすだけ</b>（増やした分が自動で挽回分になり、「挽回予定」に出る）。遅延は挽回分を作り終わると 0 に戻る。先に作ったら先の計画を減らす</div>`
     : `<div class="sub" style="margin:4px 0">毎日：その日の夜までに実績を入れる。<b>計画は触らない</b>。遅れは空いている日に多めに作って実績を入れる（遅れの数は作り終わるまで出る）。先に作った分は、先の計画から自動で引いて引き当てしている</div>`;
   const late = list.filter(x => x.d < 0), ah = list.filter(x => x.d > 0);
   return rule + (late.length ? `<div class="warn"><b>遅れている工程</b><br>${late.map(x => `${esc(x.r.item)} ${esc(x.r.proc)}：遅れ <b>${fmt(-x.d)}</b> 枚${x.rp > 0 ? `（挽回予定 ${fmt(x.rp)}${x.rp >= -x.d ? ' ✓' : '・あと ' + fmt(-x.d - x.rp)}）` : '（挽回の計画なし）'}`).join('　／　')}</div>` : '') +
@@ -761,24 +835,45 @@ function monthHtml(K) {
   return `<div class="card"><div class="hd"><b>月別の計画・実績</b><span class="sub">当月着地＝今月の昨日までの実績＋今日からの計画。0 は空欄</span></div>
     <div class="scroll" style="margin-top:8px"><table class="mt"><thead>${head}</thead><tbody>${body}</tbody></table></div></div>`;
 }
-function shortHtml(frames) {
+/* 確認すること：フレームごとに、今の計画のままで注残を出せるか */
+function shortInfo(frames) {
   const F = S.FR;
-  const info = frames.map(fn => {
+  return frames.map(fn => {
     const f = F.frames[fn], x = NC.frameShort(F, fn, S.today), late = lateOrders(fn);
     const ord = F.orders.filter(o => o.frame === fn).reduce((s, o) => s + (o.need != null ? o.need : o.qty * o.per), 0);
     return { fn, f, x, late, ord, atp: NC.frameInfo(F, fn, S.today).avail, fs: fujinStock(fn) };
   });
+}
+/* 工場向け：計画が足りないフレームと、増やす枚数（①製造計画・実績と③引き当ての両方に出す） */
+function factoryCheckHtml(frames) {
+  const info = shortInfo(frames);
   const bad = info.filter(i => i.x.short).sort((a, b) => (a.x.first.date || 9e15) - (b.x.first.date || 9e15));
   const ok = info.filter(i => !i.x.short);
   const card = i => `<div class="sc bad">
       <div class="sc-h"><b>${esc(i.fn)}</b><span class="sc-tag">計画が足りない</span></div>
       <div class="sc-big">${i.x.first.date ? md(i.x.first.date) : esc(i.x.first.label)} から出せない注残</div>
-      <div class="sc-ask">工場に：全周ゴムを <b>${fmt(i.x.short)}枚</b> 増やす</div>
-      <div class="sc-s">注残 ${fmt(i.ord)}枚${i.late.length ? `・<span class="act">期限切れ ${i.late.length}件</span>` : ''}・実棚 ${i.f.stock0 == null ? '未入力' : fmt(i.f.stock0)}${i.f.start ? `（${mdS(i.f.start)}）` : ''}${i.fs != null ? `・FUJIN在庫 ${fmt(i.fs)}` : ''}</div></div>`;
-  return `<div class="card"><div class="hd"><b>確認すること（今の計画のままだと）</b><span class="sub">早く足りなくなる順。カードの見かた：いつから出せないか → 工場にお願いすること</span></div>
-    ${bad.length ? `<div class="scs">${bad.map(card).join('')}</div>` : '<div class="big ok" style="font-size:16px">どのフレームも、注残は全部出せる見込みです</div>'}
-    ${ok.length ? `<div class="sc-ok">注残を全部出せる見込み：${ok.map(i => `<b>${esc(i.fn)}</b>（あと ${fmt(i.atp)}枚${i.late.length ? `・期限切れ ${i.late.length}件` : ''}）`).join('　')}</div>` : ''}
-    <div class="legend"><span><b>出せない注残</b>＝その日の見込み在庫がマイナス（出荷予定のうち出せないものがある）</span><span><b>◯枚増やす</b>＝新規で出せる枚数のマイナス分。これだけ計画を増やすと、注残を全部出せる</span><span>実棚は数えた数をチャットで Claude に伝えると入ります</span></div></div>`;
+      <div class="sc-ask">全周ゴムの計画を <b>${fmt(i.x.short)}枚</b> 増やす</div>
+      <div class="sc-s">注残 ${fmt(i.ord)}枚・実棚 ${i.f.stock0 == null ? '未入力' : fmt(i.f.stock0)}${i.f.start ? `（${mdS(i.f.start)}）` : ''}${i.fs != null ? `・FUJIN在庫 ${fmt(i.fs)}` : ''}</div></div>`;
+  return `<div class="card"><div class="hd"><b>工場の確認すること：計画を増やしてほしいフレーム</b><span class="sub">早く足りなくなる順。この枚数だけ全周ゴムの計画を増やすと、注残を全部出せる</span></div>
+    ${bad.length ? `<div class="scs">${bad.map(card).join('')}</div>` : '<div class="big ok" style="font-size:16px">どのフレームも、今の計画で注残を全部出せる見込みです</div>'}
+    ${ok.length && bad.length ? `<div class="sc-ok">今の計画で足りている：${ok.map(i => `<b>${esc(i.fn)}</b>（あと ${fmt(i.atp)}枚）`).join('　')}</div>` : ''}</div>`;
+}
+/* 営業・業務センター向け：出荷予定日に出せない注残と、出荷予定日を過ぎた注残 */
+function salesCheckHtml(frames) {
+  const info = shortInfo(frames);
+  const items = [];
+  info.forEach(i => {
+    if (i.x.short && i.x.first.date) items.push(`<div class="sc bad"><div class="sc-h"><b>${esc(i.fn)}</b><span class="sc-tag">出荷できない日がある</span></div>
+      <div class="sc-big"><span class="clk" data-od="${esc(i.fn)}|${iso(i.x.first.date)}" style="cursor:pointer;text-decoration:underline dotted">${md(i.x.first.date)}</span> の出荷予定から出せないものがある</div>
+      <div class="sc-ask">いちばん多いときで ${fmt(i.x.short)}枚足りない。お客さまへの納期の確認・調整を</div></div>`);
+    else if (i.x.short) items.push(`<div class="sc bad"><div class="sc-h"><b>${esc(i.fn)}</b><span class="sc-tag">出荷できない注残がある</span></div><div class="sc-big">${esc(i.x.first.label || '')} の出荷予定から出せないものがある</div></div>`);
+    if (i.late.length) items.push(`<div class="sc"><div class="sc-h"><b>${esc(i.fn)}</b><span class="sc-tag" style="background:var(--amber-soft);color:var(--amber)">注残が残っている</span></div>
+      <div class="sc-big"><span class="clk" data-late="${esc(i.fn)}" style="cursor:pointer;text-decoration:underline dotted">出荷予定日を過ぎた注残 ${i.late.length}件</span></div>
+      <div class="sc-ask">出荷済みで SMILE の処理が残っていないか、出荷予定日の入れ直しが要らないかを確認</div></div>`);
+  });
+  return `<div class="card"><div class="hd"><b>営業・業務センターの確認すること</b><span class="sub">青い下線をクリックすると注残の明細が出ます</span></div>
+    ${items.length ? `<div class="scs">${items.join('')}</div>` : '<div class="big ok" style="font-size:16px">出荷予定日に出せない注残・残っている注残はありません</div>'}
+    <div class="legend"><span><b>出荷できない日</b>＝その日の見込み在庫がマイナス（出荷予定のうち出せないものがある）</span><span><b>注残が残っている</b>＝出荷予定日を過ぎてもまだ出荷になっていない注残</span><span>実棚は数えた数をチャットで Claude に伝えると入ります</span></div></div>`;
 }
 function allocHtml() {
   if (!S.FR) return '';
@@ -811,7 +906,7 @@ function allocHtml() {
       }).join('') + (showAfter ? `<td class="c${(k === 'stk' || k === 'atp') && aft < 0 ? ' mneg' : ''}">${aft == null || aft === 0 && !k ? '' : fmt(aft)}</td>` : '') + '</tr>';
     });
   });
-  return shortHtml(frames) + `<div class="card"><div class="hd"><b>引き当て（全周ゴムのあとのフレーム）</b><span class="sub">注残・出荷実績の数字をクリックすると明細が出ます</span></div>
+  return factoryCheckHtml(frames) + salesCheckHtml(frames) + `<div class="card"><div class="hd"><b>引き当て（全周ゴムのあとのフレーム）</b><span class="sub">注残・出荷実績の数字をクリックすると明細が出ます</span></div>
     <div class="kgwrap" style="margin-top:8px"><table class="kg"><thead>${head}</thead><tbody>${body}</tbody></table></div>
     <div class="legend"><span><i style="background:var(--red-soft)"></i><b style="color:var(--red-ink)">赤字の注残</b>＝出荷予定日を過ぎてまだ出ていない（見込み在庫では今日の時点で引いている）</span>
     <span><i style="box-shadow:inset 0 0 0 2px var(--red)"></i>赤枠＝見込み在庫が最初にマイナスになる日</span>
@@ -822,21 +917,34 @@ function updChg() {
   document.querySelectorAll('#srcSeg [data-src]').forEach(b => b.setAttribute('aria-pressed', b.dataset.src === S.src));
   $('trialMsg').innerHTML = S.sample ? '見本データです（保存されません）' : !html
     ? 'Excel の数字を出しています。ここでマスを変えても<b>保存されません</b>（試すだけ）'
-    : S.kj ? '試行中：工場はまだ Excel。ここで入れた数字は SharedMasters に保存されます。計画のマスに「94+61」と入れると、＋の後ろが<b>挽回分</b>（遅延から外して数える）'
-    : 'HTML の保存ファイルがまだありません <button class="btn" id="kjImport">Excel の今の数字から作る</button>';
+    : S.kj ? 'ここで入れた計画・実績は<b>「保存する」</b>で保存されます（Excel は使いません）。遅れている工程で今日から先の計画を増やすと、増やした分は自動で<b>挽回分</b>になる（マスが青・「50+100」の形で出る）'
+    : '保存ファイルがまだありません（本番の初日だけ） <button class="btn" id="kjImport">Excel の今の数字から作る</button>';
+  if (S.kj && !S.sample && /reimport/.test(location.search) && S.xlKanri) $('trialMsg').innerHTML += ' <button class="btn ghost" id="kjImport">Excel の今の数字で作り直す（上書き）</button>';   // 切り替えの日だけ（URL に ?reimport を付けたとき）
   if ($('kjImport')) $('kjImport').onclick = importFromExcel;
   $('chgInfo').innerHTML = n ? `<b>${n}マス</b>変えています ${canSave ? `<button class="btn" id="chgSave"${S.saving ? ' disabled' : ''}>${S.saving ? '保存中…' : '保存する'}</button>` : ''} <button class="linkbtn" id="chgReset">元に戻す</button>` : '';
   if (n) { $('chgReset').onclick = () => { S.edits = {}; renderPlan(); }; if ($('chgSave')) $('chgSave').onclick = saveKanri; }
 }
+function K_isFuture(di) { return S.FR.kanri.dates[di] >= day0(S.today); }
 function onEdit(e) {
   const inp = e.target.closest('input[data-k]'); if (!inp) return;
   const key = inp.dataset.k, [ri, k, di] = key.split(':'), r = S.FR.kanri.rows[+ri];
   const raw = inp.value.normalize('NFKC').trim();
   if (k === 'p') {
-    const v = NC.parsePlanCell(raw);
+    let v = NC.parsePlanCell(raw);
     inp.parentElement.classList.toggle('bad', v === undefined);
     if (v === undefined) return;                                   // 打ちかけ（「94+」など）は待つ
     const ot = r.plan[+di], orc = r.rec ? r.rec[+di] : null;
+    /* ＋−を書かずに数字だけ入れたとき：今日から先の計画を増やした分は、まだ挽回の計画が無い遅れの分まで「挽回分」として数える
+       （先に作った工程で減らしたときは、その分を先行分の調整として数える）。工場は普通に数字を入れるだけでよい */
+    if (v && !/[+\-ー−–]/.test(raw) && K_isFuture(+di)) {
+      S.edits[key] = { total: ot == null ? 0 : ot, rec: orc };      // このマスを元のままにして、残りの遅れ・先行を見る
+      const c0 = kcalc(+ri), diff = v.total - (ot || 0);
+      let add = 0;
+      if (diff > 0) add = Math.min(diff, Math.max(0, -c0.delay - Math.max(0, c0.recPlan)));
+      else if (diff < 0) add = -Math.min(-diff, Math.max(0, c0.delay + Math.min(0, c0.recPlan)));
+      const rc = (orc || 0) + add;
+      v = { total: v.total, rec: rc || null };
+    }
     if ((v == null && ot == null) || (v && v.total === ot && (v.rec || null) === (orc || null))) delete S.edits[key]; else S.edits[key] = v;
     inp.parentElement.classList.toggle('rec', !!(v && v.rec));
   } else {
@@ -877,6 +985,10 @@ $('orderSeg').onclick = e => { const b = e.target.closest('[data-o]'); if (b) { 
 $('viewSeg').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { S.view = b.dataset.v; renderPlan(); } };
 $('spanSeg').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { S.span = b.dataset.s; renderPlan(); } };
 $('planBody').addEventListener('input', onEdit);
+$('planBody').addEventListener('change', e => {   // 入れ終わったら「0+100」のように挽回分が分かる形で見せる
+  const inp = e.target.closest('input[data-k*=":p:"]'); if (!inp) return;
+  const [ri, , di] = inp.dataset.k.split(':'); inp.value = NC.planText(kval(+ri, 'p', +di), krec(+ri, +di));
+});
 $('srcSeg').onclick = e => { const b = e.target.closest('[data-src]'); if (b && b.dataset.src !== S.src) { if (Object.keys(S.edits).length && !confirm('変えたマスは消えます。切り替えますか？')) return; setSrc(b.dataset.src); } };
 window.addEventListener('beforeunload', e => { if (S.src === 'html' && Object.keys(S.edits).length) { e.preventDefault(); e.returnValue = ''; } });
 $('planBody').addEventListener('click', e => {
@@ -903,6 +1015,8 @@ $('allocBody').onclick = e => {
   if (c) { const [fn, d] = c.dataset.od.split('|'); const list = S.FR.orders.filter(o => o.frame === fn && iso(o.ship) === d);
     showOrders({ label: `${fn}・${d.slice(5).replace('-', '/')} 出荷予定${d < iso(S.today) ? '（期限切れ）' : ''}`, orders: list }); }
   if (f) { const fn = f.dataset.fo; showOrders({ label: 'フレーム ' + fn, orders: S.FR.orders.filter(o => o.frame === fn) }); }
+  const lt = e.target.closest('[data-late]');
+  if (lt) { const fn = lt.dataset.late; showOrders({ label: `${fn}・出荷予定日を過ぎた注残`, orders: lateOrders(fn) }); }
   const sd = e.target.closest('[data-sd]');
   if (sd) { const [fn, d] = sd.dataset.sd.split('|'); showShips({ label: `${fn}・${d.slice(5).replace('-', '/')}`, ships: (S.FR.ships || []).filter(o => o.frame === fn && iso(o.ship) === d) }); }
 };
@@ -915,7 +1029,9 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => setTab(
 $('sClose').onclick = () => $('sheet').classList.remove('on');
 $('sheet').onclick = e => { if (e.target.id === 'sheet') $('sheet').classList.remove('on'); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $('sheet').classList.remove('on'); });
-$('reloadBtn').onclick = () => loadAll();
+$('reloadBtn').onclick = () => { if (Object.keys(S.edits).length && !confirm('保存していないマスは消えます。読み直しますか？')) return; loadAll(); };
+$('regenBtn').onclick = requestRegen;
+setTab('plan');
 init();
 </script>
 </body>
