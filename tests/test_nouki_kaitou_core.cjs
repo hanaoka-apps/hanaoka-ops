@@ -207,11 +207,13 @@ const kp = nul(), ka = nul(); kp[3] = 30; ka[0] = 2;
 const KAN = { dates: kd, rows: [{ item: 'DA', proc: '全周ゴム', plan: kp, act: ka }], items: ['DA'] };
 const AL = C.buildAlloc(KAN, [{ name: 'DA', start: new Date(2026, 10, 28), stock: 10 }], D, new Date(2026, 10, 30));
 const fa = AL.frames.DA;
-// 11/28：10＋2−4＝8、11/29：8、11/30（今日）：今日出た1と期限切れ3を引く 8−1−3＝4、12/1：＋30＝34、12/2：−20＝14 … 1月以降 −7 → 7
-assert.deepEqual(fa.stock.slice(0, 5), [8, 8, 4, 34, 14]);
+// 11/28：10＋2−4＝8、11/29：8、11/30（今日）：今日出た1と期限切れ3を引く 8−1−3＝4、
+// 12/1：計画30 から先に作った2を引いて ＋28＝32、12/2：−20＝12 … 1月以降 −7 → 5
+assert.deepEqual(fa.stock.slice(0, 5), [8, 8, 4, 32, 12]);
+assert.equal(fa.ahead, 2); assert.equal(fa.make[3], 28);
 assert.equal(fa.order[0], 3);                          // 期限切れは元の出荷予定日（表の最初の日）に出す
-assert.equal(fa.after.order, 7); assert.equal(fa.after.stock, 7);
-assert.equal(fa.atp[2], 4); assert.equal(fa.atp[4], 7);
+assert.equal(fa.after.order, 7); assert.equal(fa.after.stock, 5);
+assert.equal(fa.atp[2], 4); assert.equal(fa.atp[4], 5);
 assert.equal(AL.models.DAT2.frames[0].per, 2);
 assert.deepEqual(C.parseStockCfg({ frames: [{ name: 'DA', start: '2026-11-28', stock: 139 }] })[0].stock, 139);
 // 出荷実績は ship_index.json（毎時）から。注残を作った日以降に出た分は注残からも引く（二重に引かない）

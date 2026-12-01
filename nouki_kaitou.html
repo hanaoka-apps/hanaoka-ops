@@ -224,7 +224,7 @@
         <span id="orderWrap"><span class="lbl" style="margin-left:10px">並び</span><span class="seg" id="orderSeg"><button data-o="item" aria-pressed="true">品目ごと</button><button data-o="proc" aria-pressed="false">工程ごと</button></span></span>
         <span id="spanWrap"><span class="lbl" style="margin-left:10px">期間</span><span class="seg" id="spanSeg"><button data-s="near" aria-pressed="true">先週〜来月末</button><button data-s="all" aria-pressed="false">全部</button></span></span>
       </div>
-      <div class="trial" id="trial">試作です。計画・実績のマスに数字を入れられますが、<b>保存はされません</b>（今は試作。正式な入力の場所は別途お知らせします）。入れた数字で着地・前日の差がどう変わるかを試せます。<span id="chgInfo"></span></div>
+      <div class="trial" id="trial">試作です。計画・実績のマスに数字を入れられますが、<b>保存はされません</b>（今は試作。正式な入力の場所は別途お知らせします）。入れた数字で着地・遅延がどう変わるかを試せます。<span id="chgInfo"></span></div>
     </div>
     <section id="tab-plan" hidden><div id="planBody"></div></section>
     <section id="tab-alloc" hidden><div id="allocBody"></div></section>
@@ -233,7 +233,7 @@
 
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
-<script src="nouki_kaitou_core.js?v=20261201b"></script>
+<script src="nouki_kaitou_core.js?v=20261201c"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -503,10 +503,8 @@ function span(dates) {
   let to = dates.findIndex(d => d > endD); if (to < 0) to = dates.length;
   return [Math.max(0, T - 7), to];
 }
-/* 前の出勤日の差のマス：遅れ→先の空いている日に足す／先行→先の計画を減らす／未入力 */
-const prevCell = pv => !pv ? '' : pv.missing ? '<span class="neg2">未入力</span>' :
-  pv.diff < 0 ? `<span class="neg2">遅れ${fmt(-pv.diff)}</span><small>→足す</small>` : pv.diff > 0 ? `<span class="pos">先行${fmt(pv.diff)}</span><small>→減らす</small>` : '';
-function prevDay(K) { const T0 = day0(S.today); for (let i = K.dates.length - 1; i >= 0; i--) if (K.dates[i] < T0 && !NC.isOff(S.FR.hol, K.dates[i])) return K.dates[i]; return null; }
+/* 遅延（表の始めからの通し）のマス。工場は計画を触らず、遅れは空いている日に多めに作って実績を入れる → 作り終わるまで出る */
+const delayCell = v => v < 0 ? `<span class="neg2">遅れ${fmt(-v)}</span>` : v > 0 ? `<span class="pos">先行${fmt(v)}</span>` : '';
 const sgn = v => v > 0 ? `<span class="pos">+${fmt(v)}</span>` : v < 0 ? `<span class="neg2">${fmt(v)}</span>` : '0';
 function dayCls(d) { const T0 = day0(S.today); return (NC.isOff(S.FR.hol, d) ? 'off ' : '') + (d.getTime() === T0.getTime() ? 'tod ' : ''); }
 function renderPlan() {
@@ -529,21 +527,20 @@ function renderPlan() {
   $('allocBody').innerHTML = allocHtml();
 }
 function inGrp(item) { return !S.grp || NC.itemGroup(item) === S.grp; }
-/* 前の出勤日に計画とずれた工程の知らせ。過ぎた日の計画は触らず、今日から先の計画で直してもらう */
+/* 遅れ・先行のある工程の知らせと、毎日の手順 */
 function aheadHtml(K) {
-  const pd = prevDay(K);
   const list = K.rows.map((r, ri) => ({ r, ri })).filter(x => inGrp(x.r.item)).map(x => {
-    const { p, a } = krow(x.ri); return { r: x.r, pv: NC.kanriCalc(K.dates, p, a, S.today, S.FR.hol).prev };
-  }).filter(x => x.pv && (x.pv.diff || x.pv.missing));
-  const rule = `<div class="sub" style="margin:4px 0">毎日：実績を入れる → 翌朝「前日の差」を見る → 遅れは先の空いている日に足す／先行は先の計画を減らす（過ぎた日の計画は触らない）。取り戻せないときは無理な計画を入れずに連絡</div>`;
-  if (!list.length) return rule;
-  return rule + `<div class="warn"><b>${pd ? mdS(pd) : '前の出勤日'}に計画とずれた工程があります。</b>今日から先の計画を直してください<br>` +
-    list.map(x => `${esc(x.r.item)} ${esc(x.r.proc)}：${x.pv.missing ? '実績が未入力' : x.pv.diff < 0 ? '遅れ <b>' + fmt(-x.pv.diff) + '</b> 枚 → 足す' : '先行 <b>' + fmt(x.pv.diff) + '</b> 枚 → 減らす'}`).join('　／　') + '</div>';
+    const { p, a } = krow(x.ri); return { r: x.r, d: NC.kanriCalc(K.dates, p, a, S.today, S.FR.hol).delay };
+  }).filter(x => x.d);
+  const rule = `<div class="sub" style="margin:4px 0">毎日：その日の夜までに実績を入れる。<b>計画は触らない</b>。遅れは空いている日に多めに作って実績を入れる（遅れの数は作り終わるまで出る）。先に作った分は、先の計画から自動で引いて引き当てしている</div>`;
+  const late = list.filter(x => x.d < 0), ah = list.filter(x => x.d > 0);
+  return rule + (late.length ? `<div class="warn"><b>遅れている工程</b>（空いている日に多めに作る）<br>${late.map(x => `${esc(x.r.item)} ${esc(x.r.proc)}：遅れ <b>${fmt(-x.d)}</b> 枚`).join('　／　')}</div>` : '') +
+    (ah.length ? `<div class="sub" style="margin:4px 0">先に作った工程：${ah.map(x => `${esc(x.r.item)} ${esc(x.r.proc)} ${fmt(x.d)}`).join('、')}</div>` : '');
 }
 function gridHtml(K) {
   const [from, to] = span(K.dates), ds = K.dates.slice(from, to), t = S.today, y = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1);
   const nm = (t.getMonth() + 1) % 12 + 1;
-  const head = `<tr><th class="fx f1">品目</th><th class="fx f2">工程</th><th class="fx f3">区分</th><th class="fx f4">${t.getMonth() + 1}月<br>着地</th><th class="fx f5">${nm}月<br>計画</th><th class="fx f6">前日の差<br>${prevDay(K) ? mdS(prevDay(K)) : ''}</th>` +
+  const head = `<tr><th class="fx f1">品目</th><th class="fx f2">工程</th><th class="fx f3">区分</th><th class="fx f4">${t.getMonth() + 1}月<br>着地</th><th class="fx f5">${nm}月<br>計画</th><th class="fx f6">遅延（通し）<br>${mdS(y)}時点</th>` +
     ds.map(d => `<th class="${dayCls(d)}">${mdS(d)}<br>${WD[d.getDay()]}</th>`).join('') + '</tr>';
   let prev = '', body = '';
   const T0 = day0(t), byProc = S.order === 'proc';
@@ -562,13 +559,13 @@ function gridHtml(K) {
     body += `<tr class="pl${ng}"><td class="fx f1">${esc(r.item)}</td><td class="fx f2" title="${esc(r.note)}">${esc(r.proc)}</td><td class="fx f3">計画</td>` +
       `<td class="fx f4" id="ld-${ri}">${fmt(c.land)}</td><td class="fx f5" id="nx-${ri}">${c.next ? fmt(c.next) : ''}</td><td class="fx f6"></td>${ds.map((d, i) => cell('p', i)).join('')}</tr>`;
     body += `<tr class="ac"><td class="fx f1">${esc(r.item)}</td><td class="fx f2">${esc(r.proc)}</td><td class="fx f3">実績</td><td class="fx f4"></td><td class="fx f5"></td>` +
-      `<td class="fx f6" id="dl-${ri}">${prevCell(c.prev)}</td>${ds.map((d, i) => cell('a', i)).join('')}</tr>`;
+      `<td class="fx f6" id="dl-${ri}">${delayCell(c.delay)}</td>${ds.map((d, i) => cell('a', i)).join('')}</tr>`;
   });
   return `<div class="card"><div class="hd"><b>計画・実績（工程ごと）</b><span class="sub">上の行が計画、下の行（黄色）が実績${byProc ? '。紺の行＝その工程の1日の合計（黄色の「なし」＝空いている日。そこに計画を入れられる）' : ''}</span></div>
     <div id="aheadBox">${aheadHtml(K)}</div>
     <div class="kgwrap" style="margin-top:8px"><table class="kg"><thead>${head}</thead><tbody>${body || '<tr><td class="c">この品目の行がありません</td></tr>'}</tbody></table></div>
     <div class="legend"><span><i style="background:var(--red-soft)"></i>計画があるのに実績が未入力（昨日まで）</span><span><i style="background:#eceef4"></i>休み（会社カレンダー）</span><span><i style="background:var(--orange)"></i>今日</span><span><i style="background:var(--cyan-soft)"></i>ここで変えたマス（保存されない）</span>
-    <span>着地＝今月の実績＋今月の残りの計画。前日の差＝前の出勤日の実績−計画（遅れ→先の空いている日に足す／先行→先の計画を減らす）</span></div></div>`;
+    <span>着地＝今月の実績＋今月の残りの計画。遅延＝昨日までの実績−計画（表の始めからの通し。遅れは作り終わるまで出る）</span></div></div>`;
 }
 /* 工程の合計の行（並び：工程ごと）。空いている日（出勤日で 0）は黄色、多い日（1日平均の1.5倍超）は赤 */
 function procDayTotals(K, proc) {
@@ -637,7 +634,7 @@ function weekDays() {
 function workHtml(K) {
   const days = weekDays(), idx = {}; K.dates.forEach((d, i) => idx[NC.isoDay(d)] = i);
   if (!days.length) return '<div class="card sub">この週は出勤日がありません</div>';
-  const head = `<tr><th style="width:110px">工程</th>${days.map(d => `<th>${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）</th>`).join('')}</tr>`;
+  const head = `<tr><th style="width:110px">工程</th><th style="width:120px">遅れ分<br><small>空いている日に</small></th>${days.map(d => `<th>${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）</th>`).join('')}</tr>`;
   let body = '';
   procList(K).forEach(pr => {
     const rows = K.rows.map((r, ri) => ({ r, ri })).filter(x => x.r.proc === pr && inGrp(x.r.item));
@@ -646,13 +643,15 @@ function workHtml(K) {
       const ls = i == null ? [] : rows.map(x => ({ item: x.r.item, q: krow(x.ri).p[i] })).filter(x => x.q);
       return ls.length ? `<td>${ls.map(x => `<div class="wl"><b>${esc(x.item)}</b><span class="q">${fmt(x.q)}</span><span class="box" title="できた数を書く"></span></div>`).join('')}</td>` : '<td class="none">—</td>';
     });
-    body += `<tr><td class="pr">${esc(pr)}</td>${cells.join('')}</tr>`;
+    const late = rows.map(x => { const { p, a } = krow(x.ri); return { item: x.r.item, d: NC.kanriCalc(K.dates, p, a, S.today, S.FR.hol).delay }; }).filter(x => x.d < 0);
+    const lateTd = late.length ? `<td>${late.map(x => `<div class="wl"><b>${esc(x.item)}</b><span class="q">${fmt(-x.d)}</span><span class="box" title="できた数を書く"></span></div>`).join('')}</td>` : '<td class="none">—</td>';
+    body += `<tr><td class="pr">${esc(pr)}</td>${lateTd}${cells.join('')}</tr>`;
   });
   const a = days[0], b = days[days.length - 1];
   return `<div class="card noprint"><div class="bar">
       <button class="btn ghost" data-wk="-1">◀ 前の週</button><button class="btn ghost" data-wk="0">今週</button><button class="btn ghost" data-wk="1">次の週 ▶</button>
       <button class="btn" id="printBtn" style="margin-left:auto">🖨 印刷（A3 横）</button></div>
-      <div class="sub" style="margin-top:6px">品目を選ぶと、その品目だけの作業指示になります（上の「品目」）。数字は工場の計画（②の日ごとで変えた数字も入る）。□ は、作業した人ができた数を書く欄。</div></div>
+      <div class="sub" style="margin-top:6px">品目を選ぶと、その品目だけの作業指示になります（上の「品目」）。数字は工場の計画（②の日ごとで変えた数字も入る）。「遅れ分」は昨日までに遅れている枚数（空いている日に多めに作る）。□ は、作業した人ができた数を書く欄。</div></div>
     <div class="card" id="printArea">
       <div class="wsHead"><h2>作業指示　${a.getMonth() + 1}/${a.getDate()}（${WD[a.getDay()]}）〜 ${b.getMonth() + 1}/${b.getDate()}（${WD[b.getDay()]}）${S.grp ? '　' + esc(S.grp) : ''}</h2>
         <span class="sub">外作フレーム　工程ごとに、どの品目を何枚やるか（数字＝やる枚数、□＝できた数を書く）　印刷 ${S.today.getMonth() + 1}/${S.today.getDate()}</span></div>
@@ -744,7 +743,7 @@ function onEdit(e) {
   if (v === orig || (v == null && orig == null)) delete S.edits[key]; else S.edits[key] = v;
   inp.parentElement.classList.toggle('chg', key in S.edits);
   const { p, a } = krow(+ri), c = NC.kanriCalc(S.FR.kanri.dates, p, a, S.today, S.FR.hol);
-  $('ld-' + ri).textContent = fmt(c.land); $('nx-' + ri).textContent = c.next ? fmt(c.next) : ''; $('dl-' + ri).innerHTML = prevCell(c.prev);
+  $('ld-' + ri).textContent = fmt(c.land); $('nx-' + ri).textContent = c.next ? fmt(c.next) : ''; $('dl-' + ri).innerHTML = delayCell(c.delay);
   if ($('aheadBox')) $('aheadBox').innerHTML = aheadHtml(S.FR.kanri);
   const actTd = document.querySelector(`input[data-k="${ri}:a:${di}"]`);
   if (actTd) { const td = actTd.parentElement; td.classList.remove('miss', 'short'); const st = NC.actState(S.FR.kanri.dates[+di], p[+di], a[+di], S.today); if (st) td.classList.add(st); }
