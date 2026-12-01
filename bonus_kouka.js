@@ -99,10 +99,10 @@
     new Set(Object.keys(a).concat(Object.keys(b))).forEach(pk => {
       const x = a[pk], y = b[pk];
       const name = (y || x).氏名 || pk;
-      if (!x) out.push({ 人のキー: pk, 氏名: name, 内容: '新しく入った（部門評価 ' + (y.部門評価 || '—') + '）' });
+      if (!x) out.push({ 人のキー: pk, 氏名: name, 内容: '新しく入った（考課の結果 ' + (y.部門評価 || '—') + '）' });
       else if (!y) out.push({ 人のキー: pk, 氏名: name, 内容: '考課アプリからなくなった' });
-      else if (x.部門評価 !== y.部門評価) out.push({ 人のキー: pk, 氏名: name, 内容: '部門評価 ' + (x.部門評価 || '—') + ' → ' + (y.部門評価 || '—') });
-      else if (!same(x, y)) out.push({ 人のキー: pk, 氏名: name, 内容: '点数かコメントが変わった（部門評価は同じ）' });
+      else if (x.部門評価 !== y.部門評価) out.push({ 人のキー: pk, 氏名: name, 内容: '考課の結果 ' + (x.部門評価 || '—') + ' → ' + (y.部門評価 || '—') });
+      else if (!same(x, y)) out.push({ 人のキー: pk, 氏名: name, 内容: '点数かコメントが変わった（考課の結果は同じ）' });
     });
     return out;
   }
@@ -137,7 +137,7 @@
   function stagesView(k) {
     if (!k) return [];
     if (Array.isArray(k.段階)) return k.段階;
-    const out = STAGES.map((lab, s) => ({ 段階: lab, 評定者: (k.評定者 || [])[s] || '', 状態: (k.総点 || [])[s] ? '提出済み' : '未入力',
+    const out = STAGES.map((lab, s) => ({ 段階: lab, 評定者: txt((k.評定者 || [])[s]), 状態: (k.総点 || [])[s] ? '提出済み' : '未入力',
       総点: (k.総点 || [])[s] || null, ランク: k[lab] || null, 良かった点: '', 改善点: '', 特記事項: '', 項目コメント: [], その他: [] }));
     const idx = lab => { const m = /(一|二|三)/.exec(String(lab || '')); return m ? '一二三'.indexOf(m[1]) : -1; };
     Object.entries(k.コメント || {}).forEach(([lab, lst]) => (lst || []).forEach(c => {
@@ -152,7 +152,7 @@
     }));
     // エクセルの考課は、点かコメントがあれば「書いた段」として出す（三次はコメントだけのことがある）
     out.forEach(s => { if (s.良かった点 || s.改善点 || s.その他.length) s.状態 = '提出済み'; });
-    return out.filter(s => s.総点 || s.良かった点 || s.改善点 || s.その他.length || s.評定者);
+    return out.filter(s => s.総点 || s.良かった点 || s.改善点 || s.その他.length);
   }
 
   /* 進み具合を出すか：考課アプリでまだ出ていない段があるとき。
