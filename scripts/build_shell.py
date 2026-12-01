@@ -22,6 +22,14 @@ from __future__ import annotations
 from pathlib import Path
 from datetime import datetime, date
 
+# GitHub Actions のコンピューターの時計は世界標準時。日付・時刻は日本時間で作る（2026-12-01）。
+# 世界標準時のままだと、ヘッダーの「データ基準日」「統合版生成」が9時間前の時刻になっていた。
+# （手元の Windows はもともと日本時間なので何もしない）
+import os as _os, time as _time
+_os.environ["TZ"] = "Asia/Tokyo"
+if hasattr(_time, "tzset"):
+    _time.tzset()
+
 ROOT = Path(__file__).resolve().parent
 if ROOT.name == "scripts":
     ROOT = ROOT.parent
