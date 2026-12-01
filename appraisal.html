@@ -147,7 +147,7 @@ td.fcnt{white-space:nowrap}
 <script src="org_grade_core.js?v=20261130"></script>
 <script src="appraisal_core.js?v=20261201d"></script>
 <script src="appraisal_store.js?v=20261130o"></script>
-<script src="appraisal_admin.js?v=20261130o"></script>
+<script src="appraisal_admin.js?v=20261201a"></script>
 <script>
 /* 人事考課（評価の入力・事前準備・設定）。最終評価・賞与の計算は賞与の画面（payroll_bonus.html）で行う。
    ★画面に実データは書かない。データはすべて SharePoint のリストから、サインインした人の権限で読む。 */
@@ -802,7 +802,9 @@ function bindPrep() {
     say('名簿を読んでいます…');
     const json = await STORE.payrollFile('賞与/' + season + '/対象者.json');
     if (!json) throw new Error('この回の名簿（対象者.json）が見つかりません');
-    const r = A.peopleFromBonus(json, STATE.people);
+    // この回で初めて読むときは、前の回の人の設定（アカウント・個別の様式・評価者の例外・評価者だけの人）を引き継ぐ
+    const carry = !STATE.people.length && STATE.meta.carryFrom && SETTINGS['period|' + STATE.meta.carryFrom] ? A.carryOver(A.stateFrom(SETTINGS, STATE.meta.carryFrom)).people : null;
+    const r = A.peopleFromBonus(json, carry || STATE.people);
     if (r.duplicates.length) throw new Error('同じ拠点・社員番号の人が2人以上います：' + r.duplicates.join('、') + '（読み込みをやめました）');
     if (STATE.people.length && !confirm('名簿を読み直します（' + STATE.people.length + '人 → ' + r.people.length + '人）。確認済みの内容は同じ人なら引き継ぎます。よろしいですか？')) { say(''); return; }
     STATE.people = r.people; STATE.meta.source = '賞与の名簿 ' + season; refresh();
@@ -976,8 +978,9 @@ function bindSettings() {
     if (SETTINGS['period|' + id]) { toast('その対象期はもうあります'); return; }
     const prev = A.periodsIn(SETTINGS)[0];
     STATE = A.stateFrom(SETTINGS, id);
-    if (prev) { const p = A.stateFrom(SETTINGS, prev); STATE.templates = JSON.parse(JSON.stringify(p.templates)); STATE.rules = JSON.parse(JSON.stringify(p.rules)); }
-    if (await persist(['period', 'templates', 'rules', 'people', 'routes'], '対象期を作りました')) { PERIOD = id; await reload(); TAB = 'prep'; render(); }
+    // 前の回から、様式・割当・評価経路・この人だけの経路・部署の上長・飛ばす人を引き継ぐ（人のアカウントなどは、①で名簿を読むときに引き継ぐ）
+    if (prev) { Object.assign(STATE, (({ people, ...rest }) => rest)(A.carryOver(A.stateFrom(SETTINGS, prev)))); STATE.meta.carryFrom = prev; }
+    if (await persist(['period', 'templates', 'rules', 'people', 'routes', 'overrides', 'heads', 'skips'], prev ? '対象期を作りました（' + ((C.period(prev) || {}).label || prev) + 'の経路・様式を引き継ぎました）' : '対象期を作りました')) { PERIOD = id; await reload(); TAB = 'prep'; render(); }
   };
   if (!STATE) return;
   document.querySelectorAll('[data-te]').forEach(b => b.onclick = () => editTemplate(b.dataset.te));
