@@ -137,7 +137,7 @@
   <header>
     <h1>GSE 生産管理</h1><span class="tag">試作</span>
     <div class="src" id="srcInfo"></div>
-    <button class="btn ghost" id="reloadBtn" title="Excel と保存ファイルを読み直す">↻ 読み直す</button>
+    <button class="btn ghost" id="reloadBtn" title="Excel と HTML の保存ファイルを読み直して、最新にする（Excel が新しければ HTML にも取り込む）">↻ 読み直す</button>
   </header>
   <div class="tabs" role="tablist">
     <button role="tab" data-tab="kanri" aria-selected="true">① 管理表</button>
@@ -147,7 +147,7 @@
   <main>
     <div class="card" id="toolbar">
       <div class="trial">
-        <span class="seg" id="srcSeg"><button data-src="excel">入力：Excel（今）</button><button data-src="html">HTML（試行）</button></span>
+        <span class="seg" id="srcSeg"><button data-src="excel" title="Excel の中身をそのまま見る（入力は Excel で）">Excel を見る（今の正）</button><button data-src="html" title="HTML のマスに入れて保存する（試行）">HTML で入れる（試行）</button></span>
         <span id="trialMsg"></span>
         <span id="chgInfo" class="chg"></span>
         <button class="btn" id="saveBtn" hidden>保存</button>
@@ -191,7 +191,7 @@
   </main>
 </div>
 
-<script src="gse_kanri_core.js?v=20261201c"></script>
+<script src="gse_kanri_core.js?v=20261201d"></script>
 <script>
 const G = GseCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -199,6 +199,8 @@ const XL = { drive: 'b!2zhVauBZ1kGM729G1nO3DrG_OGxphilJmaisN71MVslM8PVBzr9XSIKtx
 const SITE_ID = 'hanaokacorp.sharepoint.com,57813f25-8b28-40ac-affa-1e7d06d56802,eb428e92-6c63-46a9-a144-f6a2283a2f23';  // SharedMasters のあるサイト
 const SCOPES = ['User.Read', 'Files.Read.All', 'Sites.Read.All'];
 const WSCOPES = ['Files.ReadWrite.All'];   // 保存するときだけ
+/* 画面の版。保存ファイルに書いておき、古い画面（ブラウザに残った前の版）が新しい形のファイルを上書きしないようにする。保存の形を変えたら上げる */
+const APP_VER = 3;
 const FILE = 'gse_kanri.json';              // SharedMasters に置く、HTML で入れた計画・実績（福田さん了承の保存先）
 const XLSX_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
@@ -219,7 +221,7 @@ function setSrc(v) {
   if (Object.keys(S.edits).length && !confirm('保存していない入力があります。切り替えると消えます。よろしいですか？')) return;
   try { localStorage.setItem('gse_src', v); } catch (e) {}
   S.src = v; useData(); render();
-  if (v === 'html' && !S.sample && S.xl && S.kj && xlNewer()) syncExcel(true);
+  if (v === 'html' && !S.sample && S.xl && S.kj && xlNewer() && !tooOld()) syncExcel(true);
 }
 
 /* ---------- サインインと読み込み ---------- */
@@ -274,7 +276,7 @@ async function loadAll() {
     loadKj().catch(e => { S.kj = null; S.errs.push('HTML の保存ファイルを読めませんでした：' + e.message); })
   ]);
   useData(); fillFilters(); render();
-  if (S.src === 'html' && S.xl && S.kj && xlNewer()) await syncExcel(true);
+  if (S.src === 'html' && S.xl && S.kj && xlNewer() && !tooOld()) await syncExcel(true);
 }
 async function loadKj() {
   const d = await smDrive();
@@ -303,6 +305,8 @@ function useData() {
 
 /* ---------- 保存 ---------- */
 async function putKj(js, etag) {
+  if (tooOld()) throw new Error(OLD_MSG);
+  js.appVer = APP_VER;
   const d = await smDrive();
   const h = { Authorization: 'Bearer ' + await token(WSCOPES), 'Content-Type': 'application/json' };
   if (etag) h['If-Match'] = etag; else h['If-None-Match'] = '*';
@@ -310,6 +314,8 @@ async function putKj(js, etag) {
   if (r.status === 412 || r.status === 409) throw new Error('ほかの人が先に保存しました。「読み直す」を押してから、もう一度入れてください');
   if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 403 || r.status === 401 ? '（保存する権限がありません。福田さんに確認）' : ''));
 }
+const OLD_MSG = 'この画面は古い版です。Ctrl+Shift+R（Mac は ⌘+Shift+R）で読み直してから、もう一度してください';
+function tooOld() { return !!(S.kj && S.kj.js && S.kj.js.appVer > APP_VER); }
 function who() { return S.sample ? '見本' : account ? (account.name || account.username || '') : ''; }
 async function save() {
   const keys = Object.keys(S.edits);
@@ -359,6 +365,7 @@ function flash(m) { $('chgInfo').textContent = m; clearTimeout(flashT); flashT =
 
 /* ---------- 画面 ---------- */
 function render() {
+  if (tooOld() && !S.errs.includes(OLD_MSG)) S.errs.unshift(OLD_MSG);
   const e = S.errs.length ? `<div class="err">${S.errs.map(esc).join('<br>')}</div>` : '';
   $('msg').innerHTML = e;
   const m = S.xlMeta;
@@ -370,7 +377,7 @@ function updTrial() {
   document.querySelectorAll('#srcSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.src === S.src)));
   const n = Object.keys(S.edits).length, html = S.src === 'html';
   let t;
-  if (!html) t = '今は Excel が正です。Excel の中身を表示しています（ここでは入れられません）。';
+  if (!html) t = 'Excel の中身をそのまま表示しています（見るだけ。入力は Excel で）。HTML で入れるときは「HTML で入れる（試行）」に切り替えます。';
   else if (!S.kj) t = 'HTML の保存ファイルがまだありません。「Excel から作成」で始めます。';
   else {
     const ne = Object.keys(S.kj.js.edited || {}).length;
@@ -384,6 +391,7 @@ function updTrial() {
   $('undoBtn').hidden = !n;
   $('importBtn').hidden = !html || !S.xl;
   $('importBtn').textContent = S.kj ? 'Excel から同期' : 'Excel から作成';
+  $('importBtn').title = 'Excel の今の中身を HTML の保存ファイルに取り込む（HTML で入れたマスは残す）。ふだんは開いたとき・読み直したときに自動で行うので、押さなくてよい';
   $('importBtn').disabled = S.saving || n > 0;
 }
 function fillFilters() {
