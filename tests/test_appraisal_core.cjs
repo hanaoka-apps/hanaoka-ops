@@ -200,4 +200,59 @@ assert(!C.matchPerson(row(null), { ageMin: 20 }));
 assert(C.matchPerson(row(null), {}));
 assert.strictEqual(C.ageOn('1990-06-01', '2026-05-15'), 35);
 
+// エクセルから取り込んだ点（5段階に直さず点のまま）
+const T6 = { items: [{ id: 'a', label: '仕事の質', max: 6 }, { id: 'b', label: '協調性', max: 94 }] };
+assert.strictEqual(C.entryPoint(T6.items[0], { points: { a: 4 } }), 4);
+assert.strictEqual(C.entryPoint(T6.items[0], { choices: { a: 0 } }), 6, '点がなければ5段階の選択から');
+assert.strictEqual(C.entryScore(T6, { points: { a: 4, b: 50 } }), 54);
+assert.strictEqual(C.entryScore(T6, { points: { a: 4 } }), null, 'そろっていなければ null');
+assert.deepStrictEqual(C.entryRadar(T6, { points: { a: 3 } }), [50, null]);
+assert.strictEqual(C.seasonPeriod('2026夏'), '2026-summer');
+assert.strictEqual(C.seasonPeriod('2026冬'), '2026-winter');
+assert(C.sameRater('見本 一郎', '見本') && C.sameRater('髙見', '高見 二郎') && !C.sameRater('', '見本'));
+
+// エクセルの段と考課アプリの段の合わせ方
+const TX = { items: [{ id: 'a', label: '仕事の質', max: 6 }, { id: 'b', label: '協調性', max: 94 }] };
+const rowX = (pk, stage, who, extra) => Object.assign({ personKey: pk, stage, status: 'empty', entry: {}, meta: { reviewer: { name: who }, template: TX } }, extra || {});
+const item = (a, b) => [{ 項目: '部内実績', 満点: null, 点: [0, 0, 0] }, { 項目: '仕事の質', 満点: 6, 点: a }, { 項目: '協調性', 満点: 94, 点: b }];
+const XP = [
+  // 工場：エクセルは二次・三次の欄、考課アプリは一次・二次 → 名前で合わせる
+  { 氏名: '見本 A', 拠点: '工場', 社員番号: '1', 考課: { 総点: [0, 54, 64], 評定者: [null, '見本乙', '見本丙'], 項目: item([0, 4, 4], [0, 50, 60]),
+    コメント: { 良かった点: [{ 段階: '第二次', 評定者: '見本乙', コメント: '見本：二次の良い点' }], 反省すべき点: [] } } },
+  // 名前が合わない段は順番で（実際に付けた人を残す）
+  { 氏名: '見本 B', 拠点: '工場', 社員番号: '2', 考課: { 総点: [56, 0, 0], 評定者: ['見本丁', null, null], 項目: item([6, 0, 0], [50, 0, 0]), コメント: {} } },
+  // 評定者の欄が空なら、コメントの評定者を使う
+  { 氏名: '見本 C', 拠点: '本社', 社員番号: '3', 考課: { 総点: [56, 0, 0], 評定者: ['　', null, null], 項目: item([6, 0, 0], [50, 0, 0]), コメント: { 良かった点: [{ 段階: '第一次', 評定者: '見本戊', コメント: 'x' }] } } },
+  // 合計が合わない／入れる段がない／行がない
+  { 氏名: '見本 D', 拠点: '本社', 社員番号: '4', 考課: { 総点: [99, 0, 0], 評定者: ['見本戊', null, null], 項目: item([6, 0, 0], [50, 0, 0]), コメント: {} } },
+  { 氏名: '見本 E', 拠点: '本社', 社員番号: '5', 考課: { 総点: [56, 56, 0], 評定者: ['見本戊', '見本己', null], 項目: item([6, 6, 0], [50, 50, 0]), コメント: {} } },
+  { 氏名: '見本 F', 拠点: '本社', 社員番号: '6', 考課: { 総点: [56, 0, 0], 評定者: ['見本戊', null, null], 項目: item([6, 0, 0], [50, 0, 0]), コメント: {} } },
+  { 氏名: '見本 G', 拠点: '本社', 社員番号: '7', 考課: { 総点: [0, 0, 0] } }
+];
+const RX = [rowX('工場-1', 1, '見本乙 太郎'), rowX('工場-1', 2, '見本丙 次郎'), rowX('工場-2', 1, '見本甲 花子'), rowX('本社-3', 1, '見本戊 三郎'),
+  rowX('本社-4', 1, '見本戊 三郎'), rowX('本社-5', 1, '見本戊 三郎')];
+const IP = C.excelImportPlan(RX, XP, '2026-12-01T00:00:00Z');
+const got = pk => IP.plan.filter(x => x.row.personKey === pk);
+assert.deepStrictEqual(got('工場-1').map(x => [x.row.stage, x.xlStage, x.other]), [[1, 2, false], [2, 3, false]]);
+assert.deepStrictEqual(got('工場-1')[0].entry.points, { a: 4, b: 50 });
+assert.strictEqual(got('工場-1')[0].entry.goodPoints, '見本：二次の良い点');
+assert.strictEqual(got('工場-1')[0].entry.source, 'excel');
+assert.deepStrictEqual(got('工場-2').map(x => [x.row.stage, x.rater, x.other]), [[1, '見本丁', true]]);
+assert.deepStrictEqual(got('本社-3').map(x => [x.rater, x.other]), [['見本戊', false]]);
+// 評定者の欄とコメントの評定者が違うときは、経路にいるほう（どちらもいなければコメントを書いた人）
+const withCell = (cell, rows) => C.excelImportPlan(rows, [Object.assign({}, XP[2], { 考課: Object.assign({}, XP[2].考課, { 評定者: [cell, null, null] }) })], 'x').plan.map(x => [x.rater, x.other]);
+assert.deepStrictEqual(withCell('見本癸', [rowX('本社-3', 1, '見本戊 三郎')]), [['見本戊', false]]);
+assert.deepStrictEqual(withCell('見本癸', [rowX('本社-3', 1, '見本癸 九郎')]), [['見本癸', false]]);
+assert.deepStrictEqual(withCell('見本癸', [rowX('本社-3', 1, '見本壬 八郎')]), [['見本戊', true]]);
+assert.strictEqual(got('本社-4').length, 0);
+assert.deepStrictEqual(IP.problems.map(x => x.name), ['見本 D', '見本 E', '見本 F']);
+assert(IP.problems[0].msg.includes('総点と合わない'));
+assert(IP.problems[1].msg.includes('入れる段がない'));
+assert(IP.problems[2].msg.includes('行がない'));
+// 考課アプリで提出済みの段には入れない（エクセルから入れたものは入れ直せる）
+const IP2 = C.excelImportPlan([rowX('本社-3', 1, '見本戊', { status: 'submitted', entry: { choices: {} } })], [XP[2]], 'x');
+assert.strictEqual(IP2.plan.length, 0);
+const IP3 = C.excelImportPlan([rowX('本社-3', 1, '見本戊', { status: 'submitted', entry: { source: 'excel' } })], [XP[2]], 'x');
+assert.strictEqual(IP3.plan.length, 1);
+
 console.log('ok appraisal core');

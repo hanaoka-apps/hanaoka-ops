@@ -513,7 +513,82 @@
     return true;
   }
 
+  /* ---------- 入力の点（5段階の選択か、エクセルから取り込んだ点） ---------- */
+  /* エクセルで行った回は、5段階に直さず点のまま entry.points に持つ（6点満点に4点などがあるため） */
+  function entryPoint(item, entry) {
+    const p = entry && entry.points && entry.points[item.id];
+    if (typeof p === 'number' && Number.isFinite(p)) return p;
+    return itemPoint(item, entry && entry.choices && entry.choices[item.id]);
+  }
+  function entryScore(t, entry) {
+    if (!t || !Array.isArray(t.items) || !t.items.length) return null;
+    let s = 0;
+    for (const i of t.items) { const p = entryPoint(i, entry); if (p === null) return null; s += p; }
+    return round(s);
+  }
+  function entryRadar(t, entry) {
+    return (t.items || []).map(i => { const p = entryPoint(i, entry); return p === null ? null : round(p / i.max * 100, 1); });
+  }
+
+  /* ---------- エクセルで行った回を取り込む ---------- */
+  /* 賞与の回の名前（「2026夏」「2026冬」）→ 対象期（2026-summer） */
+  function seasonPeriod(season) {
+    const m = /^(\d{4})\s*(夏|冬)/.exec(String(season || ''));
+    return m ? m[1] + '-' + (m[2] === '夏' ? 'summer' : 'winter') : null;
+  }
+  const VARIANT = { '髙': '高', '齊': '斉', '齋': '斉', '斎': '斉', '﨑': '崎', '邊': '辺', '邉': '辺', '澤': '沢', '濱': '浜' };
+  const nameKey = s => normName(s).replace(/[髙齊齋斎﨑邊邉澤濱]/g, c => VARIANT[c]);
+  const sameRater = (a, b) => { const x = nameKey(a), y = nameKey(b); return !!x && !!y && (x.startsWith(y) || y.startsWith(x)); };
+  /* 賞与の名簿（エクセルの考課表から読んだもの）→ 考課アプリの行に入れる中身。
+     エクセルの段（一次・二次・三次の欄）と考課アプリの段は、ずれることがある（工場は欄の位置が役職で決まっている）ので、
+     まず評定者の名前で合わせ、合わない段だけ順番で合わせる。
+     rows: その対象期の評価の行／people: 名簿の 対象者／at: 取り込んだ日時
+     戻り値：{ plan:[{row, entry, xlStage, rater, moved}], problems:[{name, msg}] } */
+  function excelImportPlan(rows, people, at) {
+    const plan = [], problems = [];
+    const txt = v => String(v == null ? '' : v).trim(), lab = s => normName(s);
+    (people || []).forEach(p => {
+      const k = p.考課, name = txt(p.氏名);
+      if (!k || !Array.isArray(k.総点) || !k.総点.some(v => Number(v) > 0)) return;
+      const pk = personKey({ site: p.拠点, code: p.社員番号 });
+      const mine = (rows || []).filter(r => r.personKey === pk && r.meta && !r.meta.removed).sort((a, b) => a.stage - b.stage);
+      if (!mine.length) { problems.push({ name, msg: '考課アプリに行がない（対象外か、名簿にいない）' }); return; }
+      const cm = (kind, n) => ((k.コメント || {})[kind] || []).filter(c => txt(c.段階) === '第' + STAGES[n]);
+      const xs = [0, 1, 2].filter(n => Number(k.総点[n]) > 0).map(n => {
+        // 評定者の欄とコメント欄の名前は、どちらも外れていることがある（様式の書き残しなど）。経路にいるほうを使い、どちらもいなければコメントを書いた人
+        const cands = [txt(([].concat(cm('良かった点', n), cm('反省すべき点', n)).find(c => txt(c.評定者)) || {}).評定者), txt((k.評定者 || [])[n])].filter(Boolean);
+        const rater = cands.find(c => mine.some(m => sameRater(m.meta.reviewer && m.meta.reviewer.name, c))) || cands[0] || '';
+        return { n, rater };
+      });
+      const used = new Set(), pair = [];
+      xs.forEach(x => { const r = x.rater && mine.find(m => !used.has(m) && sameRater(m.meta.reviewer && m.meta.reviewer.name, x.rater)); if (r) { used.add(r); pair.push([x, r]); } });
+      xs.filter(x => !pair.some(q => q[0] === x)).forEach(x => {
+        const r = mine.find(m => !used.has(m));
+        if (r) { used.add(r); pair.push([x, r]); } else problems.push({ name, msg: 'エクセルの' + STAGES[x.n] + '（' + (x.rater || '名前なし') + '）を入れる段がない' });
+      });
+      pair.forEach(([x, row]) => {
+        const t = row.meta.template, n = x.n, items = k.項目 || [], points = {};
+        if (row.status === 'submitted' && !(row.entry && row.entry.source === 'excel')) { problems.push({ name, msg: STAGES[row.stage - 1] + 'は考課アプリで提出済みなので入れない' }); return; }
+        const bad = [];
+        (t.items || []).forEach(ti => {
+          const e = items.find(i => lab(i.項目) === lab(ti.label));
+          const v = e && Number((e.点 || [])[n]);
+          if (!e || !Number.isFinite(v)) bad.push('「' + ti.label + '」がエクセルにない'); else if (v < 0 || v > ti.max) bad.push('「' + ti.label + '」の点が満点を超える'); else points[ti.id] = v;
+        });
+        items.forEach(i => { const v = Number((i.点 || [])[n]) || 0; if (v && !(t.items || []).some(ti => lab(ti.label) === lab(i.項目))) bad.push('エクセルの「' + txt(i.項目) + '」が様式にない'); });
+        if (!bad.length && Math.abs(entryScore(t, { points }) - Number(k.総点[n])) > 0.01) bad.push('項目の合計がエクセルの総点と合わない');
+        if (bad.length) { problems.push({ name, msg: STAGES[n] + '：' + bad.join('・') }); return; }
+        const text = kind => cm(kind, n).map(c => txt(c.コメント)).filter(Boolean).join('\n\n');
+        const who = row.meta.reviewer ? row.meta.reviewer.name : '';
+        plan.push({ row, xlStage: n + 1, rater: x.rater, other: !!x.rater && !sameRater(who, x.rater),
+          entry: { source: 'excel', points, itemComments: {}, goodPoints: text('良かった点'), improvementPoints: text('反省すべき点'), note: '', rater: x.rater, importedAt: at } });
+      });
+    });
+    return { plan, problems };
+  }
+
   return {
+    entryPoint, entryScore, entryRadar, seasonPeriod, excelImportPlan, sameRater,
     RANKS, THRESHOLDS, CHOICES, STAGES, MAX_STAGES, REVIEWER_GRADES, ATT_FIELDS, ATT_KEYS, SUM_SKIP, SETTING_FLAGS,
     round, uniformPoints, rankFor, templateIssues, normalizeTemplate, score, itemPoint, radarValues, submitIssues,
     period, payrollMonths, addMonths, personKey, normGrade, normName, canReview, routesFromDirectory, suggestHeads, deptChains, gradeLevel, eligibility, resolveForm, routeIssues,

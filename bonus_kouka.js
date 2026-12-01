@@ -42,14 +42,15 @@
         良かった点: '', 改善点: '', 特記事項: '', 項目コメント: [], 日時: '' };
       if (sub) {
         const e = r.entry || {}, ch = e.choices || {};
-        const sc = C.score(r.meta.template, ch);
+        const sc = C.entryScore(r.meta.template, e);
+        if (txt(e.rater)) { st.評定者 = txt(e.rater); k.評定者[s - 1] = st.評定者; }   // エクセルから取り込んだ段は、実際に付けた人
         st.総点 = sc; st.ランク = C.rankFor(sc);
         st.良かった点 = txt(e.goodPoints); st.改善点 = txt(e.improvementPoints); st.特記事項 = txt(e.note);
         st.日時 = e.submittedAt || e.updatedAt || '';
         items.forEach(it => {
           const src = (r.meta.template.items || []).find(x => x.id === it.id);
           if (!src) return;
-          it.点[s - 1] = C.itemPoint(src, ch[it.id]);
+          it.点[s - 1] = C.entryPoint(src, e);
           it.コメント[s - 1] = txt((e.itemComments || {})[it.id]);
           if (it.コメント[s - 1]) st.項目コメント.push({ 項目: it.項目, 評価: Number.isInteger(ch[it.id]) ? C.CHOICES[ch[it.id]] : '', コメント: it.コメント[s - 1] });
         });
