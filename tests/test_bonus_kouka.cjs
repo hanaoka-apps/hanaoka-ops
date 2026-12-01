@@ -58,4 +58,33 @@ assert.strictEqual(B.pending({ 考課: { 元: '考課アプリ' }, 考課の進�
 // エクセルの三次がコメントだけでも「書いた段」
 const v2 = B.stagesView({ 総点: [60, 0, 0], 評定者: ['一', '', '三'], 項目: [], コメント: { 良かった点: [{ 段階: '第三次', 評定者: '三', コメント: 'コメントだけ' }] } });
 assert.strictEqual(v2.find(s => s.段階 === '三次').状態, '提出済み');
+// 進み具合と締め：外した行は数えない。全部の行が締め済みのときだけ「締め」
+const locked = r => { r.meta.period = { locked: true }; return r; };
+let rows = [row(1, 'submitted', { a: 0, b: 0, c: 0 }), row(2, 'empty', {}), row(3, 'empty', {})];
+let pg = B.progress(rows, '2099-summer');
+assert.deepStrictEqual(pg.人['本社-900'], { 提出: 1, 段数: 3 });
+assert.strictEqual(pg.締め, false);
+rows = rows.map(locked);
+const gone = locked(row(1, 'submitted', {})); gone.personKey = '工場-8'; gone.meta.removed = true;
+pg = B.progress(rows.concat(gone), '2099-summer');
+assert.strictEqual(pg.締め, true); assert.strictEqual(pg.行数, 3);
+assert.strictEqual(B.progress([], '2099-summer').締め, false, '行がないときは締めていない扱い');
+
+// 写しと差分
+const s1 = B.snapshot(rows, '2099-summer', '管理者', '2099-06-01T00:00:00Z');
+assert.strictEqual(s1.締め, true); assert.strictEqual(s1.人['本社-900'].部門評価, 'A');
+const rows2 = rows.map(r => r.stage === 1 ? Object.assign({}, r, { entry: Object.assign({}, r.entry, { choices: { a: 1, b: 1, c: 1 } }) }) : r);
+const s2 = B.snapshot(rows2, '2099-summer', '管理者');
+assert.deepStrictEqual(B.diff(s1, s2).map(d => d.内容), ['部門評価 A → B']);
+assert.strictEqual(B.diff(null, s1)[0].内容.slice(0, 5), '新しく入っ');
+assert.deepStrictEqual(B.diff(s1, s1), []);
+
+// 取り込む前は進み具合だけ。取り込んだら写しを使い、取り込み直すとエクセルの控えから当て直す
+const ppl = [{ 拠点: '本社', 社員番号: '900', 部門評価: 'D', 考課: excel }];
+B.apply(ppl, null, pg.人);
+assert.strictEqual(ppl[0].部門評価, 'D'); assert.deepStrictEqual(ppl[0].考課の進み, { 提出: 1, 段数: 3 });
+B.apply(ppl, s1.人, pg.人);
+assert.strictEqual(ppl[0].部門評価, 'A'); assert.strictEqual(ppl[0].考課.元, '考課アプリ');
+B.apply(ppl, null, {});
+assert.strictEqual(ppl[0].部門評価, 'D', '写しを外すとエクセルに戻る'); assert.strictEqual(ppl[0].考課, excel);
 console.log('ok bonus kouka');

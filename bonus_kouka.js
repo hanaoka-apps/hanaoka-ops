@@ -1,6 +1,8 @@
 /* 賞与の画面（payroll_bonus.html）で、人事考課アプリ（appraisal.html）の評価を使うための決まりごと。
    ・考課_評価 リストの行（1行＝対象期×社員×段）を、賞与の画面の「考課」の形に組み直す
    ・提出済みの段だけを使う（下書きは評価者本人のもの。社長にも見せない）
+   ・受け渡しは「考課アプリで締める → 賞与の画面で取り込む」。取り込んだ時点の写し（考課.json）を社長が見て決める
+     （社長が判断した元のデータが、あとから動かないように。2026-12-01 福田決定）
    ・考課表（エクセル）から読んだ考課と、評価者のコメントを同じ形（段ごと）に並べる
    ★ここに実データ（氏名・評価・給与）は入れない。リポジトリは公開されている。 */
 (function (root, factory) {
@@ -28,7 +30,8 @@
     const total = Math.max(...live.map(r => (r.meta.route || []).length || r.stage));
     const t = (live.find(r => r.status === 'submitted') || live[0]).meta.template || { items: [] };
     const items = (t.items || []).map(i => ({ id: i.id, 項目: i.label, 満点: Number(i.max) || null, 点: [null, null, null], コメント: ['', '', ''] }));
-    const k = { 一次: null, 二次: null, 三次: null, 総点: [null, null, null], 評定者: ['', '', ''], 項目: items, 段階: [], 社長コメント: '', 元: '考課アプリ' };
+    const person = live[0].meta.person || {};
+    const k = { 氏名: person.name || '', 一次: null, 二次: null, 三次: null, 総点: [null, null, null], 評定者: ['', '', ''], 項目: items, 段階: [], 社長コメント: '', 元: '考課アプリ' };
     let last = null, done = 0;
     for (let s = 1; s <= Math.max(total, live[live.length - 1].stage); s++) {
       const r = live.find(x => x.stage === s);
@@ -70,26 +73,64 @@
     return out;
   }
 
+  /* 進み具合（取り込む前に出す。評価の中身は出さない）
+     戻り値：{ 人: {人のキー: {提出, 段数}}, 締め: 全部の行が締め済みか, 行数 } */
+  function progress(rows, periodId) {
+    const live = (rows || []).filter(r => r.periodId === periodId && r.meta && !r.meta.removed && r.stage >= 1 && r.stage <= 3);
+    const out = {};
+    live.forEach(r => {
+      const g = out[r.personKey] = out[r.personKey] || { 提出: 0, 段数: 0 };
+      g.段数 = Math.max(g.段数, (r.meta.route || []).length || r.stage);
+      if (r.status === 'submitted') g.提出++;
+    });
+    return { 人: out, 締め: live.length > 0 && live.every(r => r.meta.period && r.meta.period.locked), 行数: live.length };
+  }
+
+  /* 取り込む写し。締めていないときは作らない（呼ぶ側で止める） */
+  function snapshot(rows, periodId, who, at) {
+    const pg = progress(rows, periodId);
+    return { 対象期: periodId, 取り込み日時: at || new Date().toISOString(), 取り込んだ人: who || '', 締め: pg.締め, 人: byPerson(rows, periodId) };
+  }
+
+  /* 前の写しと比べて、変わった人。部門評価が変わったか、点・コメントが変わったか */
+  function diff(prev, next) {
+    const a = (prev && prev.人) || {}, b = (next && next.人) || {}, out = [];
+    const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+    new Set(Object.keys(a).concat(Object.keys(b))).forEach(pk => {
+      const x = a[pk], y = b[pk];
+      const name = (y || x).氏名 || pk;
+      if (!x) out.push({ 人のキー: pk, 氏名: name, 内容: '新しく入った（部門評価 ' + (y.部門評価 || '—') + '）' });
+      else if (!y) out.push({ 人のキー: pk, 氏名: name, 内容: '考課アプリからなくなった' });
+      else if (x.部門評価 !== y.部門評価) out.push({ 人のキー: pk, 氏名: name, 内容: '部門評価 ' + (x.部門評価 || '—') + ' → ' + (y.部門評価 || '—') });
+      else if (!same(x, y)) out.push({ 人のキー: pk, 氏名: name, 内容: '点数かコメントが変わった（部門評価は同じ）' });
+    });
+    return out;
+  }
+
   /* 賞与の名簿に当てはめる。
-     ・考課アプリで1段でも提出されていれば、そちらを使う（部門評価＝提出済みの一番後ろの段のランク）
-     ・まだ1段も提出されていなければ、考課表（エクセル）の考課をそのまま使い、進み具合だけ付ける
-     戻り値：{ 使った人数, 途中の人数, 名簿にない人のキー } */
-  function apply(people, map) {
+     ・写し（取り込んだもの）で1段でも提出されていれば、そちらを使う（部門評価＝提出済みの一番後ろの段のランク）
+     ・写しがない・1段も提出されていなければ、考課表（エクセル）の考課をそのまま使う
+     ・進み具合は、取り込む前は今のリスト（live）から、取り込んだあとは写しから付ける
+     戻り値：{ 使った人数, 途中の人数, 名簿にない人（人のキー） } */
+  function apply(people, snapPeople, live) {
+    const snap = snapPeople || {}, prog = live || {};
     const used = new Set();
     let n = 0, part = 0;
     people.forEach(p => {
-      const k = map[keyOf(p)];
+      const pk = keyOf(p), k = snap[pk];
+      if (p.考課のエクセル) { p.考課 = p.考課のエクセル.考課; p.部門評価 = p.考課のエクセル.部門評価; }
       delete p.考課の進み;
-      if (!k) return;
-      used.add(keyOf(p));
-      p.考課の進み = k.進み;
-      if (!k.進み.提出) return;
+      if (k || prog[pk]) used.add(pk);
+      const g = k ? k.進み : prog[pk];
+      if (g) p.考課の進み = g;
+      if (!k || !k.進み.提出) return;
       if (!p.考課のエクセル) p.考課のエクセル = { 考課: p.考課 || null, 部門評価: p.部門評価 || null };
       p.考課 = k; p.部門評価 = k.部門評価;
       n++;
       if (k.進み.提出 < k.進み.段数) part++;
     });
-    return { 使った人数: n, 途中の人数: part, 名簿にない人: Object.keys(map).filter(pk => !used.has(pk)) };
+    const all = new Set(Object.keys(snap).concat(Object.keys(prog)));
+    return { 使った人数: n, 途中の人数: part, 名簿にない人: [...all].filter(pk => !used.has(pk)) };
   }
 
   /* 評価者のコメントを段ごとに並べる（考課アプリの考課はそのまま。エクセルの考課は「コメント」を段ごとに分け直す） */
@@ -123,5 +164,5 @@
     return g;
   }
 
-  return { STAGES, periodOf, keyOf, fromRows, byPerson, apply, stagesView, pending };
+  return { STAGES, periodOf, keyOf, fromRows, byPerson, progress, snapshot, diff, apply, stagesView, pending };
 });
