@@ -30,6 +30,8 @@
   .note { color:var(--muted); font-size:12px; }
   .banner { padding:8px 24px; font-size:12.5px; flex-shrink:0; border-bottom:1px solid var(--border); }
   .banner.warn { background:color-mix(in srgb, var(--warn) 14%, var(--panel)); }
+  .banner.info { background:color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+  .banner button { margin-left:8px; padding:3px 10px; font-size:12.5px; }
   .banner.lock { background:color-mix(in srgb, var(--ok) 14%, var(--panel)); }
   main { padding:14px 24px; flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:12px; }
   .cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:10px; }
@@ -164,6 +166,7 @@
 <div class="banner warn">⚠ 賞与の評価と金額です。役員・総務幹部限定。画面の写しを外に出さないでください。</div>
 <div class="banner lock hide" id="fixBanner"></div>
 <div class="banner warn hide" id="ruleBanner"></div>
+<div class="banner hide" id="koukaBanner"></div>
 <header>
   <h1>賞与</h1>
   <select id="seasonSel" aria-label="賞与の回"></select>
@@ -209,7 +212,7 @@
 
 <script src="payroll_graph.js?v=20261004"></script>
 <script src="appraisal_core.js?v=20261201a"></script>
-<script src="bonus_kouka.js?v=20261201a"></script>
+<script src="bonus_kouka.js?v=20261201b"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -421,6 +424,9 @@ function renderBanners() {
   const rb = $('#ruleBanner');
   if (diff.length) { rb.textContent = '計算ルールが最初の設定から変わっています：' + diff.map(k => `${k} ${DATA.初期設定[k]}→${SET[k]}`).join('、'); rb.classList.remove('hide'); }
   else rb.classList.add('hide');
+  const kb = $('#koukaBanner'), kt = koukaBannerText();
+  kb.classList.toggle('hide', !kt);
+  if (kt) { kb.className = 'banner ' + kt.cls; kb.innerHTML = kt.html; }
   const fixBtn = $('#fixBtn');
   fixBtn.classList.toggle('hide', !isAdmin());
   fixBtn.textContent = DEC.FIX ? 'FIX を外す' : 'FIX（確定）';
@@ -723,14 +729,23 @@ async function saveSettings() {
 
 /* ---------------- 対象外・確認 ---------------- */
 function koukaSection() {
-  const K = KOUKA;
-  if (K.状態 !== 'ok') return `<div class="set-section"><h2>考課アプリの評価</h2><div class="note">${esc(K.状態 || '読んでいません')}。考課は考課表（エクセル）から読んだものを使っています。</div></div>`;
+  const K = KOUKA, g = K.進み, can = isAdmin() && !DEC.FIX;
+  const head = '<div class="set-section"><h2>考課アプリの評価</h2><div class="note">受け渡しは「考課アプリで締める → ここで取り込む」です。取り込んだ時点の評価を社長が見て決めるので、取り込んだあとに考課アプリで直しても、取り込み直すまで画面は変わりません。1段も提出がない人は、考課表（エクセル）の考課を表示します。</div>';
+  if (K.状態 !== 'ok') return head + `<div class="note" style="margin-top:6px">${esc(K.状態 || '読んでいません')}。</div></div>`;
+  const lines = [];
+  if (K.写し) {
+    lines.push(`取り込み：<b>${fmtDate(K.写し.取り込み日時)}</b>（${esc(shortName(K.写し.取り込んだ人))}）・${Object.keys(K.写し.人).length}人分`);
+    lines.push(`考課アプリの評価を使っている人 <b>${K.使った人数}人</b>（うち出ていない段がある人 ${K.途中の人数}人）`);
+    if (K.変わった.length) lines.push(`<span class="warnc">取り込んだあとに変わった人（${K.変わった.length}人）：${K.変わった.map(c => esc(c.氏名) + '（' + esc(c.内容) + '）').join('、')}</span>`);
+  } else if (g) {
+    const sub = Object.values(g.人).reduce((a, x) => a + x.提出, 0), all = Object.values(g.人).reduce((a, x) => a + x.段数, 0);
+    lines.push(`まだ取り込んでいません。考課アプリ：${g.締め ? '<b>締め済み</b>' : '受付中（締めていない）'}・提出 ${sub} / ${all} 段`);
+  }
   const left = DATA.対象者.filter(p => BonusKouka.pending(p));
-  return `<div class="set-section"><h2>考課アプリの評価</h2>
-    <div class="note">考課アプリで1段でも提出された人は、考課アプリの評価を使います（部門評価＝提出された一番後ろの段のランク）。まだ1段も出ていない人は、考課表（エクセル）のままです。</div>
-    <div style="font-size:13px;margin-top:6px">考課アプリの評価を使った人 <b>${K.使った人数}人</b>（うち途中 ${K.途中の人数}人）／考課アプリに行がある人 ${K.進みあり}人</div>
-    ${left.length ? `<div style="font-size:13px;margin-top:4px">まだ出ていない段がある人（${left.length}人）：${left.map(p => esc(p.氏名) + ' ' + p.考課の進み.提出 + '/' + p.考課の進み.段数).join('、')}</div>` : ''}
-    ${K.名簿にない人.length ? `<div style="font-size:13px;margin-top:4px" class="warnc">考課アプリにはいるが、賞与の名簿にいない人：${K.名簿にない人.length}人（${esc(K.名簿にない人.join('、'))}）</div>` : ''}</div>`;
+  if (left.length) lines.push(`まだ出ていない段がある人（${left.length}人）：${left.map(p => esc(p.氏名) + ' ' + p.考課の進み.提出 + '/' + p.考課の進み.段数).join('、')}`);
+  if (K.名簿にない人.length) lines.push(`<span class="warnc">考課アプリにはいるが、賞与の名簿にいない人：${K.名簿にない人.length}人（${esc(K.名簿にない人.join('、'))}）</span>`);
+  const btn = can && (K.写し || (g && g.行数)) ? `<button class="koukaImport primary" style="margin-top:8px"${!K.写し && g && !g.締め ? ' disabled title="考課アプリで締めてから取り込めます"' : ''}>${K.写し ? '取り込み直す' : '考課を取り込む'}</button>` : '';
+  return head + lines.map(l => `<div style="font-size:13px;margin-top:6px">${l}</div>`).join('') + btn + '</div>';
 }
 function renderExcluded() {
   const errs = DATA.考課の読み取りエラー || [];
@@ -770,8 +785,13 @@ $('#fixBtn').onclick = () => {
     saveDecision(d => { d.FIX = null; }, { 社員番号: '', 項目: 'FIX', 前: 'FIX', 後: '解除' });
   } else {
     const notOk = DATA.対象者.filter(p => !DEC.OK[p.社員番号]).length;
-    if (!confirm((notOk ? `社長OKが付いていない人が ${notOk}人 います。\n` : '') + 'この内容で FIX（確定）しますか？計算ルールも一緒に記録します。')) return;
-    saveDecision(d => { d.FIX = { 誰: ME, 日時: new Date().toISOString(), 計算ルール: Object.assign({}, SET) }; }, { 社員番号: '', 項目: 'FIX', 前: '', 後: 'FIX' });
+    const noImport = !KOUKA.写し && KOUKA.進み && KOUKA.進み.行数;
+    const changed = KOUKA.写し && KOUKA.変わった.length;
+    if (!confirm((notOk ? `社長OKが付いていない人が ${notOk}人 います。\n` : '') + (noImport ? '考課アプリの評価をまだ取り込んでいません。\n' : '')
+      + (changed ? `取り込んだあとに考課アプリで ${changed}人 の評価が変わっています。\n` : '') + 'この内容で FIX（確定）しますか？計算ルールも一緒に記録します。')) return;
+    // どの取り込み（考課.json）を元に決めたかも残す
+    const kInfo = KOUKA.写し ? { 取り込み日時: KOUKA.写し.取り込み日時, 取り込んだ人: KOUKA.写し.取り込んだ人 } : null;
+    saveDecision(d => { d.FIX = { 誰: ME, 日時: new Date().toISOString(), 計算ルール: Object.assign({}, SET), 考課の取り込み: kInfo }; }, { 社員番号: '', 項目: 'FIX', 前: '', 後: 'FIX' });
   }
 };
 
@@ -797,6 +817,7 @@ function fillDepts() {
 }
 ['#deptSel', '#nameSearch', '#onlyNotOk'].forEach(s => $(s).addEventListener('input', render));
 
+document.addEventListener('click', e => { if (e.target.closest('.koukaImport')) importKouka(); });
 let toastTimer;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.remove('hide'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hide'), 2500); }
 
@@ -831,21 +852,73 @@ async function loadSeason(name) {
 }
 
 /* ---------------- 考課アプリ（appraisal.html）の評価 ----------------
-   Executive Workspace の「考課_評価」リストから、この回の提出済みの評価を読む。
-   見られる行は SharePoint の権限どおり（社長・指定の人は全員分）。読めないときは考課表（エクセル）のまま */
-let KOUKA = { 状態: '', 使った人数: 0, 途中の人数: 0, 名簿にない人: [], 進みあり: 0 };
+   受け渡しは「考課アプリで締める → ここで取り込む」（2026-12-01 福田決定）。
+   ・取り込む前：考課_評価 リストから進み具合（何段まで出たか）だけを出す。評価の中身は出さない
+   ・取り込み：締め済みのときだけ、提出済みの評価をこの回のフォルダの 考課.json に写す。社長はこの写しを見て決める
+   ・取り込み直し：何が変わったかを見せる。部門評価が変わった人の社長OKは外して、もう一度見てもらう */
+let KOUKA = { 状態: '', periodId: '', 写し: null, 進み: null, 変わった: [], 使った人数: 0, 途中の人数: 0, 名簿にない人: [] };
+let DEMO_SNAP = null;   // 見本：取り込んだ写し（保存しない）
+const koukaRel = () => ROOT + SEASON + '/考課.json';
 async function loadKouka(name) {
-  KOUKA = { 状態: '', 使った人数: 0, 途中の人数: 0, 名簿にない人: [], 進みあり: 0 };
+  KOUKA = { 状態: '', periodId: '', 写し: null, 進み: null, 変わった: [], 使った人数: 0, 途中の人数: 0, 名簿にない人: [] };
   const periodId = DEMO ? '2099-summer' : BonusKouka.periodOf(name);
   if (!periodId) { KOUKA.状態 = 'この回の名前から考課の対象期が分かりません'; return; }
-  try {
-    const rows = DEMO ? demoKoukaRows() : await readKoukaRows();
-    if (!rows) { KOUKA.状態 = '考課_評価 のリストがありません'; return; }
-    const map = BonusKouka.byPerson(rows, periodId);
-    Object.assign(KOUKA, BonusKouka.apply(DATA.対象者, map));
-    KOUKA.進みあり = DATA.対象者.filter(p => p.考課の進み).length;
-    KOUKA.状態 = 'ok';
-  } catch (e) { KOUKA.状態 = '考課アプリの評価を読めませんでした（' + (e.message || e) + '）'; }
+  KOUKA.periodId = periodId;
+  try { KOUKA.写し = DEMO ? DEMO_SNAP : await readWithTag(ROOT + name + '/考課.json'); }
+  catch (e) { KOUKA.状態 = '取り込んだ考課（考課.json）を読めませんでした（' + (e.message || e) + '）'; return; }
+  let rows = null, liveErr = '';
+  try { rows = DEMO ? demoKoukaRows() : await readKoukaRows(); }
+  catch (e) { liveErr = e.message || String(e); }
+  if (rows) KOUKA.進み = BonusKouka.progress(rows, periodId);
+  const snap = KOUKA.写し;
+  Object.assign(KOUKA, BonusKouka.apply(DATA.対象者, snap && snap.人, snap ? null : KOUKA.進み && KOUKA.進み.人));
+  // 取り込んだあとに考課アプリで変わった人（全部の行が見える管理者だけ比べる）
+  if (snap && rows && isAdmin()) KOUKA.変わった = BonusKouka.diff(snap, BonusKouka.snapshot(rows, periodId, ''));
+  KOUKA.状態 = snap ? 'ok' : rows ? (KOUKA.進み.行数 ? 'ok' : 'この回の評価は、考課アプリにまだありません') : liveErr ? '考課アプリのリストを読めませんでした（' + liveErr + '）' : '考課_評価 のリストがありません';
+}
+/** 考課を取り込む（管理者）。締め済みのときだけ */
+async function importKouka() {
+  if (!isAdmin() || DEC.FIX) { toast(DEC.FIX ? 'FIX 済みのため取り込めません' : '取り込めるのは管理者です'); return; }
+  let rows;
+  try { rows = DEMO ? demoKoukaRows() : await readKoukaRows(); }
+  catch (e) { toast('考課アプリのリストを読めませんでした：' + (e.message || e)); return; }
+  if (!rows) { toast('考課_評価 のリストがありません'); return; }
+  const pg = BonusKouka.progress(rows, KOUKA.periodId);
+  if (!pg.行数) { alert('この回の評価は、考課アプリにまだありません。'); return; }
+  if (!pg.締め) { alert('考課アプリでまだ締められていません。\n考課アプリの「事前準備」④で「締める」を押してから取り込んでください（締めると評価者は書けなくなります）。'); return; }
+  const prev = KOUKA.写し, next = BonusKouka.snapshot(rows, KOUKA.periodId, ME);
+  const ppl = Object.values(next.人), withSub = ppl.filter(k => k.進み.提出).length;
+  const changes = BonusKouka.diff(prev, next);
+  const codeOf = {};
+  DATA.対象者.forEach(p => { codeOf[BonusKouka.keyOf(p)] = p.社員番号; });
+  const unOk = changes.filter(c => /^部門評価/.test(c.内容) && codeOf[c.人のキー] && DEC.OK[codeOf[c.人のキー]] && !DEC.ランク[codeOf[c.人のキー]]);
+  let msg;
+  if (!prev) msg = `考課アプリの評価を取り込みます（${ppl.length}人、うち提出がある人 ${withSub}人）。\n社長はこの取り込んだ評価を見て決めます。よろしいですか？`;
+  else if (!changes.length) { toast('前に取り込んだときから変わっていません'); return; }
+  else msg = `前回（${fmtDate(prev.取り込み日時)}）から ${changes.length}人 変わっています：\n` + changes.slice(0, 15).map(c => '・' + c.氏名 + '：' + c.内容).join('\n') + (changes.length > 15 ? '\n…ほか' + (changes.length - 15) + '人' : '')
+    + (unOk.length ? `\n\n部門評価が変わった人のうち ${unOk.length}人 は社長OK済みのため、OK を外してもう一度見てもらいます。` : '')
+    + '\n\n社長が選んだランクとコメントは消しません。取り込み直しますか？';
+  if (!confirm(msg)) return;
+  try { if (DEMO) DEMO_SNAP = next; else await writeWithTag(koukaRel(), next); }
+  catch (e) { toast(e.conflict ? 'ほかの人が先に取り込みました。画面を開き直してください' : '取り込めませんでした：' + e.message); return; }
+  await saveDecision(d => { unOk.forEach(c => { delete d.OK[codeOf[c.人のキー]]; }); },
+    { 社員番号: '', 項目: '考課の取り込み', 前: prev ? fmtDate(prev.取り込み日時) + ' の分' : '', 後: ppl.length + '人（提出あり ' + withSub + '人）' + (unOk.length ? '・OK を外した ' + unOk.length + '人' : '') });
+  if (typeof UsageLog !== 'undefined' && UsageLog.log) UsageLog.log('考課の取り込み', prev ? '取り込み直し' : '初回');
+  await loadKouka(SEASON);
+  render();
+  if (!$('#vExcluded').classList.contains('hide')) renderExcluded();
+}
+/** 一覧の上の知らせ（考課アプリの進み・取り込み） */
+function koukaBannerText() {
+  const K = KOUKA, g = K.進み, btn = isAdmin() && !DEC.FIX ? ' <button class="koukaImport">考課を取り込む</button>' : '';
+  if (K.写し) {
+    const t = `考課アプリの評価：${fmtDate(K.写し.取り込み日時)} に取り込んだ分を表示しています（${shortName(K.写し.取り込んだ人)}）。`;
+    return K.変わった.length ? { cls: 'warn', html: esc(t) + `<b>取り込んだあとに ${K.変わった.length}人 の評価が考課アプリで変わっています。</b>` + (isAdmin() && !DEC.FIX ? ' <button class="koukaImport">取り込み直す</button>' : '') } : { cls: 'info', html: esc(t) };
+  }
+  if (!g || !g.行数) return null;
+  const sub = Object.values(g.人).reduce((a, x) => a + x.提出, 0), all = Object.values(g.人).reduce((a, x) => a + x.段数, 0);
+  if (g.締め) return { cls: 'warn', html: `考課アプリが締められました（提出 ${sub} / ${all} 段）。` + (btn ? '取り込むと、社長が評価を見られます。' + btn : '管理者が取り込むと、評価が表示されます。') };
+  return { cls: 'info', html: `考課アプリで評価を受け付けています（提出 ${sub} / ${all} 段）。締めたあとに取り込みます。それまでは考課表（エクセル）の考課を表示します。` };
 }
 async function readKoukaRows() {
   const site = await graphGet('/sites/' + PAYROLL_SITE_PATH + '?$select=id');
@@ -862,7 +935,7 @@ async function readKoukaRows() {
   }
   return out;
 }
-/** 見本：最初の2人だけ、考課アプリで評価した形にする（1人は三次がまだ）。架空のデータ */
+/** 見本：最初の2人だけ、考課アプリで評価した形にする（1人は三次がまだ・締め済み）。架空のデータ */
 function demoKoukaRows() {
   const out = [];
   DATA.対象者.filter(p => p.考課 && p.考課.項目 && p.考課.項目.length).slice(0, 2).forEach((p, n) => {
@@ -873,7 +946,7 @@ function demoKoukaRows() {
       tpl.items.forEach((it, j) => { choices[it.id] = Math.min(4, Math.max(0, 5 - Math.round((p.考課.項目[j].点[s - 1] || it.max * .6) / it.max * 5))); itemComments[it.id] = it.label + 'についての見本のコメント（' + s + '次）'; });
       const sub = !(n === 1 && s === 3);
       out.push({ periodId: '2099-summer', personKey: BonusKouka.keyOf(p), stage: s, status: sub ? 'submitted' : 'draft',
-        meta: { stage: s, reviewer: { name: route[s - 1].name }, route, template: tpl },
+        meta: { stage: s, reviewer: { name: route[s - 1].name }, route, template: tpl, period: { locked: true }, person: { name: p.氏名 } },
         entry: { choices, itemComments, goodPoints: '見本：段取りがよく、後輩への声かけも増えた（' + s + '次）', improvementPoints: '見本：報告が遅れることがあった。早めの相談を（' + s + '次）', note: s === 1 ? '見本：特記事項' : '' } });
     });
   });
