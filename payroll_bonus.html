@@ -167,6 +167,10 @@
   td.kseq small { color:var(--muted); font-size:11px; }
   td.kseq .arr { color:var(--muted); margin:0 3px; }
   .kprog { margin-left:6px; font-size:11px; padding:0 6px; border-radius:999px; color:var(--warn); border:1px solid color-mix(in srgb, var(--warn) 45%, var(--panel)); }
+  .moneysw { font-size:12.5px; color:var(--muted); display:flex; align-items:center; gap:4px; cursor:pointer; white-space:nowrap; }
+  body.nomoney .money { display:none !important; }
+  body:not(.nomoney) .nomoney-only { display:none !important; }
+  body.nomoney .decide { grid-template-columns:repeat(3, minmax(0, 1fr)) auto; }
   .hide { display:none !important; }
 </style>
 <link rel="stylesheet" href="payroll_theme.css?v=20261004">
@@ -194,12 +198,13 @@
     <button class="tab-btn" data-view="excluded">対象外・確認</button>
   </div>
   <div class="spacer"></div>
+  <label class="moneysw" title="表示しないにすると、評価額・支給額を隠して、考課とランクだけで決められます"><input type="checkbox" id="moneyToggle"> 金額を表示する</label>
   <span class="note" id="whoami"></span>
 </header>
 
 <main id="vList">
   <div class="cards">
-    <div class="card"><div class="lab">支給総額（振込）</div><div class="val" id="cTotal"></div><div class="sub" id="cTotal2"></div></div>
+    <div class="card money"><div class="lab">支給総額（振込）</div><div class="val" id="cTotal"></div><div class="sub" id="cTotal2"></div></div>
     <div class="card"><div class="lab">ランク分布</div><div class="val" style="font-size:13.5px;font-weight:500;line-height:1.6" id="cDist"></div></div>
     <div class="card"><div class="lab">社長OK</div><div class="val" id="cOk"></div><div class="sub">OK は何度でも取り消せます</div></div>
   </div>
@@ -216,7 +221,7 @@
     <button id="csvBtn">社労士に渡す一覧（CSV）</button>
     <button id="fixBtn" class="hide">FIX</button>
   </div>
-  <div class="legend"><span><i class="sw sw-changed"></i>考課の結果から変えたランク</span><span><i class="sw sw-jump"></i>前回から2段以上動いたランク</span><span><i class="sw sw-diff"></i>評価額と違う支給額（欠勤・日割り）</span><span class="muted">行をクリックすると詳しい中身</span></div>
+  <div class="legend"><span><i class="sw sw-changed"></i>考課の結果から変えたランク</span><span><i class="sw sw-jump"></i>前回から2段以上動いたランク</span><span class="money"><i class="sw sw-diff"></i>評価額と違う支給額（欠勤・日割り）</span><span class="muted">行をクリックすると詳しい中身</span></div>
   <div class="scrollx"><table id="listTable"></table></div>
   <div class="note">評価額＝固定分＋考課分（全員同じルール）。支給額＝評価額から欠勤の減額と日割り（試用明け・休職）を反映した、実際の振込額。</div>
 </main>
@@ -402,7 +407,7 @@ function render() {
   const edit = canEditRank();
   const th = (key, lab, cls) => `<th class="sortable ${cls || ''} ${sortKey === key ? 'sorted' : ''}" data-sort="${key}">${lab}${sortKey === key && key !== '部署' ? (sortDir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
   let html = '<thead><tr>' + th('氏名', '氏名') + th('部署', '部署') + th('等級', '等級') + th('年齢', '年齢', 'num') + th('勤続', '勤続', 'num') + '<th>考課（一次→二次→三次）</th>' + th('部門評価', '考課の結果') + th('前回', '前回')
-    + th('決定ランク', '決定ランク') + th('評価額', '評価額', 'num') + th('支給額', '支給額', 'num') + th('OK', 'OK') + '</tr></thead><tbody>';
+    + th('決定ランク', '決定ランク') + th('評価額', '評価額', 'num money') + th('支給額', '支給額', 'num money') + th('OK', 'OK') + '</tr></thead><tbody>';
   let curDept = null;
   const sums = {};
   rows.forEach(p => {
@@ -414,7 +419,7 @@ function render() {
     if (sortKey === '部署' && p.拠点 + p.部署 !== curDept) {
       curDept = p.拠点 + p.部署;
       const s = sums[curDept];
-      html += `<tr class="dept-sep"><td colspan="12">${esc(p.拠点)}｜${esc(p.部署)}<span class="sum">${s.n}人　評価額 ${yen(s.h)}　支給額 ${yen(s.pay)}</span></td></tr>`;
+      html += `<tr class="dept-sep"><td colspan="12">${esc(p.拠点)}｜${esc(p.部署)}<span class="sum">${s.n}人<span class="money">　評価額 ${yen(s.h)}　支給額 ${yen(s.pay)}</span></span></td></tr>`;
     }
     const rk = rankOf(p), r = calc(p, rk, SET), why = reasonOf(p, r);
     const opts = ['<option value="">—</option>'].concat(RANKS.map(x => `<option ${x === rk ? 'selected' : ''}>${x}</option>`)).join('');
@@ -425,8 +430,8 @@ function render() {
       <td class="num sub">${esc(p.年齢 || '')}</td><td class="num sub">${esc(tenureShort(p.勤続))}</td>
       <td class="kseq">${koukaSeq(p)}</td><td>${esc(p.部門評価 || '—')}</td><td>${esc(prevRank(p) || '—')}</td>
       <td><select class="rank ${changed ? 'changed' : ''} ${jump(p) ? 'jump' : ''}" data-rank="${esc(p.社員番号)}" ${edit ? '' : 'disabled'} aria-label="決定ランク" title="${esc(tip)}">${opts}</select></td>
-      <td class="num">${yen(r.hyoka)}</td>
-      <td class="num ${r.pay !== r.hyoka ? 'diff' : ''}">${yen(r.pay)}${why ? `<div class="reason">${esc(why)}</div>` : ''}</td>
+      <td class="num money">${yen(r.hyoka)}</td>
+      <td class="num money ${r.pay !== r.hyoka ? 'diff' : ''}">${yen(r.pay)}${why ? `<div class="reason">${esc(why)}</div>` : ''}</td>
       <td><span class="pill ${DEC.OK[p.社員番号] ? 'on' : ''}" data-ok="${esc(p.社員番号)}">${DEC.OK[p.社員番号] ? 'OK' : '未'}</span></td></tr>`;
   });
   $('#listTable').innerHTML = html + '</tbody>';
@@ -523,7 +528,7 @@ function openPop(code, keepScroll) {
       <div><span>年齢</span><b>${esc(p.年齢 || '—')}歳</b></div>
       <div><span>入社日</span><b>${esc(p.入社日 || '—')}</b></div>
       <div><span>勤続</span><b>${esc(p.勤続 || '—')}</b></div>
-      <div><span>基準内</span><b>${yen(p.基準内)}円</b></div>
+      <div class="money"><span>基準内</span><b>${yen(p.基準内)}円</b></div>
       <div class="wide"><span>直近の辞令</span><b>${esc(p.辞令日 || '')} ${esc((p.役職 || '').replace(/\s*を命ずる\s*$/, '')) || '—'}</b></div>
     </div>
 
@@ -533,8 +538,8 @@ function openPop(code, keepScroll) {
       <div><div class="lab">決定ランク（社長）</div>
         <select id="popRank" class="rank big-select ${changed ? 'changed' : ''} ${jump(p) ? 'jump' : ''}" ${edit ? '' : 'disabled'} aria-label="決定ランク">${opts}</select>
         <div class="sub2">${changed ? '考課の結果 ' + esc(p.部門評価 || '—') + ' から変えた' : '最初は考課の結果と同じ'}</div></div>
-      <div><div class="lab">評価額</div><div class="big">${yen(r.hyoka)}</div></div>
-      <div><div class="lab">支給額</div><div class="big ${r.pay !== r.hyoka ? 'diff' : ''}">${yen(r.pay)}</div>${why ? `<div class="reason">${esc(why)}</div>` : ''}</div>
+      <div class="money"><div class="lab">評価額</div><div class="big">${yen(r.hyoka)}</div></div>
+      <div class="money"><div class="lab">支給額</div><div class="big ${r.pay !== r.hyoka ? 'diff' : ''}">${yen(r.pay)}</div>${why ? `<div class="reason">${esc(why)}</div>` : ''}</div>
       <div><div class="lab">社長OK</div><div class="decide-actions">
         <button id="popOk" class="okbtn ${DEC.OK[code] ? 'on' : ''}" ${canOk ? '' : 'disabled'}>${DEC.OK[code] ? 'OK 済み（取り消す）' : 'OK にする'}</button>
         ${!DEC.OK[code] && idx >= 0 && idx < list.length - 1 ? `<button id="popOkNext" class="primary" ${canOk ? '' : 'disabled'}>OK して次へ →</button>` : ''}</div></div>
@@ -571,7 +576,8 @@ function openPop(code, keepScroll) {
       <div style="display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap"><button id="popSave" class="primary" ${edit ? '' : 'disabled'}>コメントを保存</button>
         <span class="note">${esc(lastChange(code))}</span></div>
       <h3>ランクの履歴（古い順 → 今回）</h3>${rankHistory(p, rk)}
-      <div class="ptabs"><button class="ptab ${tab === 'calc' ? 'on' : ''}" data-ptab="calc">計算</button><button class="ptab ${tab === 'att' ? 'on' : ''}" data-ptab="att">勤怠</button></div>
+      <div class="note nomoney-only" style="margin-top:14px">評価額・支給額の計算と勤怠は、右上の「金額を表示する」にすると出ます。</div>
+      <div class="money"><div class="ptabs"><button class="ptab ${tab === 'calc' ? 'on' : ''}" data-ptab="calc">計算</button><button class="ptab ${tab === 'att' ? 'on' : ''}" data-ptab="att">勤怠</button></div>
       <div data-ppane="calc" class="${tab === 'calc' ? '' : 'hide'}">
         <div class="formula">固定分 ＝ 基準内 ${yen(p.基準内)} × ${r.fixM.toFixed(2)}か月 ＝ <b>${yen(r.fix)}</b><br>
           考課分 ＝ 基準内 × ${esc(rk || '—')} の率 ${r.rate == null ? '—' : r.rate}か月 ＝ <b>${yen(r.kouka)}</b><br>
@@ -584,7 +590,7 @@ function openPop(code, keepScroll) {
           ${[['欠勤日数', '欠勤'], ['遅早回数', '遅早'], ['有給日数', '有給']].map(([key, lab]) =>
             `<tr><td>${lab}</td>${p.月別勤怠.map(m => `<td class="num ${key !== '有給日数' && m[key] ? 'hit' : ''}">${m[key] == null ? '—' : m[key]}</td>`).join('')}<td class="num"><b>${p[key]}</b></td></tr>`).join('')}
         </tbody></table>
-        <div class="note">${esc(monthNote(p.月別勤怠[0] && p.月別勤怠[0].月))}</div></div>
+        <div class="note">${esc(monthNote(p.月別勤怠[0] && p.月別勤怠[0].月))}</div></div></div>
     </section>
     </div>
   </div>`;
@@ -869,6 +875,23 @@ function fillDepts() {
 ['#deptSel', '#nameSearch', '#onlyNotOk'].forEach(s => $(s).addEventListener('input', render));
 
 document.addEventListener('click', e => { if (e.target.closest('.koukaImport')) importKouka(); });
+/* 金額を表示する／しない。1周目は金額を見ずに考課とランクだけで決め、2周目に金額を見て調整する使い方のため。
+   どちらにしたかは、その人のブラウザに覚えさせる（読めないときは「表示する」） */
+let SHOW_MONEY = true;
+try { SHOW_MONEY = localStorage.getItem('bonus.showMoney') !== '0'; } catch (e) { }
+function applyMoney() {
+  document.body.classList.toggle('nomoney', !SHOW_MONEY);
+  $('#moneyToggle').checked = SHOW_MONEY;
+}
+$('#moneyToggle').addEventListener('change', e => {
+  SHOW_MONEY = e.target.checked;
+  try { localStorage.setItem('bonus.showMoney', SHOW_MONEY ? '1' : '0'); } catch (err) { }
+  if (!SHOW_MONEY && (sortKey === '評価額' || sortKey === '支給額')) { sortKey = '部署'; sortDir = 1; }
+  applyMoney();
+  if (DATA) render();
+  if (typeof UsageLog !== 'undefined' && UsageLog.log) UsageLog.log('金額の表示', SHOW_MONEY ? '表示する' : '表示しない');
+});
+applyMoney();
 let toastTimer;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.remove('hide'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hide'), 2500); }
 
