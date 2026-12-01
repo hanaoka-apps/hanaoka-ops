@@ -39,6 +39,27 @@
    ・auth.html はリポジトリのルートにある。アプリもルートに置くこと
      （フォルダに入れると folder/auth.html を探して404になる）。
    ============================================================ */
+
+/* 今の住所（hanaoka-apps.github.io）→ 新しい住所（apps.hanaoka-corp.co.jp）へ自動で移る（2026-12）。
+   site_move.js と同じ処理。変えるときは両方を同じに直す（tests/test_site_move.cjs）。説明は site_move.js */
+/* SITE_MOVE_BEGIN */
+(function () {
+  var ON = false;   // 切り替えの日に true にする
+  try {
+    if (!ON || location.hostname !== 'hanaoka-apps.github.io') return;
+    var base = '/hanaoka-ops/';
+    var p = location.pathname;
+    if (p === '/hanaoka-ops') p = base;
+    if (p.indexOf(base) !== 0) return;
+    var rest = p.slice(base.length);
+    if (rest === 'hikkoshi.html' || rest === 'auth.html') return;
+    if (window.top !== window.self) return;
+    window.__haMoving = true;
+    location.replace('https://apps.hanaoka-corp.co.jp/' + rest + location.search + location.hash);
+  } catch (e) { /* 移せなくても画面は止めない */ }
+})();
+/* SITE_MOVE_END */
+
 (function () {
   var CLIENT_ID = 'd338d61b-01dc-4c7c-ac6b-aecf7f30d716';
   var TENANT_ID = '3933e8a0-c945-4e97-ae67-c82131087cad';

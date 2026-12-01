@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>設定の引っ越し | HANAOKA</title>
+<link rel="icon" type="image/svg+xml" href="favicon_hub_home.svg">
+<link rel="stylesheet" href="hanaoka_theme.css?v=20261004">
+<!--
+  設定の引っ越し（2026-12）
+  社内アプリの公開先が https://hanaoka-apps.github.io/hanaoka-ops/ から https://apps.hanaoka-corp.co.jp/ に変わると、
+  ブラウザーが画面ごとに覚えている設定（localStorage）は、住所が違うので新しい住所に引き継がれない。
+  このページは、決めた設定だけを、今の住所 → 新しい住所へ運ぶ。
+
+  ・今の住所でこのページを開き「新しい住所へ運ぶ」を押す → 新しい住所の同じページが開き、
+    2つのページのあいだで window.postMessage で受け渡す（URL にはデータを載せない。サーバーにも送らない）。
+  ・受け取る側は、送り主の住所（event.origin）が今の住所のときだけ受け付ける。決めた設定の名前（ITEMS）以外は書かない。
+  ・新しい住所に同じ設定が既にあって中身が違うときは、上書きしない（「上書きする」を選んだときだけ上書き）。
+  ・サインインは要らない（ブラウザーの中の設定だけを扱う）。利用ログには何も残さない。
+  ・今の住所から新しい住所へ自動で移る仕組み（hanaoka_auth.js など）は、このページだけは移さない。
+-->
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--txt); font-family: var(--font); font-size: 14px; line-height: 1.7; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; color: var(--navy); }
+  .lead { color: var(--sub); margin: 0 0 18px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 18px 20px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; }
+  .where { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--navy-soft); color: var(--navy); }
+  .items { list-style: none; margin: 0; padding: 0; }
+  .items li { display: flex; gap: 10px; align-items: flex-start; padding: 9px 0; border-top: 1px solid var(--line); }
+  .items li:first-child { border-top: none; }
+  .items .nm { font-weight: 600; }
+  .items .ap { color: var(--sub); font-size: 12px; }
+  .items .st { margin-left: auto; font-size: 12px; white-space: nowrap; color: var(--sub); }
+  .items .st.has { color: var(--green); font-weight: 700; }
+  .items .st.ok { color: var(--green); font-weight: 700; }
+  .items .st.keep { color: var(--amber); font-weight: 700; }
+  .items .st.ng { color: var(--red); font-weight: 700; }
+  .btn { display: inline-block; border: none; border-radius: 10px; padding: 10px 18px; font: inherit; font-weight: 700; cursor: pointer; background: var(--navy); color: #fff; }
+  .btn:hover { background: var(--navy-deep); }
+  .btn[disabled] { opacity: .5; cursor: default; }
+  .opt { display: block; margin: 12px 0 14px; color: var(--sub); font-size: 13px; }
+  .msg { margin-top: 12px; padding: 10px 14px; border-radius: 10px; display: none; }
+  .msg.show { display: block; }
+  .msg.info { background: var(--navy-soft); color: var(--navy); }
+  .msg.ok { background: var(--green-soft); color: var(--green); }
+  .msg.ng { background: var(--red-soft); color: var(--red); }
+  .note { color: var(--sub); font-size: 13px; }
+  .note ul { margin: 6px 0 0; padding-left: 20px; }
+  a { color: var(--navy); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>設定の引っ越し</h1>
+  <p class="lead">社内アプリの住所が新しくなりました。このブラウザーに残っている設定を、新しい住所へ運びます。</p>
+
+  <!-- 今の住所で開いたとき：運ぶ側 -->
+  <section id="viewSend" hidden>
+    <div class="card">
+      <h2>このブラウザーに残っている設定 <span class="where">今の住所</span></h2>
+      <ul class="items" id="sendList"></ul>
+      <label class="opt"><input type="checkbox" id="overwrite"> 新しい住所に同じ設定が既にあっても、こちらの内容で上書きする</label>
+      <button class="btn" id="btnSend" type="button">新しい住所へ運ぶ</button>
+      <div class="msg" id="sendMsg"></div>
+    </div>
+  </section>
+
+  <!-- 新しい住所で開いたとき：受け取る側 -->
+  <section id="viewRecv" hidden>
+    <div class="card">
+      <h2>設定を受け取る <span class="where">新しい住所</span></h2>
+      <div id="recvWait" class="msg info show">今の住所のページから設定を受け取っています…</div>
+      <ul class="items" id="recvList"></ul>
+      <div class="msg" id="recvMsg"></div>
+    </div>
+  </section>
+
+  <!-- 新しい住所で、直接開いたとき -->
+  <section id="viewHowto" hidden>
+    <div class="card">
+      <h2>使い方</h2>
+      <p>このページは、<b>今の住所</b>で開いてから使います。下のリンクを、今まで使っていたのと<b>同じブラウザー</b>で開き、「新しい住所へ運ぶ」を押してください。</p>
+      <p><a id="oldLink" href="#">今の住所の「設定の引っ越し」を開く</a></p>
+    </div>
+  </section>
+
+  <div class="card note">
+    <b>知っておいてほしいこと</b>
+    <ul>
+      <li>設定は<b>パソコンごと・ブラウザーごと</b>に残っています。いくつかのパソコンや、Edge と Chrome の両方で使っていた人は、それぞれで1回ずつ運んでください。</li>
+      <li>サインインは運びません。新しい住所で初めて開くときは、いつもの会社のアカウントでサインインしてください。</li>
+      <li>表示の切り替え（たたむ・広げる、文字の大きさなど）は運びません。新しい住所で選び直してください。</li>
+      <li>業務のデータ（SharePoint の中身）は、今の住所と新しい住所で同じです。運ぶ必要はありません。</li>
+      <li>運んだあとも、今の住所の設定は消しません。</li>
+    </ul>
+    <p style="margin:10px 0 0"><a href="hanaoka_hub.html">HANAOKA HUB へ</a></p>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  // ── 住所 ─────────────────────────────────────────────
+  var OLD = { origin: 'https://hanaoka-apps.github.io', page: 'https://hanaoka-apps.github.io/hanaoka-ops/hikkoshi.html' };
+  var NEW = { origin: 'https://apps.hanaoka-corp.co.jp', page: 'https://apps.hanaoka-corp.co.jp/hikkoshi.html' };
+  // 手元で試すときだけ：localhost では ?old=…&new=… で2つの住所を指定できる（本番の住所では効かない）
+  var host = location.hostname, testQs = '';
+  if (host === 'localhost' || host === '127.0.0.1') {
+    testQs = location.search;   // 受け取る側にも同じ指定を渡す
+    var q = new URLSearchParams(location.search);
+    if (q.get('old') && q.get('new')) {
+      OLD = { origin: new URL(q.get('old')).origin, page: q.get('old') };
+      NEW = { origin: new URL(q.get('new')).origin, page: q.get('new') };
+    }
+  }
+
+  // ── 運ぶ設定（ここに書いた名前だけを運ぶ）──────────────────
+  var ITEMS = [
+    { keys: ['fax-reply-snippets-v1', 'fax-reply-snippets-seen-v1'], name: 'FAX返信の定型文', app: '案件管理（FAX返信）' },
+    { keys: ['fax-reply-stamp-v1'], name: 'FAX返信のデータ印', app: '案件管理（FAX返信）' },
+    { keys: ['mine-assignee-v1', 'mine-sort-v1', 'case-sort-v1', 'fax-my-dept', 'mail-pdf-layout'], name: '案件管理の見方（担当・並び順・部署・メールの配置）', app: '案件管理' },
+    { keys: ['pc_sender'], name: '差出人・会社の情報', app: '価格・送料の早見' },
+    { keys: ['hanaoka.reserve.presets.v1'], name: '保存した絞り込み', app: '統合予約' },
+    { keys: ['hanaoka.staff.deps.v1'], name: '表示する部署', app: 'スケジュール' },
+    { keys: ['ar_recent_customers'], name: '最近使った得意先', app: '請求' },
+    { keys: ['cockpit_learned'], name: '学習辞書（振込名と会社コード）', app: '入金消込' },
+    { keys: ['cockpit_decisions'], name: '消込の判断（保留・取り消しを含む）', app: '入金消込' }
+  ];
+  var ALL_KEYS = {};
+  ITEMS.forEach(function (it) { it.keys.forEach(function (k) { ALL_KEYS[k] = true; }); });
+  var MAX_LEN = 5 * 1024 * 1024;   // 1つの設定の上限（文字数）
+
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { localStorage.setItem(k, v); }
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function show(id, cls, text) { var e = $(id); e.className = 'msg show ' + cls; e.textContent = text; }
+  function row(it, stCls, stText, withBox, checked, idx) {
+    return '<li>' + (withBox ? '<input type="checkbox" data-i="' + idx + '"' + (checked ? ' checked' : '') + (stCls ? '' : ' disabled') + '>' : '') +
+      '<div><div class="nm">' + esc(it.name) + '</div><div class="ap">' + esc(it.app) + '</div></div>' +
+      '<span class="st ' + stCls + '">' + esc(stText) + '</span></li>';
+  }
+
+  // ── 今の住所：運ぶ側 ────────────────────────────────────
+  function startSend() {
+    $('viewSend').hidden = false;
+    var found = ITEMS.map(function (it) { return it.keys.some(function (k) { return lsGet(k) !== null; }); });
+    $('sendList').innerHTML = ITEMS.map(function (it, i) { return row(it, found[i] ? 'has' : '', found[i] ? 'あり' : 'なし', true, found[i], i); }).join('');
+    if (!found.some(Boolean)) {
+      $('btnSend').disabled = true;
+      show('sendMsg', 'info', 'このブラウザーには、運ぶ設定がありません。このまま新しい住所を使ってください。');
+      return;
+    }
+    $('btnSend').addEventListener('click', send);
+  }
+
+  function send() {
+    var picked = {};
+    document.querySelectorAll('#sendList input[type=checkbox]').forEach(function (b) {
+      if (!b.checked) return;
+      ITEMS[+b.dataset.i].keys.forEach(function (k) { var v = lsGet(k); if (v !== null) picked[k] = v; });
+    });
+    if (!Object.keys(picked).length) { show('sendMsg', 'info', '運ぶ設定を選んでください。'); return; }
+    var overwrite = $('overwrite').checked;
+    var win = window.open(NEW.page + testQs + '#receive', 'hanaoka_hikkoshi');
+    if (!win) { show('sendMsg', 'ng', '新しい住所のページを開けませんでした。ブラウザーのポップアップのブロックを外して、もう一度押してください。'); return; }
+    $('btnSend').disabled = true;
+    show('sendMsg', 'info', '新しい住所のページに渡しています…（新しいタブが開きます）');
+    var sent = false;
+    var timer = setTimeout(function () {
+      window.removeEventListener('message', onMsg);
+      $('btnSend').disabled = false;
+      show('sendMsg', 'ng', '新しい住所のページから返事がありませんでした。開いたタブを閉じて、もう一度押してください。');
+    }, 60000);
+    function onMsg(e) {
+      if (e.origin !== NEW.origin || e.source !== win || !e.data) return;
+      if (e.data.type === 'hikkoshi-ready' && !sent) {
+        sent = true;
+        win.postMessage({ type: 'hikkoshi-data', items: picked, overwrite: overwrite }, NEW.origin);
+      } else if (e.data.type === 'hikkoshi-done') {
+        clearTimeout(timer);
+        window.removeEventListener('message', onMsg);
+        var r = e.data.result || {};
+        show('sendMsg', 'ok', '運びました（運んだ ' + (r.moved || 0) + '・新しい住所に既にあったので残した ' + (r.kept || 0) + '）。新しいタブの画面で結果を見られます。');
+      }
+    }
+    window.addEventListener('message', onMsg);
+  }
+
+  // ── 新しい住所：受け取る側 ──────────────────────────────
+  function startRecv() {
+    $('viewRecv').hidden = false;
+    var opener = window.opener;
+    var got = false;
+    var tries = 0;
+    var ping = setInterval(function () {   // 運ぶ側が待っているところへ「準備できた」を送る（届くまで何回か）
+      if (got || ++tries > 60) { clearInterval(ping); if (!got) show('recvMsg', 'ng', '今の住所のページから設定が届きませんでした。今の住所のページで、もう一度「新しい住所へ運ぶ」を押してください。'); $('recvWait').className = 'msg'; return; }
+      try { opener.postMessage({ type: 'hikkoshi-ready' }, OLD.origin); } catch (e) {}
+    }, 500);
+    window.addEventListener('message', function (e) {
+      if (got || e.origin !== OLD.origin || e.source !== opener || !e.data || e.data.type !== 'hikkoshi-data') return;
+      got = true;
+      clearInterval(ping);
+      $('recvWait').className = 'msg';
+      var items = e.data.items || {}, overwrite = !!e.data.overwrite;
+      var res = { moved: 0, kept: 0, failed: 0 };
+      var lines = ITEMS.map(function (it) {
+        var keys = it.keys.filter(function (k) { return Object.prototype.hasOwnProperty.call(items, k); });
+        if (!keys.length) return '';
+        var st = 'ok', txt = '運んだ';
+        keys.forEach(function (k) {
+          var v = items[k];
+          if (!ALL_KEYS[k] || typeof v !== 'string' || v.length > MAX_LEN) { st = 'ng'; txt = '運べなかった'; res.failed++; return; }
+          var cur = lsGet(k);
+          if (cur !== null && cur !== v && !overwrite) { if (st === 'ok') { st = 'keep'; txt = '新しい住所の設定を残した'; } res.kept++; return; }
+          try { lsSet(k, v); res.moved++; } catch (err) { st = 'ng'; txt = '運べなかった（保存できない）'; res.failed++; }
+        });
+        return row(it, st, txt, false);
+      }).join('');
+      $('recvList').innerHTML = lines;
+      show('recvMsg', res.failed ? 'ng' : 'ok', res.failed
+        ? '一部の設定を運べませんでした。福田まで連絡ください。'
+        : '引っ越しが終わりました。新しい住所でアプリを開くと、運んだ設定が使われます。');
+      try { opener.postMessage({ type: 'hikkoshi-done', result: res }, OLD.origin); } catch (err) {}
+    });
+  }
+
+  // ── どちらの住所で開いたか ───────────────────────────────
+  var here = location.origin;
+  if (here === OLD.origin) startSend();
+  else if (here === NEW.origin && location.hash === '#receive' && window.opener) startRecv();
+  else {
+    $('viewHowto').hidden = false;
+    $('oldLink').href = OLD.page;
+  }
+})();
+</script>
+</body>
+</html>
