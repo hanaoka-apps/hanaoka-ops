@@ -89,6 +89,7 @@
   .seg{display:inline-flex;border:1px solid var(--line-strong);border-radius:9px;overflow:hidden}
   .seg button{border:none;background:var(--surface);padding:5px 12px;font-size:12.5px;font-weight:700;color:var(--sub);cursor:pointer}
   .seg button[aria-pressed=true]{background:var(--navy);color:#fff}
+  .kg td.rec input{color:var(--navy);font-weight:700;background:var(--cyan-soft)} .kg td.bad input{outline:2px solid var(--red)}
   .trial{background:var(--amber-soft);color:var(--amber);border-radius:8px;padding:8px 12px;font-size:12.5px;margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
   .kg{border-collapse:separate;border-spacing:0;width:auto}
   .kg th,.kg td{padding:0;border-bottom:1px solid var(--line);border-right:1px solid var(--line);font-size:12px;text-align:right;height:24px}
@@ -224,7 +225,7 @@
         <span id="orderWrap"><span class="lbl" style="margin-left:10px">並び</span><span class="seg" id="orderSeg"><button data-o="item" aria-pressed="true">品目ごと</button><button data-o="proc" aria-pressed="false">工程ごと</button></span></span>
         <span id="spanWrap"><span class="lbl" style="margin-left:10px">期間</span><span class="seg" id="spanSeg"><button data-s="near" aria-pressed="true">先週〜来月末</button><button data-s="all" aria-pressed="false">全部</button></span></span>
       </div>
-      <div class="trial" id="trial">試作です。計画・実績のマスに数字を入れられますが、<b>保存はされません</b>（今は試作。正式な入力の場所は別途お知らせします）。入れた数字で着地・遅延がどう変わるかを試せます。<span id="chgInfo"></span></div>
+      <div class="trial" id="trial"><span class="seg" id="srcSeg"><button data-src="excel">入力：Excel（今）</button><button data-src="html">HTML（試行）</button></span><span id="trialMsg"></span><span id="chgInfo"></span></div>
     </div>
     <section id="tab-plan" hidden><div id="planBody"></div></section>
     <section id="tab-alloc" hidden><div id="allocBody"></div></section>
@@ -233,7 +234,7 @@
 
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
-<script src="nouki_kaitou_core.js?v=20261201c"></script>
+<script src="nouki_kaitou_core.js?v=20261201d"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -241,6 +242,8 @@ const XL = { drive: 'b!2zhVauBZ1kGM729G1nO3DrG_OGxphilJmaisN71MVslM8PVBzr9XSIKtx
 const PL_DRIVE = 'b!JT-BVyiLrECv-h59BtVoApKOQutjbKlGoUT2oig6LyO5ej8pUQ4QQIYH904CzeZ8';                                            // FUJIN のデータ（plan_ledger.json）
 const SITE_ID = 'hanaokacorp.sharepoint.com,57813f25-8b28-40ac-affa-1e7d06d56802,eb428e92-6c63-46a9-a144-f6a2283a2f23';  // SharedMasters のあるサイト
 const SCOPES = ['User.Read', 'Files.Read.All', 'Sites.Read.All'];
+const WSCOPES = ['Files.ReadWrite.All'];   // 保存するときだけ（HTML で入れた計画・実績を SharedMasters に書く）
+const KANRI_FILE = 'frame_kanri.json';       // SharedMasters に置く、HTML で入れた工場の計画・実績（福田さん了承の保存先）
 const XLSX_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const $ = id => document.getElementById(id);
@@ -251,8 +254,11 @@ const mdS = d => d ? `${d.getMonth() + 1}/${d.getDate()}` : '';
 
 let pca = null, account = null;
 let S = { jd: {}, jdState: '', smDrive: null, FR: null, PL: null, xlMeta: null, sample: false, errs: [], last: null, today: new Date(),
-          grp: '', view: 'day', span: 'near', edits: {}, wk: 0, order: 'item', sort: { key: 'ship', dir: 1 }, sheetKind: '' };
+          grp: '', view: 'day', span: 'near', edits: {}, src: srcPref(), kj: null, xlKanri: null, saving: false, wk: 0, order: 'item', sort: { key: 'ship', dir: 1 }, sheetKind: '' };
 
+/* 工場の計画・実績をどこから読むか：'excel'（今）／'html'（試行。SharedMasters の frame_kanri.json）。見る人ごとの設定 */
+function srcPref() { try { return localStorage.getItem('nouki_src') === 'html' ? 'html' : 'excel'; } catch (e) { return 'excel'; } }
+function setSrc(v) { try { localStorage.setItem('nouki_src', v); } catch (e) {} S.src = v; useKanri(); applyAuto(); afterLoad(); }
 /* ---------- サインインと読み込み ---------- */
 async function init() {
   $('sampleBtn').onclick = () => startSample();
@@ -272,6 +278,10 @@ function showApp() { $('loginScreen').style.display = 'none'; $('app').style.dis
 async function token() {
   try { return (await pca.acquireTokenSilent({ scopes: SCOPES, account })).accessToken; }
   catch (e) { return (await pca.acquireTokenPopup({ scopes: SCOPES })).accessToken; }
+}
+async function wtoken() {
+  try { return (await pca.acquireTokenSilent({ scopes: WSCOPES, account })).accessToken; }
+  catch (e) { return (await pca.acquireTokenPopup({ scopes: WSCOPES })).accessToken; }
 }
 async function gget(path, as) {
   const r = await fetch('https://graph.microsoft.com/v1.0' + path, { headers: { Authorization: 'Bearer ' + await token() }, cache: 'no-store' });
@@ -304,13 +314,80 @@ async function loadAll() {
         gget(`/drives/${d}/root:/${encodeURIComponent('構成マスタ.csv')}:/content`, 'buf'),
         gget(`/drives/${d}/root:/frame_stock.json:/content`).catch(() => null),
         gget(`/drives/${d}/root:/ship_index.json:/content`).catch(() => null)]);
+      await loadKj(d);
       S.auto = { histAt: hm.lastModifiedDateTime, hist, bomText: decodeText(bomBuf), stock, ship };
     })().catch(e => { S.auto = null; S.errs.push('注残（FUJIN のデータ）を読めませんでした。工場の計画のファイルにある注残で出しています：' + e.message); })
   ];
   await Promise.all(jobs);
+  S.xlKanri = S.FR ? S.FR.kanri : null;
+  useKanri();
   applyAuto();
   afterLoad();
   if (S.FR && !S.FR.autoOrders) enrichDates(S.FR.orders.map(o => o.no));
+}
+/* HTML で入れた計画・実績（frame_kanri.json）を読む。まだ無ければ null */
+async function loadKj(d) {
+  d = d || await smDrive();
+  try {
+    const m = await gget(`/drives/${d}/root:/${KANRI_FILE}?$select=eTag,lastModifiedDateTime`);
+    const js = await gget(`/drives/${d}/root:/${KANRI_FILE}:/content`);
+    S.kj = { etag: m.eTag, at: m.lastModifiedDateTime, js };
+  } catch (e) { if (/404/.test(e.message)) S.kj = null; else throw e; }
+}
+/* 表示に使う工場の計画・実績を選ぶ（HTML を選んでいて保存ファイルがあればそれ、なければ Excel） */
+function useKanri() {
+  if (!S.FR) return;
+  S.edits = {};
+  if (S.src === 'html' && S.kj) {
+    try { S.FR.kanri = NC.kanriFromJson(S.kj.js); return; } catch (e) { S.errs.push('HTML の保存ファイルを読めませんでした：' + e.message); }
+  }
+  S.FR.kanri = S.xlKanri;
+}
+/* 保存：変えたマスを入れて frame_kanri.json に書く。ほかの人が先に保存していたら止める（上書きしない） */
+async function saveKanri() {
+  if (S.saving) return;
+  const K = S.FR.kanri, keys = Object.keys(S.edits);
+  if (!keys.length) return;
+  S.saving = true; updChg();
+  try {
+    const by = account ? (account.name || account.username || '') : '', at = new Date().toISOString();
+    const rows = K.rows.map(r => ({ item: r.item, proc: r.proc, note: r.note, plan: r.plan.slice(), rec: (r.rec || []).slice(), act: r.act.slice() }));
+    const log = (S.kj && S.kj.js.log) ? S.kj.js.log.slice(-1500) : [];
+    keys.forEach(key => {
+      const [ri, k, di] = key.split(':').map((x, i) => i === 1 ? x : +x), r = rows[ri], v = S.edits[key], day = NC.isoDay(K.dates[di]);
+      if (k === 'p') {
+        const from = NC.planText(r.plan[di], r.rec[di]);
+        r.plan[di] = v ? v.total : null; r.rec[di] = v ? v.rec : null;
+        log.push({ at, by, item: r.item, proc: r.proc, kind: '計画', day, from, to: v ? NC.planText(v.total, v.rec) : '' });
+      } else {
+        log.push({ at, by, item: r.item, proc: r.proc, kind: '実績', day, from: r.act[di] == null ? '' : String(r.act[di]), to: v == null ? '' : String(v) });
+        r.act[di] = v;
+      }
+    });
+    await putKj(NC.kanriToJson({ dates: K.dates, rows }, { savedAt: at, savedBy: by, log }), S.kj ? S.kj.etag : null);
+    await loadKj(); useKanri(); applyAuto(); afterLoad();
+  } catch (e) { alert('保存できませんでした：' + e.message); }
+  S.saving = false; updChg();
+}
+async function putKj(js, etag) {
+  const d = await smDrive();
+  const h = { Authorization: 'Bearer ' + await wtoken(), 'Content-Type': 'application/json' };
+  if (etag) h['If-Match'] = etag; else h['If-None-Match'] = '*';
+  const r = await fetch(`https://graph.microsoft.com/v1.0/drives/${d}/root:/${KANRI_FILE}:/content`, { method: 'PUT', headers: h, body: JSON.stringify(js) });
+  if (r.status === 412 || r.status === 409) throw new Error('ほかの人が先に保存しました。「読み直す」を押してから、もう一度入れてください');
+  if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 403 || r.status === 401 ? '（保存する権限がありません。福田さんに確認）' : ''));
+}
+/* 最初の 1 回：Excel の今の計画・実績から frame_kanri.json を作る */
+async function importFromExcel() {
+  if (!S.xlKanri || S.saving) return;
+  if (!confirm('Excel の今の計画・実績を、HTML の保存ファイルにコピーします。よろしいですか？')) return;
+  S.saving = true;
+  try {
+    const by = account ? (account.name || account.username || '') : '', at = new Date().toISOString();
+    await putKj(NC.kanriToJson(S.xlKanri, { savedAt: at, savedBy: by, log: [{ at, by, kind: 'Excelから作成' }] }), null);
+    await loadKj(); useKanri(); applyAuto(); afterLoad();
+  } catch (e) { alert('作れませんでした：' + e.message); }
+  S.saving = false;
 }
 function decodeText(buf) {
   const u8 = new Uint8Array(buf);
@@ -375,7 +452,7 @@ function startSample() {
 function afterLoad() {
   $('msg').innerHTML = S.errs.map(e => `<div class="err">⚠ ${esc(e)}</div>`).join('');
   $('msg').style.display = S.errs.length ? 'block' : 'none';
-  const xl = S.sample ? '見本データ（架空）' : S.xlMeta ? `工場の計画 最終更新 <b>${esc(stamp(S.xlMeta.lastModifiedDateTime))}</b>${S.xlMeta.lastModifiedBy && S.xlMeta.lastModifiedBy.user ? '（' + esc(S.xlMeta.lastModifiedBy.user.displayName) + '）' : ''}` : '工場の計画：読めていません';
+  const xl = S.sample ? '見本データ（架空）' : S.src === 'html' && S.kj ? `HTML で入力（試行） 保存 <b>${esc(stamp(S.kj.at))}</b>${S.kj.js.savedBy ? '（' + esc(S.kj.js.savedBy) + '）' : ''}` : S.xlMeta ? `工場の計画 最終更新 <b>${esc(stamp(S.xlMeta.lastModifiedDateTime))}</b>${S.xlMeta.lastModifiedBy && S.xlMeta.lastModifiedBy.user ? '（' + esc(S.xlMeta.lastModifiedBy.user.displayName) + '）' : ''}` : '工場の計画：読めていません';
   const note = S.sample ? '' : S.FR && S.FR.autoOrders ? `<span>注残 <b>${esc(stamp(S.auto.histAt))}</b> 時点（FUJIN・1日2回自動）</span>${S.auto.ship && S.auto.ship.generatedAt ? `<span>出荷実績 <b>${esc(stamp(S.auto.ship.generatedAt))}</b> 時点（毎時自動）</span>` : ''}<span>起点在庫 ${S.FR.stockSrc && S.FR.stockSrc !== 'file' ? esc(S.FR.stockSrc) + ' 入力' : '工場の計画のファイルから'}</span>` : S.FR && S.FR.note ? `<span>${esc(S.FR.note)}</span>` : '';
   const pl = S.PL ? `FUJIN 基準日 <b>${esc((S.PL.asOf || '').replace(/-/g, '/'))}</b>` : 'FUJIN：読めていません';
   $('srcInfo').innerHTML = `<span>フレーム：${xl}</span>${note}<span>ハンドル・キャスター：${pl}</span>`;
@@ -494,8 +571,15 @@ function renderGrpChips() {
   const gs = groups();
   $('grpChips').innerHTML = ['', ...gs].map(g => `<button class="chip" data-g="${esc(g)}" aria-pressed="${S.grp === g}">${g ? esc(g) : '全部'}</button>`).join('');
 }
-function kval(ri, k, di) { const key = ri + ':' + k + ':' + di; if (key in S.edits) return S.edits[key]; const r = S.FR.kanri.rows[ri]; return (k === 'p' ? r.plan : r.act)[di]; }
-function krow(ri) { const K = S.FR.kanri, n = K.dates.length, p = [], a = []; for (let i = 0; i < n; i++) { p.push(kval(ri, 'p', i)); a.push(kval(ri, 'a', i)); } return { p, a }; }
+/* マスの値。計画は { total, rec }（rec＝挽回分）、実績は数字 */
+function kval(ri, k, di) {
+  const key = ri + ':' + k + ':' + di, r = S.FR.kanri.rows[ri];
+  if (key in S.edits) { const v = S.edits[key]; return k === 'p' ? (v ? v.total : null) : v; }
+  return (k === 'p' ? r.plan : r.act)[di];
+}
+function krec(ri, di) { const key = ri + ':p:' + di; if (key in S.edits) { const v = S.edits[key]; return v ? v.rec : null; } const r = S.FR.kanri.rows[ri]; return r.rec ? r.rec[di] : null; }
+function krow(ri) { const K = S.FR.kanri, n = K.dates.length, p = [], a = [], rc = []; for (let i = 0; i < n; i++) { p.push(kval(ri, 'p', i)); a.push(kval(ri, 'a', i)); rc.push(krec(ri, i)); } return { p, a, rc }; }
+function kcalc(ri) { const { p, a, rc } = krow(ri); return NC.kanriCalc(S.FR.kanri.dates, p, a, S.today, S.FR.hol, rc); }
 function span(dates) {
   const T = NC.todayIndex(dates, S.today);
   if (S.span === 'all') return [0, dates.length];
@@ -504,7 +588,8 @@ function span(dates) {
   return [Math.max(0, T - 7), to];
 }
 /* 遅延（表の始めからの通し）のマス。工場は計画を触らず、遅れは空いている日に多めに作って実績を入れる → 作り終わるまで出る */
-const delayCell = v => v < 0 ? `<span class="neg2">遅れ${fmt(-v)}</span>` : v > 0 ? `<span class="pos">先行${fmt(v)}</span>` : '';
+const delayCell = c => (c.delay < 0 ? `<span class="neg2">遅れ${fmt(-c.delay)}</span>` : c.delay > 0 ? `<span class="pos">先行${fmt(c.delay)}</span>` : '') +
+  (c.recPlan ? `<br><small>挽回予定${c.recPlan > 0 ? '+' : ''}${fmt(c.recPlan)}</small>` : '');
 const sgn = v => v > 0 ? `<span class="pos">+${fmt(v)}</span>` : v < 0 ? `<span class="neg2">${fmt(v)}</span>` : '0';
 function dayCls(d) { const T0 = day0(S.today); return (NC.isOff(S.FR.hol, d) ? 'off ' : '') + (d.getTime() === T0.getTime() ? 'tod ' : ''); }
 function renderPlan() {
@@ -530,11 +615,13 @@ function inGrp(item) { return !S.grp || NC.itemGroup(item) === S.grp; }
 /* 遅れ・先行のある工程の知らせと、毎日の手順 */
 function aheadHtml(K) {
   const list = K.rows.map((r, ri) => ({ r, ri })).filter(x => inGrp(x.r.item)).map(x => {
-    const { p, a } = krow(x.ri); return { r: x.r, d: NC.kanriCalc(K.dates, p, a, S.today, S.FR.hol).delay };
+    const c = kcalc(x.ri); return { r: x.r, d: c.delay, rp: c.recPlan };
   }).filter(x => x.d);
-  const rule = `<div class="sub" style="margin:4px 0">毎日：その日の夜までに実績を入れる。<b>計画は触らない</b>。遅れは空いている日に多めに作って実績を入れる（遅れの数は作り終わるまで出る）。先に作った分は、先の計画から自動で引いて引き当てしている</div>`;
+  const rule = S.src === 'html' && S.kj
+    ? `<div class="sub" style="margin:4px 0">毎日：その日の夜までに実績を入れる。過ぎた日の計画は触らない。遅れたら翌日以降の計画のマスに<b>「+61」</b>（もとの計画があれば「94+61」）と入れる＝挽回分。遅延は挽回分を作り終わると 0 に戻る。先に作ったら先の計画を「42-42」のように減らす</div>`
+    : `<div class="sub" style="margin:4px 0">毎日：その日の夜までに実績を入れる。<b>計画は触らない</b>。遅れは空いている日に多めに作って実績を入れる（遅れの数は作り終わるまで出る）。先に作った分は、先の計画から自動で引いて引き当てしている</div>`;
   const late = list.filter(x => x.d < 0), ah = list.filter(x => x.d > 0);
-  return rule + (late.length ? `<div class="warn"><b>遅れている工程</b>（空いている日に多めに作る）<br>${late.map(x => `${esc(x.r.item)} ${esc(x.r.proc)}：遅れ <b>${fmt(-x.d)}</b> 枚`).join('　／　')}</div>` : '') +
+  return rule + (late.length ? `<div class="warn"><b>遅れている工程</b><br>${late.map(x => `${esc(x.r.item)} ${esc(x.r.proc)}：遅れ <b>${fmt(-x.d)}</b> 枚${x.rp > 0 ? `（挽回予定 ${fmt(x.rp)}${x.rp >= -x.d ? ' ✓' : '・あと ' + fmt(-x.d - x.rp)}）` : '（挽回の計画なし）'}`).join('　／　')}</div>` : '') +
     (ah.length ? `<div class="sub" style="margin:4px 0">先に作った工程：${ah.map(x => `${esc(x.r.item)} ${esc(x.r.proc)} ${fmt(x.d)}`).join('、')}</div>` : '');
 }
 function gridHtml(K) {
@@ -550,16 +637,17 @@ function gridHtml(K) {
     const r = K.rows[ri];
     const gkey = byProc ? r.proc : NC.itemGroup(r.item);
     if (byProc && gkey !== prev) body += procTotalRow(K, r.proc, from, ds);
-    const { p, a } = krow(ri), c = NC.kanriCalc(K.dates, p, a, t, S.FR.hol), ng = gkey !== prev ? ' newg' : ''; prev = gkey;
+    const { p, a, rc } = krow(ri), c = kcalc(ri), ng = gkey !== prev ? ' newg' : ''; prev = gkey;
     const cell = (k, i) => {
       const di = from + i, v = k === 'p' ? p[di] : a[di], key = ri + ':' + k + ':' + di;
       const st = k === 'a' ? NC.actState(K.dates[di], p[di], a[di], t) : '';
-      return `<td class="${dayCls(K.dates[di])}${st}${key in S.edits ? ' chg' : ''}"><input inputmode="numeric" data-k="${key}" value="${v == null ? '' : v}"></td>`;
+      const txt = k === 'p' ? NC.planText(v, rc[di]) : (v == null ? '' : v), rcl = k === 'p' && rc[di] ? ' rec' : '';
+      return `<td class="${dayCls(K.dates[di])}${st}${rcl}${key in S.edits ? ' chg' : ''}"><input inputmode="${k === 'p' ? 'text' : 'numeric'}" data-k="${key}" value="${txt}"></td>`;
     };
     body += `<tr class="pl${ng}"><td class="fx f1">${esc(r.item)}</td><td class="fx f2" title="${esc(r.note)}">${esc(r.proc)}</td><td class="fx f3">計画</td>` +
       `<td class="fx f4" id="ld-${ri}">${fmt(c.land)}</td><td class="fx f5" id="nx-${ri}">${c.next ? fmt(c.next) : ''}</td><td class="fx f6"></td>${ds.map((d, i) => cell('p', i)).join('')}</tr>`;
     body += `<tr class="ac"><td class="fx f1">${esc(r.item)}</td><td class="fx f2">${esc(r.proc)}</td><td class="fx f3">実績</td><td class="fx f4"></td><td class="fx f5"></td>` +
-      `<td class="fx f6" id="dl-${ri}">${delayCell(c.delay)}</td>${ds.map((d, i) => cell('a', i)).join('')}</tr>`;
+      `<td class="fx f6" id="dl-${ri}">${delayCell(c)}</td>${ds.map((d, i) => cell('a', i)).join('')}</tr>`;
   });
   return `<div class="card"><div class="hd"><b>計画・実績（工程ごと）</b><span class="sub">上の行が計画、下の行（黄色）が実績${byProc ? '。紺の行＝その工程の1日の合計（黄色の「なし」＝空いている日。そこに計画を入れられる）' : ''}</span></div>
     <div id="aheadBox">${aheadHtml(K)}</div>
@@ -643,7 +731,7 @@ function workHtml(K) {
       const ls = i == null ? [] : rows.map(x => ({ item: x.r.item, q: krow(x.ri).p[i] })).filter(x => x.q);
       return ls.length ? `<td>${ls.map(x => `<div class="wl"><b>${esc(x.item)}</b><span class="q">${fmt(x.q)}</span><span class="box" title="できた数を書く"></span></div>`).join('')}</td>` : '<td class="none">—</td>';
     });
-    const late = rows.map(x => { const { p, a } = krow(x.ri); return { item: x.r.item, d: NC.kanriCalc(K.dates, p, a, S.today, S.FR.hol).delay }; }).filter(x => x.d < 0);
+    const late = rows.map(x => { const c = kcalc(x.ri); return { item: x.r.item, d: Math.min(0, c.delay + c.recPlan) }; }).filter(x => x.d < 0);   // 挽回を入れた分は日のマスに出るので、まだ挽回の計画が無い分だけ
     const lateTd = late.length ? `<td>${late.map(x => `<div class="wl"><b>${esc(x.item)}</b><span class="q">${fmt(-x.d)}</span><span class="box" title="できた数を書く"></span></div>`).join('')}</td>` : '<td class="none">—</td>';
     body += `<tr><td class="pr">${esc(pr)}</td>${lateTd}${cells.join('')}</tr>`;
   });
@@ -663,7 +751,7 @@ function monthHtml(K) {
   let ms = null, prev = '', body = '';
   K.rows.forEach((r, ri) => {
     if (!inGrp(r.item)) return;
-    const { p, a } = krow(ri), c = NC.kanriCalc(K.dates, p, a, t, S.FR.hol), ng = NC.itemGroup(r.item) !== prev ? ' newg' : ''; prev = NC.itemGroup(r.item);
+    const c = kcalc(ri), ng = NC.itemGroup(r.item) !== prev ? ' newg' : ''; prev = NC.itemGroup(r.item);
     ms = ms || c.months;
     body += `<tr class="${ng}"><td class="l"><b>${esc(r.item)}</b></td><td class="l">${esc(r.proc)}</td><td style="background:var(--amber-soft)"><b>${fmt(c.land)}</b></td>` +
       c.months.map((m, i) => `<td class="p${i % 2 ? ' band' : ''}">${m.plan ? fmt(m.plan) : ''}</td><td class="a${i % 2 ? ' band' : ''}">${m.act ? fmt(m.act) : ''}</td>`).join('') + '</tr>';
@@ -730,20 +818,35 @@ function allocHtml() {
     <span>見込み在庫＝起点在庫＋完成（全周ゴム）−出荷実績−注残</span><span>新規で出せる枚数＝その日から先で見込み在庫がいちばん少ないところ。マイナス＝今の計画では注残を出しきれない→工場に計画の追加を相談</span></div></div>`;
 }
 function updChg() {
-  const n = Object.keys(S.edits).length;
-  $('chgInfo').innerHTML = n ? `<b>${n}マス</b>変えています <button class="linkbtn" id="chgReset">元に戻す</button>` : '';
-  if (n) $('chgReset').onclick = () => { S.edits = {}; renderPlan(); };
+  const n = Object.keys(S.edits).length, html = S.src === 'html', canSave = html && S.kj && !S.sample;
+  document.querySelectorAll('#srcSeg [data-src]').forEach(b => b.setAttribute('aria-pressed', b.dataset.src === S.src));
+  $('trialMsg').innerHTML = S.sample ? '見本データです（保存されません）' : !html
+    ? 'Excel の数字を出しています。ここでマスを変えても<b>保存されません</b>（試すだけ）'
+    : S.kj ? '試行中：工場はまだ Excel。ここで入れた数字は SharedMasters に保存されます。計画のマスに「94+61」と入れると、＋の後ろが<b>挽回分</b>（遅延から外して数える）'
+    : 'HTML の保存ファイルがまだありません <button class="btn" id="kjImport">Excel の今の数字から作る</button>';
+  if ($('kjImport')) $('kjImport').onclick = importFromExcel;
+  $('chgInfo').innerHTML = n ? `<b>${n}マス</b>変えています ${canSave ? `<button class="btn" id="chgSave"${S.saving ? ' disabled' : ''}>${S.saving ? '保存中…' : '保存する'}</button>` : ''} <button class="linkbtn" id="chgReset">元に戻す</button>` : '';
+  if (n) { $('chgReset').onclick = () => { S.edits = {}; renderPlan(); }; if ($('chgSave')) $('chgSave').onclick = saveKanri; }
 }
 function onEdit(e) {
   const inp = e.target.closest('input[data-k]'); if (!inp) return;
   const key = inp.dataset.k, [ri, k, di] = key.split(':'), r = S.FR.kanri.rows[+ri];
   const raw = inp.value.normalize('NFKC').trim();
-  if (raw !== '' && !/^\d{1,5}$/.test(raw)) { inp.value = raw.replace(/[^\d]/g, ''); return; }
-  const v = raw === '' ? null : +raw, orig = (k === 'p' ? r.plan : r.act)[+di];
-  if (v === orig || (v == null && orig == null)) delete S.edits[key]; else S.edits[key] = v;
+  if (k === 'p') {
+    const v = NC.parsePlanCell(raw);
+    inp.parentElement.classList.toggle('bad', v === undefined);
+    if (v === undefined) return;                                   // 打ちかけ（「94+」など）は待つ
+    const ot = r.plan[+di], orc = r.rec ? r.rec[+di] : null;
+    if ((v == null && ot == null) || (v && v.total === ot && (v.rec || null) === (orc || null))) delete S.edits[key]; else S.edits[key] = v;
+    inp.parentElement.classList.toggle('rec', !!(v && v.rec));
+  } else {
+    if (raw !== '' && !/^\d{1,5}$/.test(raw)) { inp.value = raw.replace(/[^\d]/g, ''); return; }
+    const v = raw === '' ? null : +raw, orig = r.act[+di];
+    if (v === orig || (v == null && orig == null)) delete S.edits[key]; else S.edits[key] = v;
+  }
   inp.parentElement.classList.toggle('chg', key in S.edits);
-  const { p, a } = krow(+ri), c = NC.kanriCalc(S.FR.kanri.dates, p, a, S.today, S.FR.hol);
-  $('ld-' + ri).textContent = fmt(c.land); $('nx-' + ri).textContent = c.next ? fmt(c.next) : ''; $('dl-' + ri).innerHTML = delayCell(c.delay);
+  const { p, a } = krow(+ri), c = kcalc(+ri);
+  $('ld-' + ri).textContent = fmt(c.land); $('nx-' + ri).textContent = c.next ? fmt(c.next) : ''; $('dl-' + ri).innerHTML = delayCell(c);
   if ($('aheadBox')) $('aheadBox').innerHTML = aheadHtml(S.FR.kanri);
   const actTd = document.querySelector(`input[data-k="${ri}:a:${di}"]`);
   if (actTd) { const td = actTd.parentElement; td.classList.remove('miss', 'short'); const st = NC.actState(S.FR.kanri.dates[+di], p[+di], a[+di], S.today); if (st) td.classList.add(st); }
@@ -774,6 +877,8 @@ $('orderSeg').onclick = e => { const b = e.target.closest('[data-o]'); if (b) { 
 $('viewSeg').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { S.view = b.dataset.v; renderPlan(); } };
 $('spanSeg').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { S.span = b.dataset.s; renderPlan(); } };
 $('planBody').addEventListener('input', onEdit);
+$('srcSeg').onclick = e => { const b = e.target.closest('[data-src]'); if (b && b.dataset.src !== S.src) { if (Object.keys(S.edits).length && !confirm('変えたマスは消えます。切り替えますか？')) return; setSrc(b.dataset.src); } };
+window.addEventListener('beforeunload', e => { if (S.src === 'html' && Object.keys(S.edits).length) { e.preventDefault(); e.returnValue = ''; } });
 $('planBody').addEventListener('click', e => {
   const w = e.target.closest('[data-wk]'); if (w) { const v = +w.dataset.wk; S.wk = v === 0 ? 0 : (S.wk || 0) + v; renderPlan(); }
   if (e.target.closest('#printBtn')) window.print();

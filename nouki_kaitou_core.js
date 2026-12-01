@@ -226,30 +226,62 @@
      翌月計画 ＝ 来月 1 日〜末日の計画の合計
      遅延     ＝ 昨日までの（実績 − 計画）の合計。マイナスが遅れ、プラスが先行
      月別     ＝ 月ごとの計画と実績の合計 */
-  function kanriCalc(dates, plan, act, today, hol) {
+  /* 工程 1 行の計算。rec＝計画のうち「挽回分」（計画のマスに 94+61 のように入れた ＋ の後ろ。−も可）。
+     遅延は挽回分を除いた計画（元の計画）と実績で数える → 挽回分を作り終わると 0 に戻る。着地・引き当ては挽回分も含めた計画で数える */
+  function kanriCalc(dates, plan, act, today, hol, rec) {
     var t = day0(today).getTime(), y = today.getFullYear(), m = today.getMonth();
     var ny = m === 11 ? y + 1 : y, nm = (m + 1) % 12;
-    var land = 0, next = 0, delay = 0, months = {}, order = [];
+    var land = 0, next = 0, delay = 0, recPlan = 0, months = {}, order = [];
     for (var i = 0; i < dates.length; i++) {
-      var d = dates[i], p = plan[i] || 0, a = act[i], dt = d.getTime();
+      var d = dates[i], p = plan[i] || 0, a = act[i], dt = d.getTime(), rc = (rec && rec[i]) || 0;
       var key = d.getFullYear() + '-' + (d.getMonth() + 1);
       if (!months[key]) { months[key] = { y: d.getFullYear(), m: d.getMonth() + 1, plan: 0, act: 0 }; order.push(key); }
       months[key].plan += p; months[key].act += a || 0;
       if (d.getFullYear() === y && d.getMonth() === m) land += dt < t ? (a || 0) : (a != null ? a : p);
       if (d.getFullYear() === ny && d.getMonth() === nm) next += p;
-      if (dt < t) delay += (a || 0) - p;
+      if (dt < t) delay += (a || 0) - (p - rc); else recPlan += rc;
     }
-    /* 前の出勤日の差（実績−計画）。工場は毎朝これを見て、遅れたら先の空いている日に足す・先に作ったら先の計画を減らす。
-       過ぎた日の計画は書き換えない運用なので、通しの合計（delay）だと取り戻しても数字が消えない。だから 1 日分だけを見る */
-    var prev = null;
-    for (var j = dates.length - 1; j >= 0; j--) {
-      if (dates[j].getTime() >= t || isOff(hol, dates[j])) continue;
-      var pp = plan[j] || 0, aa = act[j];
-      prev = { date: dates[j], plan: pp, act: aa, diff: aa == null ? (pp ? -pp : 0) : aa - pp, missing: aa == null && pp > 0 };
-      break;
-    }
-    return { land: land, next: next, delay: delay, prev: prev, months: order.map(function (k) { return months[k]; }) };
+    return { land: land, next: next, delay: delay, recPlan: recPlan, months: order.map(function (k) { return months[k]; }) };
   }
+  /* 計画のマスの文字 → { total, rec }。「94」「94+61」「+61」「42-42」。空は null。読めない文字は undefined */
+  function parsePlanCell(raw) {
+    var s = String(raw == null ? '' : raw).normalize('NFKC').replace(/[\s　]/g, '').replace(/[ー−–]/g, '-');
+    if (s === '') return null;
+    var m = s.match(/^(\d{0,5})(?:([+-])(\d{1,5}))?$/);
+    if (!m || (m[1] === '' && !m[2])) return undefined;
+    var base = m[1] === '' ? 0 : +m[1], rec = m[2] ? (m[2] === '+' ? 1 : -1) * +m[3] : 0;
+    if (base + rec < 0) return undefined;
+    return { total: base + rec, rec: rec || null };
+  }
+  function planText(total, rec) {
+    if (total == null) return '';
+    if (!rec) return String(total);
+    return (total - rec) + (rec > 0 ? '+' : '-') + Math.abs(rec);
+  }
+  /* 工場の計画・実績を HTML で入れたときの保存形式（SharedMasters の frame_kanri.json）。日付は yyyy-mm-dd の辞書で持つ */
+  function kanriToJson(kanri, meta) {
+    var iso = kanri.dates.map(isoDay);
+    var pick = function (arr) { var o = {}; (arr || []).forEach(function (v, i) { if (v != null) o[iso[i]] = v; }); return o; };
+    return {
+      kind: 'frame_kanri', version: 1, savedAt: meta && meta.savedAt || null, savedBy: meta && meta.savedBy || null,
+      from: iso[0], to: iso[iso.length - 1],
+      rows: kanri.rows.map(function (r) { return { item: r.item, proc: r.proc, note: r.note || '', plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act) }; }),
+      log: (meta && meta.log) || []
+    };
+  }
+  function kanriFromJson(js) {
+    if (!js || js.kind !== 'frame_kanri' || !js.from || !js.to) throw new Error('frame_kanri.json の形が違います');
+    var dates = [], d = fromIso(js.from), e = fromIso(js.to);
+    while (d.getTime() <= e.getTime()) { dates.push(d); d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1); }
+    var iso = dates.map(isoDay), items = [];
+    var arr = function (o) { return iso.map(function (k) { return o && o[k] != null ? +o[k] : null; }); };
+    var rows = (js.rows || []).map(function (r) {
+      if (items.indexOf(r.item) < 0) items.push(r.item);
+      return { item: r.item, proc: r.proc, note: r.note || '', plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
+    });
+    return { dates: dates, rows: rows, items: items };
+  }
+
   /* 実績のマスの状態：'miss'＝計画があるのに昨日までに入っていない、'short'＝計画より少ない、'' */
   function actState(d, p, a, today) {
     if (day0(d).getTime() >= day0(today).getTime()) return '';
@@ -561,8 +593,9 @@
         for (var i = 0; i < N; i++) { var a = r.act[i], p = r.plan[i]; mk[i] += i < T ? (a || 0) : (a != null ? a : (p || 0)); }
         /* 先に作った分（昨日までの実績−計画が＋）は、先の計画からその分を引く。
            工場は計画を触らない運用（遅れも先行も実績だけで直す）なので、引かないと二重に数える。遅れ（−）は足さない（作るまで数えない） */
-        var sur = 0;
-        for (i = 0; i < T && i < N; i++) sur += (r.act[i] || 0) - (r.plan[i] || 0);
+        var sur = 0, rc = r.rec || [];
+        for (i = 0; i < T && i < N; i++) sur += (r.act[i] || 0) - ((r.plan[i] || 0) - (rc[i] || 0));   // 元の計画に対する先行・遅れ
+        for (i = T; i < N; i++) sur += rc[i] || 0;                                                       // 先の挽回分（−は先行分を工場が減らした分）で相殺
         ahead += Math.max(0, sur);
         for (i = T; i < N && sur > 0; i++) { if (r.act[i] != null) continue; var cut = Math.min(sur, r.plan[i] || 0); mk[i] -= cut; sur -= cut; }
       });
@@ -738,7 +771,7 @@
            parseWorkbook: parseWorkbook, todayIndex: todayIndex, frameInfo: frameInfo, frameEarliest: frameEarliest,
            frameShort: frameShort, plCalc: plCalc, plEarliest: plEarliest, plOrders: plOrders, modelList: modelList, answer: answer, sample: sample,
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
-           kanriCalc: kanriCalc, actState: actState,
+           kanriCalc: kanriCalc, actState: actState, parsePlanCell: parsePlanCell, planText: planText, kanriToJson: kanriToJson, kanriFromJson: kanriFromJson,
            parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
            FRAME_CODES: FRAME_CODES, KLAB: KLAB };
 });
