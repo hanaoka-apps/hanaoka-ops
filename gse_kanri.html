@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GSE 生産管理（試作） — 花岡車輌</title>
+<link rel="icon" type="image/svg+xml" href="favicon_gse.svg">
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.10.0/lib/msal-browser.min.js" crossorigin="anonymous"></script>
+<script src="hanaoka_auth.js"></script>
+<link rel="stylesheet" href="hanaoka_theme.css?v=20261004">
+<!--
+  GSE 生産管理（試作）— 第二工場の GSE・トレーラーの計画と実績、人の当て込み
+  ・画面は 2 つ：①管理表（Excel の「管理表」タブと同じ形。計画・実績の 2 行で 1 組、横に日付）②現場ビュー（班ごと、縦に人・横に日付）
+  ・試行中は Excel「GSEトレーラー_生産進捗.xlsx」を開くたびに読む（Excel → HTML の一方向。HTML から Excel には書かない）。
+  ・「HTML（試行）」に切り替えると、管理表のマスに Excel と同じように入れられる。保存先は SharedMasters の gse_kanri.json（福田さん了承）。
+    最初は「Excel から作成」で今の Excel の中身をコピーする。そのあとは Excel と HTML を同時に使い、開いたとき Excel のほうが新しければ自動で「Excel から同期」する。
+    同期では HTML で入れたマスを残す（Excel 側でもそのマスが直されていたら Excel を正にする）。挽回分 +2 も計画の合計が同じなら残す。
+  ・本番では Excel をやめて gse_kanri.json だけにする（Excel の読み込みを外す）。
+  ・人の名前は Excel・SharePoint から読むだけで、このファイルには入れない。見本データはすべて架空。
+  計算は gse_kanri_core.js（テスト tests/test_gse_kanri_core.cjs）。
+-->
+<style>
+  :root{ --red-ink:color-mix(in srgb,var(--red) 75%,black); --green-ink:color-mix(in srgb,var(--green) 70%,black); }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:var(--font);background:var(--bg);color:var(--txt);font-size:14px;line-height:1.5}
+  button,select,input{font-family:inherit}
+  #loginScreen{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:100}
+  .login-card{background:var(--surface);border-radius:16px;padding:36px 40px;width:400px;max-width:92vw;box-shadow:var(--shadow);text-align:center}
+  .login-card h1{font-size:19px;margin:0 0 4px;color:var(--navy)}
+  .login-card p{color:var(--sub);font-size:13px;margin:0 0 20px}
+  .btn{border:none;border-radius:10px;cursor:pointer;background:var(--navy);color:#fff;font-weight:700;padding:8px 14px;font-size:13px}
+  .btn:hover{background:var(--navy-deep)} .btn:disabled{opacity:.45;cursor:default}
+  .btn.ghost{background:var(--surface);color:var(--navy);border:1px solid var(--line-strong)}
+  .btn.ghost:hover{background:var(--navy-soft)}
+  .btn.wide{width:100%;margin-top:8px;padding:10px 16px;font-size:14px}
+  #loginError{display:none;margin-top:14px;color:var(--red-ink);font-size:13px;background:var(--red-soft);border-radius:8px;padding:10px;text-align:left;white-space:pre-wrap}
+  #app{display:none}
+  header{background:var(--surface);border-bottom:1px solid var(--line);padding:10px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  header h1{font-size:17px;margin:0;color:var(--navy)}
+  .tag{font-size:11px;font-weight:700;border-radius:6px;padding:2px 7px;background:var(--amber-soft);color:var(--amber)}
+  .src{font-size:12px;color:var(--sub);display:flex;gap:14px;flex-wrap:wrap;margin-left:auto;align-items:center}
+  .src b{color:var(--txt);font-weight:600}
+  .tabs{display:flex;gap:6px;padding:12px 18px 0}
+  .tabs button{border:1px solid var(--line-strong);background:var(--surface);color:var(--sub);border-radius:10px 10px 0 0;padding:8px 16px;font-weight:700;cursor:pointer}
+  .tabs button[aria-selected=true]{background:var(--navy);color:#fff;border-color:var(--navy)}
+  main{padding:12px 18px 40px}
+  .card{background:var(--surface);border-radius:var(--radius);box-shadow:var(--shadow);padding:12px 16px;margin-bottom:12px}
+  .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .bar+.bar{margin-top:8px}
+  .lbl{font-size:12px;color:var(--sub);font-weight:700}
+  .bar select,.bar input[type=date]{font-size:12.5px;padding:4px 6px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--txt)}
+  .seg{display:inline-flex;border:1px solid var(--line-strong);border-radius:9px;overflow:hidden}
+  .seg button{border:none;background:var(--surface);padding:5px 12px;font-size:12.5px;font-weight:700;color:var(--sub);cursor:pointer}
+  .seg button[aria-pressed=true]{background:var(--navy);color:#fff}
+  .trial{background:var(--amber-soft);color:var(--amber);border-radius:8px;padding:8px 12px;font-size:12.5px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .trial b{color:var(--txt)}
+  .chg{font-weight:700;color:var(--navy)}
+  #msg{padding:10px 18px;color:var(--sub)} .err{color:var(--red-ink)}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--sub);margin:8px 0 0}
+  .legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:4px;border:1px solid var(--line-strong)}
+
+  /* ---- 管理表（Excel と同じ見た目・操作） ---- */
+  .kgwrap{overflow:auto;max-height:calc(100vh - 250px);border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);outline:none}
+  .kg{border-collapse:separate;border-spacing:0;font-size:12px;font-variant-numeric:tabular-nums}
+  .kg th,.kg td{border-right:1px solid var(--line-strong);border-bottom:1px solid var(--line);height:22px;padding:0 4px;white-space:nowrap}
+  .kg thead th{position:sticky;top:0;z-index:3;background:var(--bg);font-size:11px;color:var(--sub);font-weight:700;text-align:center;border-bottom:2px solid var(--navy);padding:2px 3px;line-height:1.2}
+  .kg thead th small{display:block;font-weight:600;font-size:10px}
+  .kg thead th.off{background:#e6e8f0} .kg thead th.tod{background:var(--orange);color:#fff}
+  .kg .fx{position:sticky;z-index:1;background:#f3f5fb;overflow:hidden;text-overflow:ellipsis}
+  .kg thead th.fx{z-index:4;background:var(--navy);color:#fff}
+  .kg .c0{left:0;width:96px;min-width:96px;max-width:96px;font-weight:700}
+  .kg .c1{left:96px;width:92px;min-width:92px;max-width:92px}
+  .kg .c2{left:188px;width:40px;min-width:40px;max-width:40px;text-align:center}
+  .kg .c3{left:228px;width:110px;min-width:110px;max-width:110px}
+  .kg .c4{left:338px;width:56px;min-width:56px;max-width:56px;font-size:11px}
+  .kg .c5{left:394px;width:40px;min-width:40px;max-width:40px;text-align:center;font-size:11px}
+  .kg .s{left:auto;position:static;text-align:right;min-width:50px;background:var(--surface)}
+  .kg .s.gA{background:#f7f8fd} .kg .s.gM{background:#fbf8ef} .kg .s.gD{background:#fdf6f7}
+  .kg .bR{border-right:2px solid var(--navy)}
+  .kg td.d{min-width:34px;width:34px;text-align:right;cursor:cell}
+  .kg tr.pl td{border-top:1px solid #c9cfe0}
+  .kg tr.pl.first td{border-top:2px solid var(--navy)}
+  .kg tr.ac td.d{background:#fffbe3}
+  .kg tr.ac td.fx{background:#fbf6dd;color:var(--sub);font-weight:600}
+  .kg tr.ac td.c3{font-size:11px;color:var(--amber)}
+  .kg td.off{background:#eceef4!important}
+  .kg td.tod{box-shadow:inset 2px 0 0 var(--orange),inset -2px 0 0 var(--orange)}
+  .kg td.past{color:var(--mute)}
+  .kg td.rec{background:var(--cyan-soft)!important;color:var(--navy);font-weight:700}
+  .kg td.miss{background:var(--red-soft)!important}
+  .kg td.short{color:var(--red-ink);font-weight:700}
+  .kg td.hin{color:var(--purple);font-weight:700;text-decoration:underline dotted}
+  .kg td.chgd{box-shadow:inset 0 0 0 2px var(--cyan)}
+  .kg td.sel{outline:2px solid var(--navy);outline-offset:-2px;background:var(--navy-soft)!important}
+  .kg td.ro{cursor:default}
+  .kg td.late{color:var(--red-ink);font-weight:800}
+  .kg td.ahead{color:var(--green-ink);font-weight:700}
+  .kg td.neg{color:var(--red-ink);font-weight:700}
+  .kg .gai{display:inline-block;font-size:10px;font-weight:700;border-radius:5px;padding:0 5px;background:var(--purple-soft);color:var(--purple)}
+  .kg tr.ended td.fx{color:var(--mute)}
+  .kg td.d input{width:100%;border:none;outline:none;font:inherit;text-align:right;background:#fff;padding:0}
+
+  /* ---- 現場ビュー（A3 横で印刷） ---- */
+  .fv{border-collapse:collapse;width:100%;table-layout:fixed}
+  .fv th,.fv td{border:1px solid #9aa0b8;vertical-align:top;padding:3px 5px;font-size:12.5px}
+  .fv thead th{background:var(--navy);color:#fff;font-size:13px;text-align:center}
+  .fv td.pn{background:var(--navy-soft);font-weight:800;font-size:14px;width:110px;vertical-align:middle}
+  .fv .tk{border-radius:5px;padding:2px 5px;margin:1px 0;display:flex;justify-content:space-between;gap:4px;line-height:1.3}
+  .fv .tk b{font-size:14px;white-space:nowrap}
+  .fv .tk.k2{border:1px dashed #9aa0b8;font-size:11.5px}
+  .fv .k0{background:var(--cyan-soft)} .fv .k1{background:var(--green-soft)} .fv .k2c{background:var(--amber-soft)} .fv .k3{background:var(--purple-soft)}
+  .fv .k4{background:var(--red-soft)} .fv .k5{background:var(--navy-soft)} .fv .k6{background:color-mix(in srgb,var(--cyan) 28%,white)} .fv .k7{background:color-mix(in srgb,var(--green) 28%,white)}
+  .fvHead{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:8px}
+  .fvHead h2{margin:0;font-size:19px;color:var(--navy)}
+  @page{size:A3 landscape;margin:8mm}
+  @media print{
+    body{background:#fff}
+    body *{visibility:hidden}
+    #printArea,#printArea *{visibility:visible}
+    #printArea{position:absolute;left:0;top:0;width:100%;box-shadow:none;padding:0;margin:0}
+    .fv *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  }
+</style>
+</head>
+<body>
+<div id="loginScreen">
+  <div class="login-card">
+    <h1>GSE 生産管理（試作）</h1>
+    <p>第二工場（GSE・トレーラー）の計画・実績と、人の当て込み</p>
+    <button class="btn wide" id="loginBtn" data-ha-login>サインインして本物のデータを見る</button>
+    <button class="btn ghost wide" id="sampleBtn">見本データ（架空）で動きを見る</button>
+    <div id="loginError"></div>
+  </div>
+</div>
+
+<div id="app">
+  <header>
+    <h1>GSE 生産管理</h1><span class="tag">試作</span>
+    <div class="src" id="srcInfo"></div>
+    <button class="btn ghost" id="reloadBtn" title="Excel と保存ファイルを読み直す">↻ 読み直す</button>
+  </header>
+  <div class="tabs" role="tablist">
+    <button role="tab" data-tab="kanri" aria-selected="true">① 管理表</button>
+    <button role="tab" data-tab="field" aria-selected="false">② 現場ビュー（班ごと）</button>
+  </div>
+  <div id="msg"></div>
+  <main>
+    <div class="card" id="toolbar">
+      <div class="trial">
+        <span class="seg" id="srcSeg"><button data-src="excel">入力：Excel（今）</button><button data-src="html">HTML（試行）</button></span>
+        <span id="trialMsg"></span>
+        <span id="chgInfo" class="chg"></span>
+        <button class="btn" id="saveBtn" hidden>保存</button>
+        <button class="btn ghost" id="undoBtn" hidden>入れた分を取り消す</button>
+        <button class="btn ghost" id="importBtn" hidden></button>
+      </div>
+    </div>
+    <section id="tab-kanri">
+      <div class="card">
+        <div class="bar">
+          <span class="lbl">会社</span><select id="fCo"></select>
+          <span class="lbl">班</span><select id="fHan"></select>
+          <span class="lbl">表示月</span><select id="fMonth"></select>
+          <span class="lbl">期間</span><span class="seg" id="spanSeg"><button data-s="near" aria-pressed="true">先週〜来月末</button><button data-s="all" aria-pressed="false">全部</button></span>
+          <label class="lbl"><input type="checkbox" id="fEnded" checked> 終了を隠す</label>
+          <label class="lbl"><input type="checkbox" id="fLate"> 遅れている行だけ</label>
+        </div>
+        <div class="legend">
+          <span><i style="background:#fffbe3"></i>実績（黄色の行に入れる）</span>
+          <span><i style="background:var(--red-soft)"></i>計画があるのに実績が空</span>
+          <span><i style="background:var(--cyan-soft)"></i>挽回分あり（例 6+2 の +2 は遅れを取り戻す分）</span>
+          <span><i style="background:#eceef4"></i>休み</span>
+          <span style="color:var(--purple);font-weight:700;text-decoration:underline dotted">8</span><span>HTML だけで入れた値（Excel と違う）</span>
+          <span>マスにマウスを乗せると、その日の担当（当て込み）が出ます</span>
+        </div>
+      </div>
+      <div class="kgwrap" id="kgWrap" tabindex="0"><div id="kgBody"></div></div>
+      <div class="legend" id="kgHelp"></div>
+    </section>
+    <section id="tab-field" hidden>
+      <div class="card">
+        <div class="bar">
+          <span class="lbl">班</span><select id="fvHan"></select>
+          <span class="lbl">始まり</span><input type="date" id="fvStart">
+          <span class="lbl">日数</span><select id="fvDays"><option>5</option><option selected>10</option><option>15</option></select>
+          <button class="btn ghost" id="fvPrint">印刷（A3 横）</button>
+        </div>
+      </div>
+      <div class="card" id="printArea"></div>
+    </section>
+  </main>
+</div>
+
+<script src="gse_kanri_core.js?v=20261201b"></script>
+<script>
+const G = GseCore;
+/* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
+const XL = { drive: 'b!2zhVauBZ1kGM729G1nO3DrG_OGxphilJmaisN71MVslM8PVBzr9XSIKtxeYBl27Z', item: '012XBDVSA6CDOBNBRBXNA2WXIAXJFD2C6A' }; // GSEトレーラー_生産進捗.xlsx
+const SITE_ID = 'hanaokacorp.sharepoint.com,57813f25-8b28-40ac-affa-1e7d06d56802,eb428e92-6c63-46a9-a144-f6a2283a2f23';  // SharedMasters のあるサイト
+const SCOPES = ['User.Read', 'Files.Read.All', 'Sites.Read.All'];
+const WSCOPES = ['Files.ReadWrite.All'];   // 保存するときだけ
+const FILE = 'gse_kanri.json';              // SharedMasters に置く、HTML で入れた計画・実績（福田さん了承の保存先）
+const XLSX_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+const WD = ['日', '月', '火', '水', '木', '金', '土'];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmt = v => v == null ? '' : (Math.round(v * 100) / 100).toLocaleString('ja-JP');
+const mdS = d => d ? `${d.getMonth() + 1}/${d.getDate()}` : '';
+
+let pca = null, account = null;
+let S = {
+  sample: false, today: new Date(), smDrive: null, xlMeta: null, xl: null, kj: null, K: null, errs: [],
+  src: srcPref(), edits: {}, saving: false, tab: 'kanri', span: 'near',
+  vis: [], cols: [], sel: null, editing: null, staff: {}
+};
+function srcPref() { try { return localStorage.getItem('gse_src') === 'html' ? 'html' : 'excel'; } catch (e) { return 'excel'; } }
+function setSrc(v) {
+  if (S.src === v) return;
+  if (Object.keys(S.edits).length && !confirm('保存していない入力があります。切り替えると消えます。よろしいですか？')) return;
+  try { localStorage.setItem('gse_src', v); } catch (e) {}
+  S.src = v; useData(); render();
+  if (v === 'html' && !S.sample && S.xl && S.kj && xlNewer()) syncExcel(true);
+}
+
+/* ---------- サインインと読み込み ---------- */
+async function init() {
+  $('sampleBtn').onclick = () => startSample();
+  try {
+    pca = new msal.PublicClientApplication(HanaokaAuth.msalConfig());
+    await pca.initialize(); await pca.handleRedirectPromise();
+    account = await HanaokaAuth.restore(pca, SCOPES);
+    if (account) { showApp(); await loadAll(); }
+    $('loginBtn').onclick = async () => {
+      try { account = await HanaokaAuth.login(pca, SCOPES); showApp(); await loadAll(); }
+      catch (e) { HanaokaAuth.done(); if (e.errorCode !== 'user_cancelled') loginErr('サインインできませんでした：' + (e.errorCode || e.message)); }
+    };
+  } catch (e) { HanaokaAuth.done(); loginErr('サインインの準備ができませんでした：' + e.message); }
+}
+function loginErr(m) { const e = $('loginError'); e.textContent = m; e.style.display = 'block'; }
+function showApp() { $('loginScreen').style.display = 'none'; $('app').style.display = 'block'; }
+async function token(sc) {
+  sc = sc || SCOPES;
+  try { return (await pca.acquireTokenSilent({ scopes: sc, account })).accessToken; }
+  catch (e) { return (await pca.acquireTokenPopup({ scopes: sc })).accessToken; }
+}
+async function gget(path, as) {
+  const r = await fetch('https://graph.microsoft.com/v1.0' + path, { headers: { Authorization: 'Bearer ' + await token() }, cache: 'no-store' });
+  if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 403 || r.status === 401 ? '（見る権限がありません）' : r.status === 404 ? '（ファイルが見つかりません）' : ''));
+  return as === 'buf' ? r.arrayBuffer() : r.json();
+}
+function loadXlsxLib() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((ok, ng) => { const s = document.createElement('script'); s.src = XLSX_URL; s.onload = ok; s.onerror = () => ng(new Error('データを読む部品を読み込めませんでした')); document.head.appendChild(s); });
+}
+async function smDrive() {
+  if (S.smDrive) return S.smDrive;
+  const d = await gget(`/sites/${SITE_ID}/drives?$select=id,name,webUrl&$top=100`);
+  const hit = (d.value || []).find(x => x.name === 'SharedMasters') || (d.value || []).find(x => /SharedMasters/i.test((x.name || '') + (x.webUrl || '')));
+  if (!hit) throw new Error('SharedMasters が見つかりません');
+  return (S.smDrive = hit.id);
+}
+async function loadAll() {
+  if (Object.keys(S.edits).length && !confirm('保存していない入力があります。読み直すと消えます。よろしいですか？')) return;
+  S.sample = false; S.errs = []; S.today = new Date(); S.edits = {};
+  $('msg').textContent = '読み込み中…（Excel「GSEトレーラー_生産進捗」と保存ファイル）';
+  await Promise.all([
+    (async () => {
+      await loadXlsxLib();
+      S.xlMeta = await gget(`/drives/${XL.drive}/items/${XL.item}?$select=name,lastModifiedDateTime,lastModifiedBy,webUrl`);
+      const buf = await gget(`/drives/${XL.drive}/items/${XL.item}/content`, 'buf');
+      const wb = XLSX.read(buf, { type: 'array', cellFormula: false, cellHTML: false, cellStyles: false });
+      S.xl = G.parseWorkbook(G.fromSheetJS(XLSX, wb));
+    })().catch(e => { S.xl = null; S.errs.push('Excel を読めませんでした：' + e.message); }),
+    loadKj().catch(e => { S.kj = null; S.errs.push('HTML の保存ファイルを読めませんでした：' + e.message); })
+  ]);
+  useData(); fillFilters(); render();
+  if (S.src === 'html' && S.xl && S.kj && xlNewer()) await syncExcel(true);
+}
+async function loadKj() {
+  const d = await smDrive();
+  try {
+    const m = await gget(`/drives/${d}/root:/${FILE}?$select=eTag,lastModifiedDateTime`);
+    const js = await gget(`/drives/${d}/root:/${FILE}:/content`);
+    S.kj = { etag: m.eTag, at: m.lastModifiedDateTime, js };
+  } catch (e) { if (/404/.test(e.message)) S.kj = null; else throw e; }
+}
+function startSample() {
+  showApp();
+  S.sample = true; S.errs = []; S.today = new Date(); S.edits = {};
+  S.xl = G.sample(S.today);
+  S.xlMeta = { name: '見本データ（架空）' };
+  S.kj = { etag: null, at: null, js: G.toJson(S.xl, { savedAt: null, savedBy: '見本', log: [] }) };
+  useData(); fillFilters(); render();
+}
+/* 表示に使うデータを選ぶ：Excel（今）か、HTML の保存ファイル（試行）。当て込みはどちらも Excel から */
+function useData() {
+  S.edits = {}; S.sel = null; S.K = null;
+  if (S.src === 'html') {
+    if (S.kj) { try { S.K = G.fromJson(S.kj.js); } catch (e) { S.errs.push(e.message); } }
+  } else S.K = S.xl;
+  S.staff = G.staffByRow(S.xl && S.xl.ate);
+}
+
+/* ---------- 保存 ---------- */
+async function putKj(js, etag) {
+  const d = await smDrive();
+  const h = { Authorization: 'Bearer ' + await token(WSCOPES), 'Content-Type': 'application/json' };
+  if (etag) h['If-Match'] = etag; else h['If-None-Match'] = '*';
+  const r = await fetch(`https://graph.microsoft.com/v1.0/drives/${d}/root:/${FILE}:/content`, { method: 'PUT', headers: h, body: JSON.stringify(js) });
+  if (r.status === 412 || r.status === 409) throw new Error('ほかの人が先に保存しました。「読み直す」を押してから、もう一度入れてください');
+  if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 403 || r.status === 401 ? '（保存する権限がありません。福田さんに確認）' : ''));
+}
+function who() { return S.sample ? '見本' : account ? (account.name || account.username || '') : ''; }
+async function save() {
+  const keys = Object.keys(S.edits);
+  if (!keys.length || S.saving || !S.K) return;
+  const K = S.K, at = new Date().toISOString(), by = who();
+  const log = (S.kj && S.kj.js.log ? S.kj.js.log : []).slice(-3000);
+  keys.forEach(key => {
+    const [ri, k, j] = key.split(':'), r = K.rows[+ri], e = S.edits[key];
+    log.push({ at, by, row: r.xlRow, co: r.co, model: r.model, proc: r.proc, kind: k === 'p' ? '計画' : '実績', day: G.isoDay(K.dates[+j]), from: e.from, to: k === 'p' ? G.planText(r.plan[+j], r.rec[+j]) : (r.act[+j] == null ? '' : String(r.act[+j])) });
+  });
+  const edited = Object.assign({}, S.kj && S.kj.js.edited || {});
+  keys.forEach(key => { const [ri, k, j] = key.split(':'); G.markEdited(edited, S.xl, K.rows[+ri], +j, k, at, by, G.isoDay(K.dates[+j])); });
+  const js = G.toJson(K, { savedAt: at, savedBy: by, log, edited, xlAt: S.kj && S.kj.js.xlAt });
+  if (S.sample) { S.kj = { etag: null, at, js }; useData(); render(); flash('見本なので、この画面の中だけで保存しました'); return; }
+  S.saving = true; updTrial();
+  try { await putKj(js, S.kj ? S.kj.etag : null); await loadKj(); useData(); render(); flash('保存しました'); }
+  catch (e) { alert('保存できませんでした：' + e.message); }
+  S.saving = false; updTrial();
+}
+/* Excel から作成（最初の 1 回）／Excel から同期（Excel と HTML を同時に使う間。HTML で入れたマスは、Excel 側でそのマスが変わっていなければ残す）
+   auto：開いたとき Excel のほうが新しければ、聞かずに同期する */
+async function syncExcel(auto) {
+  if (!S.xl || S.saving || Object.keys(S.edits).length) return;
+  const again = !!S.kj;
+  if (!auto && !confirm(again
+    ? 'Excel の今の中身を HTML に取り込みます。\nHTML で入れたマスは、Excel 側でそのマスが変わっていなければ HTML の値を残します（変わっていたら Excel を正にします）。よろしいですか？'
+    : 'Excel の今の計画・実績を、HTML の保存ファイルにコピーします。よろしいですか？')) return;
+  const prev = again ? G.fromJson(S.kj.js) : null;
+  const m = G.syncFromExcel(S.xl, prev, again ? S.kj.js.edited : {}), at = new Date().toISOString(), by = who();
+  const log = (again && S.kj.js.log ? S.kj.js.log : []).slice(-3000);
+  log.push({ at, by, kind: again ? (auto ? 'Excelから同期（自動）' : 'Excelから同期') : 'Excelから作成', kept: m.kept, dropped: m.dropped, recKept: m.recKept });
+  const js = G.toJson(m, { savedAt: at, savedBy: by, log, edited: m.edited, xlAt: S.xlMeta && S.xlMeta.lastModifiedDateTime || at });
+  const msg = again ? `Excel から同期しました（HTML で入れた ${m.kept} マスを残す${m.dropped ? `、Excel 側で直された ${m.dropped} マスは Excel に合わせた` : ''}）` : '作成しました';
+  if (S.sample) { S.kj = { etag: null, at, js }; useData(); render(); flash(msg); return; }
+  S.saving = true; updTrial();
+  try { await putKj(js, again ? S.kj.etag : null); await loadKj(); useData(); render(); flash(msg); }
+  catch (e) { if (auto) S.errs.push('Excel からの自動の同期ができませんでした（「Excel から同期」を押してください）：' + e.message), render(); else alert('できませんでした：' + e.message); }
+  S.saving = false; updTrial();
+}
+function xlNewer() { return !!(S.kj && S.xlMeta && S.xlMeta.lastModifiedDateTime && S.xlMeta.lastModifiedDateTime > (S.kj.js.xlAt || '')); }
+function undoAll() {
+  if (!confirm('保存していない入力を全部取り消します。よろしいですか？')) return;
+  useData(); render();
+}
+let flashT = null;
+function flash(m) { $('chgInfo').textContent = m; clearTimeout(flashT); flashT = setTimeout(updTrial, 3000); }
+
+/* ---------- 画面 ---------- */
+function render() {
+  const e = S.errs.length ? `<div class="err">${S.errs.map(esc).join('<br>')}</div>` : '';
+  $('msg').innerHTML = e;
+  const m = S.xlMeta;
+  $('srcInfo').innerHTML = m ? `<span>Excel：<b>${esc(m.name || '')}</b>${m.lastModifiedDateTime ? `（${new Date(m.lastModifiedDateTime).toLocaleString('ja-JP')}${m.lastModifiedBy && m.lastModifiedBy.user ? ' ' + esc(m.lastModifiedBy.user.displayName) : ''}）` : ''}</span>` : '';
+  updTrial();
+  if (S.tab === 'kanri') renderKanri(); else renderField();
+}
+function updTrial() {
+  document.querySelectorAll('#srcSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.src === S.src)));
+  const n = Object.keys(S.edits).length, html = S.src === 'html';
+  let t;
+  if (!html) t = '今は Excel が正です。Excel の中身を表示しています（ここでは入れられません）。';
+  else if (!S.kj) t = 'HTML の保存ファイルがまだありません。「Excel から作成」で始めます。';
+  else {
+    const ne = Object.keys(S.kj.js.edited || {}).length;
+    t = `HTML（試行）：マスに入れて「保存」（保存先 SharedMasters の ${FILE}。Excel には書きません）。${S.kj.js.xlAt ? `Excel を取り込んだのは <b>${new Date(S.kj.js.xlAt).toLocaleString('ja-JP')}</b> 時点の分。` : ''}${xlNewer() ? '<b class="err">Excel のほうが新しくなっています。</b>' : ''}${ne ? `HTML だけで入れたマス ${ne}。` : ''}`;
+  }
+  if (S.sample) t += ' 見本データなので SharePoint には保存しません。';
+  $('trialMsg').innerHTML = t;
+  $('chgInfo').textContent = n ? `保存していない入力 ${n} マス` : '';
+  $('saveBtn').hidden = !html || !S.kj; $('saveBtn').disabled = !n || S.saving;
+  $('saveBtn').textContent = S.saving ? '保存中…' : '保存';
+  $('undoBtn').hidden = !n;
+  $('importBtn').hidden = !html || !S.xl;
+  $('importBtn').textContent = S.kj ? 'Excel から同期' : 'Excel から作成';
+  $('importBtn').disabled = S.saving || n > 0;
+}
+function fillFilters() {
+  const K = S.K || S.xl; if (!K) return;
+  const opt = (arr, all) => `<option value="">${all}</option>` + arr.map(v => `<option>${esc(v)}</option>`).join('');
+  const cos = [...new Set(K.rows.map(r => r.co).filter(Boolean))];
+  $('fCo').innerHTML = opt(cos, 'すべて');
+  const hs = G.hans(K, S.xl && S.xl.ate);
+  $('fHan').innerHTML = opt(hs, 'すべて');
+  $('fvHan').innerHTML = hs.map(v => `<option>${esc(v)}</option>`).join('');
+  const ms = [...new Set(K.dates.map(d => d.getFullYear() + '-' + (d.getMonth() + 1)))];
+  const base = G.addDays(G.day0(S.today), -1), cur = base.getFullYear() + '-' + (base.getMonth() + 1);
+  $('fMonth').innerHTML = ms.map(v => `<option value="${v}"${v === cur ? ' selected' : ''}>${v.replace('-', '年')}月</option>`).join('');
+  if (!$('fvStart').value) $('fvStart').value = G.isoDay(G.day0(S.today));
+}
+function month() { const v = ($('fMonth').value || '').split('-'); return v.length === 2 ? { y: +v[0], m: +v[1] } : null; }
+
+/* ---- ① 管理表 ---- */
+function visibleCols(K) {
+  const bi = G.baseIndex(K.dates, S.today);
+  if (S.span === 'all') return K.dates.map((d, j) => j);
+  const from = G.addDays(G.day0(S.today), -8), t = G.day0(S.today), to = new Date(t.getFullYear(), t.getMonth() + 2, 0);
+  const out = []; K.dates.forEach((d, j) => { if (d >= from && d <= to) out.push(j); });
+  return out.length ? out : K.dates.map((d, j) => j).slice(Math.max(0, bi - 7), bi + 45);
+}
+function renderKanri() {
+  const K = S.K;
+  if (!K) { $('kgBody').innerHTML = `<div style="padding:16px;color:var(--sub)">${S.src === 'html' && !S.kj ? '上の「Excel から作成」を押すと、今の Excel の中身で始められます。' : '表示するデータがありません。'}</div>`; S.vis = []; return; }
+  const bi = G.baseIndex(K.dates, S.today), mo = month();
+  const fCo = $('fCo').value, fHan = $('fHan').value, hideEnd = $('fEnded').checked, onlyLate = $('fLate').checked;
+  S.bi = bi; S.mo = mo; S.cols = visibleCols(K); S.calc = {};
+  const rows = [];
+  K.rows.forEach((r, ri) => {
+    const c = S.calc[ri] = G.rowCalc(r, K.dates, bi, mo);
+    if (fCo && r.co !== fCo) return;
+    if (fHan && r.han !== fHan) return;
+    if (hideEnd && c.ended) return;
+    if (onlyLate && !(c.delay > 0)) return;
+    rows.push(ri);
+  });
+  S.vis = []; rows.forEach(ri => { S.vis.push([ri, 'p'], [ri, 'a']); });
+  const tIso = G.isoDay(G.day0(S.today)), base = bi >= 0 ? K.dates[bi] : null;
+  const mLbl = mo ? mo.m + '月' : '月';
+  let h = `<table class="kg"><thead><tr>
+    <th class="fx c0">会社名</th><th class="fx c1">機種</th><th class="fx c2">班</th><th class="fx c3">工程</th><th class="fx c4">区分</th><th class="fx c5">状態</th>
+    <th class="s gA">受注数</th><th class="s gA">累計計画<small>累計実績</small></th><th class="s gA bR">受注との差</th>
+    <th class="s gM">${mLbl}目標</th><th class="s gM bR">${mLbl}着地<small>${mLbl}実績</small></th>
+    <th class="s gD bR">遅延<small>${base ? mdS(base) + 'まで' : ''}</small></th>`;
+  S.cols.forEach(j => { const d = K.dates[j], iso = G.isoDay(d); h += `<th class="${K.off[j] ? 'off' : ''}${iso === tIso ? ' tod' : ''}">${mdS(d)}<small>${WD[d.getDay()]}</small></th>`; });
+  h += '</tr></thead><tbody>';
+  let prevKey = '';
+  rows.forEach(ri => { const r = K.rows[ri], g = r.co + '|' + r.model; h += rowHtml(ri, g !== prevKey); prevKey = g; });
+  h += '</tbody></table>';
+  if (!rows.length) h += '<div style="padding:16px;color:var(--sub)">条件に合う行がありません。</div>';
+  $('kgBody').innerHTML = h;
+  $('kgHelp').innerHTML = S.src === 'html' && S.kj
+    ? '<span>入れ方：マスを選んで数字を打つ → Enter（下へ）/ Tab（右へ）。矢印で移動、Delete で消す、F2 かダブルクリックで直す、Excel からコピーして貼り付けもできます。Ctrl+S で保存。</span><span>計画は今日から先だけ直せます（基準日までの計画は書き換えない）。実績は今日まで入れられます。</span>'
+    : '';
+  if (S.sel) paintSel();
+}
+function rowHtml(ri, first) {
+  const K = S.K, r = K.rows[ri], c = S.calc[ri], bi = S.bi, html = S.src === 'html' && !!S.kj;
+  const tIso = G.isoDay(G.day0(S.today)), st = S.staff[r.xlRow] || {};
+  const dl = c.delay == null ? '' : c.delay > 0 ? `<td class="s gD bR late">${fmt(c.delay)}</td>` : c.delay < 0 ? `<td class="s gD bR ahead" title="計画より先に進んでいる">${fmt(c.delay)}</td>` : '<td class="s gD bR">0</td>';
+  const gai = c.outside ? ' <span class="gai">外作</span>' : '';
+  const cls = (first ? ' first' : '') + (c.ended ? ' ended' : '');
+  let p = `<tr class="pl${cls}" data-ri="${ri}"><td class="fx c0" title="${esc(r.co)}">${esc(r.co)}</td><td class="fx c1" title="${esc(r.model)}${r.spec ? '\n仕様：' + esc(r.spec) : ''}">${esc(r.model)}</td><td class="fx c2">${esc(r.han)}</td><td class="fx c3" title="${esc(r.proc)}">${esc(r.proc)}${gai}</td><td class="fx c4">${esc(r.cls)}</td><td class="fx c5">${esc(r.state)}</td>
+    <td class="s gA">${fmt(r.order)}</td><td class="s gA">${fmt(c.cumPlan)}</td><td class="s gA bR${c.diff < 0 ? ' neg' : ''}">${c.diff == null ? '' : fmt(c.diff)}</td>
+    <td class="s gM">${fmt(c.mTarget)}</td><td class="s gM bR">${fmt(c.mLand)}</td>${c.delay == null ? '<td class="s gD bR"></td>' : dl}`;
+  let a = `<tr class="ac${c.ended ? ' ended' : ''}" data-ri="${ri}"><td class="fx c0"></td><td class="fx c1"></td><td class="fx c2"></td><td class="fx c3" title="${esc(r.staff)}">${esc(r.staff)}</td><td class="fx c4">実績</td><td class="fx c5"></td>
+    <td class="s gA"></td><td class="s gA">${fmt(c.cumAct)}</td><td class="s gA bR"></td><td class="s gM"></td><td class="s gM bR">${fmt(c.mAct)}</td><td class="s gD bR"></td>`;
+  S.cols.forEach(j => {
+    const iso = G.isoDay(K.dates[j]), off = K.off[j] ? ' off' : '', tod = iso === tIso ? ' tod' : '';
+    const names = st[iso] ? '担当：' + st[iso].join('、') : '';
+    const pv = r.plan[j], rc = r.rec[j], av = r.act[j];
+    const pEd = html && j > bi, aEd = html && K.dates[j].getTime() <= G.day0(S.today).getTime();
+    const ed = S.src === 'html' && S.kj && S.kj.js.edited || {};
+    const pc = (ed[G.cellKey(r, iso, 'p')] ? ' hin' : '') + (j <= bi ? ' past' : '') + (rc ? ' rec' : '') + (S.edits[ri + ':p:' + j] ? ' chgd' : '') + (pEd ? '' : ' ro');
+    const ac = (ed[G.cellKey(r, iso, 'a')] ? ' hin' : '') + ' ' + G.actState(j, bi, pv, av) + (S.edits[ri + ':a:' + j] ? ' chgd' : '') + (aEd ? '' : ' ro');
+    p += `<td class="d${off}${tod}${pc}" id="c-${ri}-p-${j}"${names ? ` title="${esc(names)}"` : ''}>${esc(G.planText(pv, rc))}</td>`;
+    a += `<td class="d${off}${tod}${ac}" id="c-${ri}-a-${j}"${names ? ` title="${esc(names)}"` : ''}>${av == null ? '' : fmt(av)}</td>`;
+  });
+  return p + '</tr>' + a + '</tr>';
+}
+/* 1 組（計画・実績の 2 行）だけ描き直す（入れるたびに全部描き直すと重いので） */
+function redrawRow(ri) {
+  const K = S.K;
+  S.calc[ri] = G.rowCalc(K.rows[ri], K.dates, S.bi, S.mo);
+  const tr = document.querySelector(`#kgBody tr.pl[data-ri="${ri}"]`); if (!tr) return;
+  const first = tr.classList.contains('first');
+  const tmp = document.createElement('tbody'); tmp.innerHTML = rowHtml(ri, first);
+  const ac = tr.nextElementSibling;
+  tr.replaceWith(tmp.children[0]); ac.replaceWith(tmp.children[0]);
+}
+
+/* ---- Excel のような選択と入力 ---- */
+function cellAt(li, ci) {
+  const v = S.vis[li], j = S.cols[ci];
+  return v && j != null ? { ri: v[0], k: v[1], j, td: $(`c-${v[0]}-${v[1]}-${j}`) } : null;
+}
+function paintSel() {
+  document.querySelectorAll('#kgBody td.sel').forEach(x => x.classList.remove('sel'));
+  const c = S.sel && cellAt(S.sel.li, S.sel.ci); if (c && c.td) c.td.classList.add('sel');
+}
+function select(li, ci, scroll) {
+  li = Math.max(0, Math.min(S.vis.length - 1, li)); ci = Math.max(0, Math.min(S.cols.length - 1, ci));
+  S.sel = { li, ci }; paintSel();
+  const c = cellAt(li, ci);
+  if (scroll && c && c.td) scrollIntoViewGrid(c.td);
+}
+function scrollIntoViewGrid(td) {
+  const w = $('kgWrap'), r = td.getBoundingClientRect(), wr = w.getBoundingClientRect();
+  const leftFix = 434 + 50 * 6, topFix = 34;
+  if (r.left < wr.left + leftFix) w.scrollLeft -= (wr.left + leftFix - r.left);
+  else if (r.right > wr.right - 4) w.scrollLeft += r.right - wr.right + 4;
+  if (r.top < wr.top + topFix) w.scrollTop -= (wr.top + topFix - r.top);
+  else if (r.bottom > wr.bottom - 4) w.scrollTop += r.bottom - wr.bottom + 4;
+}
+function editable(c) {
+  if (!c || S.src !== 'html' || !S.kj) return false;
+  if (c.k === 'p') return c.j > S.bi;
+  return S.K.dates[c.j].getTime() <= G.day0(S.today).getTime();
+}
+function cellText(c) { const r = S.K.rows[c.ri]; return c.k === 'p' ? G.planText(r.plan[c.j], r.rec[c.j]) : (r.act[c.j] == null ? '' : String(r.act[c.j])); }
+/* 値を入れる。入れられないときは理由を返す */
+function setCell(c, raw) {
+  if (!editable(c)) return c.k === 'p' ? '基準日までの計画は書き換えません（実績で見ます）' : 'まだ来ていない日の実績は入れられません';
+  const r = S.K.rows[c.ri], key = c.ri + ':' + c.k + ':' + c.j, before = cellText(c);
+  if (c.k === 'p') {
+    const v = G.parsePlanCell(raw); if (v === undefined) return '計画は「6」か「6+2」（+2 は挽回分）の形で入れてください';
+    r.plan[c.j] = v ? v.total : null; r.rec[c.j] = v ? v.rec : null;
+  } else {
+    const v = G.parseActCell(raw); if (v === undefined) return '実績は 0 以上の数で入れてください';
+    r.act[c.j] = v;
+  }
+  if (!S.edits[key]) S.edits[key] = { from: before };
+  if (S.edits[key].from === cellText(c)) delete S.edits[key];
+  return '';
+}
+function startEdit(init) {
+  const c = S.sel && cellAt(S.sel.li, S.sel.ci); if (!c || !c.td) return;
+  if (!editable(c)) { flash(c.k === 'p' ? '基準日までの計画は書き換えません' : S.src !== 'html' ? '入れるときは「HTML（試行）」に切り替えます' : 'まだ来ていない日の実績は入れられません'); return; }
+  const inp = document.createElement('input');
+  inp.value = init != null ? init : cellText(c);
+  c.td.textContent = ''; c.td.appendChild(inp); inp.focus();
+  if (init == null) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
+  S.editing = { c, inp };
+  inp.addEventListener('blur', () => { if (S.editing && S.editing.inp === inp) commitEdit(0, 0); });
+}
+function commitEdit(dl, dc, cancel) {
+  const e = S.editing; if (!e) return; S.editing = null;
+  if (!cancel) { const m = setCell(e.c, e.inp.value.trim()); if (m) flash(m); }
+  redrawRow(e.c.ri); updTrial();
+  select(S.sel.li + dl, S.sel.ci + dc, true);
+  $('kgWrap').focus({ preventScroll: true });
+}
+$('kgBody').addEventListener('mousedown', e => {
+  const td = e.target.closest('td.d'); if (!td || S.editing && S.editing.c.td === td) return;
+  const m = td.id.match(/^c-(\d+)-([pa])-(\d+)$/); if (!m) return;
+  const li = S.vis.findIndex(v => v[0] === +m[1] && v[1] === m[2]), ci = S.cols.indexOf(+m[3]);
+  if (S.editing) commitEdit(0, 0);
+  select(li, ci, false);
+  setTimeout(() => { if (!S.editing) $('kgWrap').focus({ preventScroll: true }); }, 0);
+});
+$('kgBody').addEventListener('dblclick', e => { if (e.target.closest('td.d')) startEdit(null); });
+$('kgWrap').addEventListener('keydown', e => {
+  if (S.tab !== 'kanri') return;
+  if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (S.editing) commitEdit(0, 0); save(); return; }
+  if (S.editing) {
+    if (e.key === 'Enter') { e.preventDefault(); commitEdit(e.shiftKey ? -1 : 1, 0); }
+    else if (e.key === 'Tab') { e.preventDefault(); commitEdit(0, e.shiftKey ? -1 : 1); }
+    else if (e.key === 'Escape') { e.preventDefault(); commitEdit(0, 0, true); }
+    else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') ) { e.preventDefault(); commitEdit(e.key === 'ArrowUp' ? -1 : 1, 0); }
+    return;
+  }
+  if (!S.sel) { if (/^Arrow/.test(e.key) && S.vis.length) { e.preventDefault(); select(0, 0, true); } return; }
+  const mv = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Enter: [e.shiftKey ? -1 : 1, 0], Tab: [0, e.shiftKey ? -1 : 1] }[e.key];
+  if (mv) { e.preventDefault(); select(S.sel.li + mv[0], S.sel.ci + mv[1], true); return; }
+  if (e.key === 'Home') { e.preventDefault(); select(S.sel.li, 0, true); return; }
+  if (e.key === 'F2') { e.preventDefault(); startEdit(null); return; }
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    e.preventDefault(); const c = cellAt(S.sel.li, S.sel.ci), m = setCell(c, ''); if (m) flash(m); redrawRow(c.ri); updTrial(); paintSel(); return;
+  }
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9０-９+＋-]$/.test(e.key)) { e.preventDefault(); startEdit(e.key); }
+});
+/* Excel からのコピーを貼り付け（タブと改行で区切られた表） */
+$('kgWrap').addEventListener('paste', e => {
+  if (S.editing || !S.sel) return;
+  const t = (e.clipboardData || window.clipboardData).getData('text'); if (!t) return;
+  e.preventDefault();
+  const grid = t.replace(/\r/g, '').replace(/\n$/, '').split('\n').map(l => l.split('\t'));
+  const touched = new Set(); let bad = 0;
+  grid.forEach((line, dl) => line.forEach((v, dc) => {
+    const c = cellAt(S.sel.li + dl, S.sel.ci + dc); if (!c) return;
+    if (setCell(c, v.trim())) bad++; else touched.add(c.ri);
+  }));
+  touched.forEach(ri => redrawRow(ri)); updTrial(); paintSel();
+  if (bad) flash(`入れられないマスが ${bad} ありました（基準日までの計画・先の日の実績・形が違うもの）`);
+});
+
+/* ---- ② 現場ビュー（班ごと） ---- */
+function renderField() {
+  const K = S.K || S.xl, ate = S.xl && S.xl.ate;
+  if (!K || !ate) { $('printArea').innerHTML = '<div style="color:var(--sub)">Excel の「当て込み」タブを読めませんでした。</div>'; return; }
+  const han = $('fvHan').value, start = $('fvStart').value ? G.fromIso($('fvStart').value) : G.day0(S.today);
+  const V = G.fieldView(K, ate, han, start, +$('fvDays').value);
+  const kc = i => ['k0', 'k1', 'k2c', 'k3', 'k4', 'k5', 'k6', 'k7'][i % 8];
+  const tk = (x, second) => x ? `<div class="tk ${kc(x.color)}${second ? ' k2' : ''}"><span>${second ? '2つ目 ' : ''}${esc(x.text)}</span>${x.qty ? `<b>${fmt(x.qty)}台</b>` : ''}</div>` : '';
+  let h = `<div class="fvHead"><h2>現場ビュー　${esc(han || 'すべての班')}</h2><div class="lbl">${mdS(V.dates[0])}〜${mdS(V.dates[V.dates.length - 1])}　台数は管理表のその日の計画</div></div>`;
+  if (!V.people.length) h += '<div style="color:var(--sub)">この班の人が当て込みにいません。</div>';
+  else {
+    h += '<table class="fv"><thead><tr><th style="width:110px">名前</th>' + V.dates.map(d => `<th>${mdS(d)}（${WD[d.getDay()]}）</th>`).join('') + '</tr></thead><tbody>';
+    V.people.forEach(p => {
+      h += `<tr><td class="pn">${esc(p.name)}</td>` + V.dates.map((d, j) => `<td>${tk(p.c1[j]) + tk(p.c2[j], true)}</td>`).join('') + '</tr>';
+    });
+    h += '</tbody></table>';
+  }
+  $('printArea').innerHTML = h;
+}
+
+/* ---------- ボタン ---------- */
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  if (S.editing) commitEdit(0, 0);
+  S.tab = b.dataset.tab;
+  document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', String(x === b)));
+  $('tab-kanri').hidden = S.tab !== 'kanri'; $('tab-field').hidden = S.tab !== 'field';
+  render();
+});
+document.querySelectorAll('#srcSeg button').forEach(b => b.onclick = () => setSrc(b.dataset.src));
+document.querySelectorAll('#spanSeg button').forEach(b => b.onclick = () => {
+  S.span = b.dataset.s; document.querySelectorAll('#spanSeg button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); S.sel = null; renderKanri();
+});
+['fCo', 'fHan', 'fMonth', 'fEnded', 'fLate'].forEach(id => $(id).onchange = () => { if (S.editing) commitEdit(0, 0); S.sel = null; renderKanri(); });
+['fvHan', 'fvStart', 'fvDays'].forEach(id => $(id).onchange = renderField);
+$('fvPrint').onclick = () => window.print();
+$('saveBtn').onclick = save;
+$('undoBtn').onclick = undoAll;
+$('importBtn').onclick = () => syncExcel(false);
+$('reloadBtn').onclick = () => S.sample ? startSample() : loadAll();
+window.addEventListener('beforeunload', e => { if (Object.keys(S.edits).length) { e.preventDefault(); e.returnValue = ''; } });
+init();
+</script>
+</body>
+</html>

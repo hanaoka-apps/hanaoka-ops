@@ -1,0 +1,143 @@
+// GSE 生産管理（試作）の計算（gse_kanri_core.js）の確認。
+// 実データ（Excel）はリポジトリに置けないので、架空の小さな表を作って確かめる。
+//   node tests/test_gse_kanri_core.cjs
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const C = require(path.join(__dirname, '../gse_kanri_core.js'));
+
+// ---- 計画のマス ----
+assert.deepEqual(C.parsePlanCell('6+2'), { total: 8, rec: 2 });
+assert.deepEqual(C.parsePlanCell('６＋２'), { total: 8, rec: 2 });
+assert.deepEqual(C.parsePlanCell(5), { total: 5, rec: null });
+assert.deepEqual(C.parsePlanCell('+3'), { total: 3, rec: 3 });
+assert.equal(C.parsePlanCell(''), null);
+assert.equal(C.parsePlanCell('abc'), undefined);
+assert.equal(C.planText(8, 2), '6+2');
+assert.equal(C.parseActCell('-1'), undefined);
+assert.equal(C.parseActCell('3'), 3);
+
+// ---- Excel の表を配列で作る（管理表：4 行目 Y 列から日付、6 行目から計画・実績の 2 行で 1 組） ----
+const d0 = 46357; // 2026/12/1（火）
+function makeBook() {
+  const K = {}, A = {};
+  const put = (S, r, c, v) => { (S[r] = S[r] || {})[c] = v; };
+  for (let j = 0; j < 6; j++) { put(K, 3, 24 + j, d0 + j); put(K, 2, 24 + j, j === 4 || j === 5 ? 0 : 1); } // 12/5・12/6 休み
+  // 6 行目（r=5）：架空商事 TR-1 刻み。受注 20、4月前 2
+  put(K, 5, 0, '架空商事'); put(K, 5, 1, 'TR-1'); put(K, 5, 2, 'A班'); put(K, 5, 3, '刻み'); put(K, 5, 4, 'フレーム'); put(K, 5, 7, 20); put(K, 5, 13, 2);
+  [3, 3, 3, 3].forEach((v, j) => put(K, 5, 24 + j, v));
+  put(K, 6, 3, '担当(1名)：見本 太郎');
+  [3, 1, 2].forEach((v, j) => put(K, 6, 24 + j, v));
+  // 8 行目（r=7）：終了の行
+  put(K, 7, 0, '架空商事'); put(K, 7, 1, 'TR-1'); put(K, 7, 3, '溶接'); put(K, 7, 5, '終了'); put(K, 7, 7, 5); put(K, 7, 24, 5);
+  // 10 行目（r=9）：外作
+  put(K, 9, 0, '見本航空'); put(K, 9, 1, 'DL-2'); put(K, 9, 3, 'メッキ'); put(K, 9, 15, '外作'); put(K, 9, 26, 4);
+  // 当て込み：4 行目 D 列から日付、5 行目から 1 人 2 行
+  for (let j = 0; j < 6; j++) put(A, 3, 3 + j, d0 + j);
+  put(A, 4, 0, '見本 太郎'); put(A, 4, 1, 'A班'); put(A, 4, 3, 'TR-1 刻み（架空商事）#6'); put(A, 4, 4, 'TR-1 刻み（架空商事）#6');
+  put(A, 5, 0, '└ 2つ目'); put(A, 5, 4, 'DL-2 メッキ（見本航空）#10');
+  put(A, 6, 0, '見本 花子'); put(A, 6, 1, 'B班'); put(A, 6, 3, 'TR-1 刻み（架空商事）#6');
+  const fn = S => (r, c) => (S[r] && S[r][c] != null ? S[r][c] : null);
+  return name => (name === '管理表' ? fn(K) : name === '当て込み' ? fn(A) : null);
+}
+const W = C.parseWorkbook(makeBook());
+assert.equal(W.dates.length, 6);
+assert.deepEqual(W.off, [false, false, false, false, true, true]);
+assert.equal(W.rows.length, 3);
+const r0 = W.rows[0];
+assert.equal(r0.xlRow, 6);
+assert.equal(r0.staff, '担当(1名)：見本 太郎');
+assert.deepEqual(r0.plan.slice(0, 4), [3, 3, 3, 3]);
+assert.deepEqual(r0.act.slice(0, 4), [3, 1, 2, null]);
+assert.ok(C.isOutside(W.rows[2]));
+
+// ---- 計算：今日 12/4 → 基準日 12/3（列 2） ----
+const today = new Date(2026, 11, 4);
+const bi = C.baseIndex(W.dates, today);
+assert.equal(bi, 2);
+let c = C.rowCalc(r0, W.dates, bi, { y: 2026, m: 12 });
+assert.equal(c.cumAct, 6);
+assert.equal(c.cumPlan, 6 + 3);          // 実績 6 ＋ 12/4 の計画 3
+assert.equal(c.diff, 20 - 2 - 9);        // 受注 − 4月前 − 累計計画
+assert.equal(c.mTarget, 12);
+assert.equal(c.mLand, 9);
+assert.equal(c.mAct, 6);
+assert.equal(c.delay, 9 - 6);            // 12/3 までの計画 9 − 実績 6
+// 挽回分：12/3 の計画を「1+2」にすると、+2 は遅延の計算から外す
+r0.rec[2] = 2;
+c = C.rowCalc(r0, W.dates, bi, null);
+assert.equal(c.delay, 7 - 6);
+r0.rec[2] = null;
+// 終了の行は遅延を出さない
+assert.equal(C.rowCalc(W.rows[1], W.dates, bi, null).delay, null);
+// 実績のマスの状態
+assert.equal(C.actState(1, bi, 3, 1), 'short');
+assert.equal(C.actState(1, bi, 3, null), 'miss');
+assert.equal(C.actState(3, bi, 3, null), '');
+
+// ---- 当て込み ----
+assert.equal(W.ate.people.length, 2);
+assert.deepEqual(C.parseLabel('TR-1 刻み（架空商事）#6'), { text: 'TR-1 刻み（架空商事）', xlRow: 6 });
+const st = C.staffByRow(W.ate);
+assert.deepEqual(st[6]['2026-12-01'], ['見本 太郎', '見本 花子']);
+assert.deepEqual(st[10]['2026-12-02'], ['見本 太郎']);
+// 現場ビュー：A班、12/1 から稼働日 5 日（12/5・12/6 は休み）
+const V = C.fieldView(W, W.ate, 'A班', new Date(2026, 11, 1), 5);
+assert.equal(V.people.length, 1);
+assert.equal(V.dates.length, 5);
+assert.equal(C.isoDay(V.dates[4]), '2026-12-07');
+assert.equal(V.people[0].c1[0].qty, 3);            // 管理表のその日の計画
+assert.equal(V.people[0].c2[1].text, 'DL-2 メッキ（見本航空）');
+assert.equal(V.people[0].c1[0].color, V.people[0].c1[1].color); // 同じ仕事は同じ色
+assert.deepEqual(C.hans(W, W.ate), ['A班', 'B班']);
+
+// ---- 保存ファイルの形と、Excel から取り込み直し ----
+const js = C.toJson(W, { savedAt: 'x', savedBy: 'y', log: [] });
+assert.equal(js.kind, 'gse_kanri');
+assert.deepEqual(js.off, ['2026-12-05', '2026-12-06']);
+const back = C.fromJson(JSON.parse(JSON.stringify(js)));
+assert.deepEqual(back.rows[0].plan.slice(0, 4), [3, 3, 3, 3]);
+assert.deepEqual(back.off, W.off);
+// ---- Excel から同期（Excel と HTML を同時に使う間） ----
+// HTML で 12/4 の計画を 5、12/2 の実績を 2 に直した（そのときの Excel は 3 と 1）。12/3 の計画に挽回分 1（合計 3 のまま）
+const ed = {};
+back.rows[0].plan[3] = 5; C.markEdited(ed, W, back.rows[0], 3, 'p', 't1', '見本', '2026-12-04');
+back.rows[0].act[1] = 2;  C.markEdited(ed, W, back.rows[0], 1, 'a', 't1', '見本', '2026-12-02');
+back.rows[0].rec[2] = 1;
+assert.equal(Object.keys(ed).length, 2);
+assert.equal(ed[C.cellKey(back.rows[0], '2026-12-04', 'p')].xl, '3');
+// Excel が変わっていなければ、HTML の値を残す
+let m = C.syncFromExcel(W, back, ed);
+assert.equal(m.rows[0].plan[3], 5);
+assert.equal(m.rows[0].act[1], 2);
+assert.equal(m.rows[0].rec[2], 1);
+assert.equal(m.kept, 2); assert.equal(m.dropped, 0); assert.equal(m.recKept, 1);
+assert.equal(Object.keys(m.edited).length, 2);
+// Excel 側で 12/4 の計画が 4 に直された → Excel を正にする。12/2 の実績は残す。Excel の新しい行も入る
+const W2 = C.parseWorkbook(makeBook()); W2.rows[0].plan[3] = 4; W2.rows[0].order = 30;
+W2.rows.push(Object.assign({}, W2.rows[2], { proc: '塗装', plan: W2.rows[2].plan.slice(), rec: W2.rows[2].rec.slice(), act: W2.rows[2].act.slice() }));
+m = C.syncFromExcel(W2, back, ed);
+assert.equal(m.rows[0].plan[3], 4);
+assert.equal(m.rows[0].act[1], 2);
+assert.equal(m.rows[0].order, 30);
+assert.equal(m.rows.length, 4);
+assert.equal(m.dropped, 1);
+assert.equal(Object.keys(m.edited).length, 1);
+// HTML で Excel と同じ値に戻したら、記録を消す
+back.rows[0].act[1] = 1; C.markEdited(ed, W, back.rows[0], 1, 'a', 't2', '見本', '2026-12-02');
+assert.equal(ed[C.cellKey(back.rows[0], '2026-12-02', 'a')], undefined);
+// 最初の作成（前の保存ファイルなし）は Excel そのまま
+m = C.syncFromExcel(W, null, {});
+assert.deepEqual(m.rows[0].plan.slice(0, 4), [3, 3, 3, 3]);
+// 保存ファイルに edited と xlAt が入る
+const js2 = C.toJson(m, { edited: { a: 1 }, xlAt: '2026-12-01T00:00:00Z' });
+assert.deepEqual(js2.edited, { a: 1 }); assert.equal(js2.xlAt, '2026-12-01T00:00:00Z');
+assert.throws(() => C.fromJson({ kind: 'frame_kanri' }));
+
+// ---- 見本データ（架空）が動く ----
+const S = C.sample(new Date(2026, 11, 1));
+assert.ok(S.rows.length > 3 && S.ate.people.length > 3);
+const VS = C.fieldView(S, S.ate, 'A班', new Date(2026, 11, 1), 10);
+assert.equal(VS.dates.length, 10);
+assert.ok(VS.people[0].c1.some(x => x && x.qty != null));
+
+console.log('ok gse_kanri_core');
