@@ -108,6 +108,19 @@ assert.equal(V.people[0].c2[1].text, 'DL-2 メッキ（見本航空）');
 assert.equal(V.people[0].c1[0].color, V.people[0].c1[1].color); // 同じ仕事は同じ色
 assert.deepEqual(C.hans(W, W.ate), ['A班', 'B班']);
 
+// 1 週間（月〜土）：12/3（木）なら 11/30（月）〜12/5（土）。土は休みの印
+const VW = C.fieldView(W, W.ate, 'A班', new Date(2026, 11, 3), 'week');
+assert.equal(C.isoDay(VW.dates[0]), '2026-11-30');
+assert.equal(VW.dates.length, 6);
+assert.equal(VW.off[5], true);
+// 班の順・累計実績・挽回
+assert.deepEqual(C.sortByHan([{ han: '完組班' }, { han: 'フレーム班' }, { han: '総組班' }, { han: 'フレーム班' }], [0, 1, 2, 3]), [1, 3, 2, 0]);
+assert.deepEqual(C.cumActs(r0).slice(0, 4), [3, 4, 6, 6]);
+c = C.rowCalc(r0, W.dates, bi, null);                         // 遅延 3、受注との差 9 → 未計画 3
+assert.equal(c.short, 3);
+const r0b = Object.assign({}, r0, { order: 11 });               // 受注 11 → 差 0 → 挽回○
+assert.equal(C.rowCalc(r0b, W.dates, bi, null).short, 0);
+
 // ---- 保存ファイルの形と、Excel から取り込み直し ----
 const js = C.toJson(W, { savedAt: 'x', savedBy: 'y', log: [] });
 assert.equal(js.kind, 'gse_kanri');

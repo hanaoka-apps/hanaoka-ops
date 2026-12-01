@@ -32,6 +32,19 @@
   var FIRST_ROW = 5, LAST_ROW = 528;     // 6 行目〜529 行目（計画・実績の 2 行で 1 組）
   /* 区分の並び（当て込みの候補・現場ビューの並び） */
   var CLS_ORDER = ['フレーム', '機工', 'サブ組', '総組', 'タイヤ組', '完組'];
+  /* 班の並び（管理表印刷・現場掲示と同じ。Excel の管理表印刷もこの順） */
+  var HAN_ORDER = ['フレーム班', '機工班', 'サブ組班', '総組班', 'タイヤ組班', '完組班', 'ロボット'];
+  function hanRank(h) { var i = HAN_ORDER.indexOf(norm(h)); return i < 0 ? HAN_ORDER.length : i; }
+  /* 管理表の行の番号を、班の順（同じ班の中は今の順）に並べ替える */
+  function sortByHan(rows, idx) {
+    return idx.slice().sort(function (a, b) { return hanRank(rows[a].han) - hanRank(rows[b].han) || a - b; });
+  }
+  /* その日までの実績の合計（累計実績の行） */
+  function cumActs(r) {
+    var out = [], s = 0;
+    r.act.forEach(function (v) { s += v || 0; out.push(s); });
+    return out;
+  }
 
   /* ---------- 小さな道具 ---------- */
   function str(v) { return String(v == null ? '' : v).trim(); }
@@ -210,11 +223,16 @@
     var order = r.order, before = r.before || 0;
     var ended = /終了/.test(str(r.state));
     if (r.target) mTarget = month && r.target[ymKey(month.y, month.m)] || null;   // 月目標は案件マスタ（Excel と同じ）
+    var diff = order == null ? null : order - before - cumPlan;
+    var delay = ended ? null : Math.round((due - done) * 100) / 100;
+    /* 挽回：遅れがあるとき、先の計画で受注数まで届いていれば（受注との差が 0 以下）「挽回○」。
+       届いていない分（受注との差、遅れより多くは数えない）が「未計画」。Excel の遅延の列（計画の行）と同じ */
+    var short = delay > 0 && diff != null ? Math.max(0, Math.min(delay, diff)) : null;
     return {
-      cumPlan: cumPlan, cumAct: cumAct,
-      diff: order == null ? null : order - before - cumPlan,
+      cumPlan: cumPlan, cumAct: cumAct, short: short,
+      diff: diff,
       mTarget: mTarget, mLand: mLand, mAct: mAct,
-      delay: ended ? null : Math.round((due - done) * 100) / 100,
+      delay: delay,
       ended: ended, outside: isOutside(r), anyPlan: anyPlan, anyAct: anyAct
     };
   }
@@ -248,12 +266,17 @@
     var byXl = {}; K.rows.forEach(function (r) { byXl[r.xlRow] = r; });
     var kIdx = {}; K.dates.forEach(function (d, j) { kIdx[isoDay(d)] = j; });
     var aIdx = {}; ate.dates.forEach(function (d, j) { aIdx[isoDay(d)] = j; });
-    var dates = [], d = day0(start), guard = 0;
-    while (dates.length < n && guard++ < 120) {
-      var ki = kIdx[isoDay(d)];
-      var isOff = ki != null ? K.off[ki] : (d.getDay() === 0 || d.getDay() === 6);
-      if (!isOff) dates.push(d);
-      d = addDays(d, 1);
+    var dates = [], offs = [], d = day0(start), guard = 0;
+    var offOf = function (x) { var ki = kIdx[isoDay(x)]; return ki != null ? !!K.off[ki] : (x.getDay() === 0 || x.getDay() === 6); };
+    if (n === 'week') {
+      /* 1 週間：その日の週の月曜〜土曜（土曜が休みでも列は出す。休みの印を付ける） */
+      d = addDays(d, -((d.getDay() + 6) % 7));
+      for (var w = 0; w < 6; w++) { var x = addDays(d, w); dates.push(x); offs.push(offOf(x)); }
+    } else {
+      while (dates.length < n && guard++ < 120) {
+        if (!offOf(d)) { dates.push(d); offs.push(false); }
+        d = addDays(d, 1);
+      }
     }
     var tasks = [];
     var cell = function (lb, dd) {
@@ -270,13 +293,13 @@
         c2: dates.map(function (dd) { var j = aIdx[isoDay(dd)]; return j == null ? null : cell(p.t2[j], dd); })
       };
     });
-    return { dates: dates, people: people, tasks: tasks };
+    return { dates: dates, off: offs, people: people, tasks: tasks };
   }
   function hans(K, ate) {
     var s = [];
     (ate ? ate.people : []).forEach(function (p) { if (p.han && s.indexOf(p.han) < 0) s.push(p.han); });
     K.rows.forEach(function (r) { if (r.han && s.indexOf(r.han) < 0) s.push(r.han); });
-    return s;
+    return s.sort(function (a, b) { return hanRank(a) - hanRank(b); });
   }
   function clsRank(c) { var i = CLS_ORDER.indexOf(str(c)); return i < 0 ? CLS_ORDER.length : i; }
 
@@ -402,7 +425,7 @@
     return { dates: dates, off: off, rows: rows, ate: { dates: dates, people: people } };
   }
 
-  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER,
+  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, cumActs: cumActs,
            norm: norm, num: num, day0: day0, addDays: addDays, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, fromSheetJS: fromSheetJS,
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
