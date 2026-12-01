@@ -237,7 +237,7 @@
       var key = d.getFullYear() + '-' + (d.getMonth() + 1);
       if (!months[key]) { months[key] = { y: d.getFullYear(), m: d.getMonth() + 1, plan: 0, act: 0 }; order.push(key); }
       months[key].plan += p; months[key].act += a || 0;
-      if (d.getFullYear() === y && d.getMonth() === m) land += dt < t ? (a || 0) : (a != null ? a : p);
+      if (d.getFullYear() === y && d.getMonth() === m) land += dt < t ? (a || 0) : p;   // 着地＝昨日までの実績＋今日からの計画（GSE と同じ。今日の実績を入れても着地は変わらない）
       if (d.getFullYear() === ny && d.getMonth() === nm) next += p;
       if (dt < t) delay += (a || 0) - (p - rc); else recPlan += rc;
     }

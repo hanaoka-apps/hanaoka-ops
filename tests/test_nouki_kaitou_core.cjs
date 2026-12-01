@@ -135,6 +135,8 @@ assert.deepEqual(KR.items, ['DA', 'DG8']);
 assert.equal(KR.rows.length, 2);
 const k30 = C.kanriCalc(KR.dates, KR.rows[0].plan, KR.rows[0].act, new Date(2026, 10, 30));
 assert.equal(k30.land, 238);      // 実績 170 ＋ 今日の計画 68
+{ const a2 = KR.rows[0].act.slice(); a2[29] = 20;    // 今日（11/30）の実績を入れても着地は変わらない（今日は計画で数える）
+  assert.equal(C.kanriCalc(KR.dates, KR.rows[0].plan, a2, new Date(2026, 10, 30)).land, 238); }
 assert.equal(k30.delay, 44);      // 昨日までの 実績 170 − 計画 126
 assert.equal(k30.next, 69);       // 12月の計画
 // 挽回分：11/27 計画 94・実績 33（遅れ 61）→ 12/1 に「0+61」を入れて 61 作れば遅延 0。作る前は遅れ 61・挽回予定 61
