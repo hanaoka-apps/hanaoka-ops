@@ -137,10 +137,35 @@ const k30 = C.kanriCalc(KR.dates, KR.rows[0].plan, KR.rows[0].act, new Date(2026
 assert.equal(k30.land, 238);      // 実績 170 ＋ 今日の計画 68
 assert.equal(k30.delay, 44);      // 昨日までの 実績 170 − 計画 126
 assert.equal(k30.next, 69);       // 12月の計画
-// 前の出勤日の差：休日が無ければ土日を飛ばす。11/30（月）の前は 11/27（金）：実績 92 − 計画 69
-assert.equal(C.isoDay(k30.prev.date), '2026-11-27'); assert.equal(k30.prev.diff, 23); assert.ok(!k30.prev.missing);
-const k28 = C.kanriCalc(KR.dates, KR.rows[0].plan, [], new Date(2026, 10, 28));   // 11/27 の実績が未入力
-assert.equal(k28.prev.diff, -69); assert.ok(k28.prev.missing);
+// 挽回分：11/27 計画 94・実績 33（遅れ 61）→ 12/1 に「0+61」を入れて 61 作れば遅延 0。作る前は遅れ 61・挽回予定 61
+{
+  const dd = []; for (let i = 0; i < 10; i++) dd.push(new Date(2026, 10, 25 + i));
+  const p = new Array(10).fill(null), a = new Array(10).fill(null), rc = new Array(10).fill(null);
+  p[2] = 94; a[2] = 33;                          // 11/27
+  const c1 = C.kanriCalc(dd, p, a, new Date(2026, 10, 30), null, rc);
+  assert.equal(c1.delay, -61);
+  p[6] = 61; rc[6] = 61;                          // 12/1 に挽回 61（計画のマス「+61」）
+  const c2 = C.kanriCalc(dd, p, a, new Date(2026, 10, 30), null, rc);
+  assert.equal(c2.delay, -61); assert.equal(c2.recPlan, 61);
+  a[6] = 61;
+  const c3 = C.kanriCalc(dd, p, a, new Date(2026, 11, 2), null, rc);
+  assert.equal(c3.delay, 0); assert.equal(c3.recPlan, 0);
+  // 挽回を入れない（普通の計画 61）なら遅れ 61 のまま
+  assert.equal(C.kanriCalc(dd, p, a, new Date(2026, 11, 2)).delay, -61);
+}
+assert.deepEqual(C.parsePlanCell('94+61'), { total: 155, rec: 61 });
+assert.deepEqual(C.parsePlanCell('+61'), { total: 61, rec: 61 });
+assert.deepEqual(C.parsePlanCell('４２－４２'), { total: 0, rec: -42 });
+assert.deepEqual(C.parsePlanCell('94'), { total: 94, rec: null });
+assert.equal(C.parsePlanCell(''), null); assert.equal(C.parsePlanCell('abc'), undefined); assert.equal(C.parsePlanCell('5-9'), undefined);
+assert.equal(C.planText(155, 61), '94+61'); assert.equal(C.planText(0, -42), '42-42'); assert.equal(C.planText(94, null), '94');
+// 保存形式（frame_kanri.json）の行き来
+{
+  const js = C.kanriToJson({ dates: KR.dates, rows: [{ item: 'DA', proc: '全周ゴム', note: '', plan: KR.rows[0].plan, rec: [], act: KR.rows[0].act }] }, { savedAt: 'x' });
+  assert.equal(js.from, '2026-11-01'); assert.equal(js.rows[0].plan['2026-11-27'], 69);
+  const back = C.kanriFromJson(js);
+  assert.equal(back.dates.length, 61); assert.equal(back.rows[0].plan[26], 69); assert.equal(back.rows[0].act[26], 92); assert.deepEqual(back.items, ['DA']);
+}
 assert.deepEqual(k30.months[0], { y: 2026, m: 11, plan: 194, act: 170 });
 assert.equal(C.actState(KR.dates[26], 69, 92, new Date(2026, 10, 30)), '');
 assert.equal(C.actState(KR.dates[29], 68, null, new Date(2026, 10, 30)), '');      // 今日はまだ未入力でよい
@@ -235,3 +260,20 @@ assert.equal(D2.ships.find(x => x.model === 'DAT2').need, 8);
   assert.equal(m['999'], null);
   console.log('ok');
 })();
+
+// ---- 引き当て：挽回分で先行・遅れを直したときに二重に引かない ----
+{
+  const kd = []; for (let i = 0; i < 6; i++) kd.push(new Date(2026, 10, 27 + i));   // 11/27〜12/2、今日 11/30（i=3）
+  const nul = () => new Array(6).fill(null);
+  const mk = (plan, rec, act) => ({ dates: kd, rows: [{ item: 'DA', proc: '全周ゴム', plan, rec, act }], items: ['DA'] });
+  const none = { orders: [], ships: [] };
+  // 先行 42（計画 50・実績 92）→ 先の計画 42 を工場が「42-42」（＝0）にした：これ以上は引かない
+  let p = nul(), r = nul(), a = nul(); p[0] = 50; a[0] = 92; p[4] = 0; r[4] = -42;
+  let al = C.buildAlloc(mk(p, r, a), [{ name: 'DA', start: kd[0], stock: 0 }], none, kd[3]);
+  assert.equal(al.frames.DA.ahead, 0); assert.equal(al.frames.DA.make[4], 0);
+  // 工場が直さなかったとき（先の計画 42 のまま）：自動で 42 引く
+  p = nul(); r = nul(); a = nul(); p[0] = 50; a[0] = 92; p[4] = 42;
+  al = C.buildAlloc(mk(p, r, a), [{ name: 'DA', start: kd[0], stock: 0 }], none, kd[3]);
+  assert.equal(al.frames.DA.make[4], 0);
+}
+console.log('ok2');
