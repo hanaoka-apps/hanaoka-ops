@@ -36,10 +36,20 @@ function makeBook() {
   put(A, 4, 0, '見本 太郎'); put(A, 4, 1, 'A班'); put(A, 4, 3, 'TR-1 刻み（架空商事）#6'); put(A, 4, 4, 'TR-1 刻み（架空商事）#6');
   put(A, 5, 0, '└ 2つ目'); put(A, 5, 4, 'DL-2 メッキ（見本航空）#10');
   put(A, 6, 0, '見本 花子'); put(A, 6, 1, 'B班'); put(A, 6, 3, 'TR-1 刻み（架空商事）#6');
+  // 12 行目（r=11）：工程が空の空き行（数字なし）→ 出さない。実績の行の D は案内の文字
+  put(K, 11, 0, '架空商事'); put(K, 11, 1, 'TR-1'); put(K, 12, 3, '▲ 空き行：工程名を入れる');
+  put(K, 2, 1, d0);   // B3 表示月 12/1
   const fn = S => (r, c) => (S[r] && S[r][c] != null ? S[r][c] : null);
-  return name => (name === '管理表' ? fn(K) : name === '当て込み' ? fn(A) : null);
+  return name => (name === '管理表' ? fn(K) : name === '当て込み' ? fn(A) : name === '案件マスタ' && withMaster ? fn(M) : null);
 }
+// 案件マスタ（月目標）：5 行目から A 会社名 B 機種 C 仕様、AK〜（4 行目に月）
+const M = {};
+let withMaster = false;
+(() => { const put = (r, c, v) => { (M[r] = M[r] || {})[c] = v; };
+  put(3, 36, 46357); put(3, 37, 46388); put(4, 0, '架空商事'); put(4, 1, 'TR-1'); put(4, 36, 50); put(4, 37, 30); })();
 const W = C.parseWorkbook(makeBook());
+assert.deepEqual(W.month, { y: 2026, m: 12 });
+assert.equal(W.rows[0].target, null);   // 案件マスタが無いときは計画の合計
 assert.equal(W.dates.length, 6);
 assert.deepEqual(W.off, [false, false, false, false, true, true]);
 assert.equal(W.rows.length, 3);
@@ -73,6 +83,14 @@ assert.equal(C.rowCalc(W.rows[1], W.dates, bi, null).delay, null);
 assert.equal(C.actState(1, bi, 3, 1), 'short');
 assert.equal(C.actState(1, bi, 3, null), 'miss');
 assert.equal(C.actState(3, bi, 3, null), '');
+
+// 案件マスタがあれば月目標はそこから（Excel と同じ）
+withMaster = true;
+const WM = C.parseWorkbook(makeBook());
+assert.deepEqual(WM.rows[0].target, { '2026-12': 50, '2027-01': 30 });
+assert.equal(C.rowCalc(WM.rows[0], WM.dates, bi, { y: 2026, m: 12 }).mTarget, 50);
+assert.equal(C.rowCalc(WM.rows[2], WM.dates, bi, { y: 2026, m: 12 }).mTarget, null);
+withMaster = false;
 
 // ---- 当て込み ----
 assert.equal(W.ate.people.length, 2);
