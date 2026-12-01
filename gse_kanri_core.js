@@ -25,8 +25,10 @@
 
   var KANRI_SHEET = '管理表';
   var ATE_SHEET = '当て込み';
-  /* 管理表の列（0 から数える）：A 会社名 B 機種 C 班 D 工程 E 区分 F 状態 H 受注数 N 4月前 O 仕様 P 内外 T 担当、Y から日付 */
-  var COL = { co: 0, model: 1, han: 2, proc: 3, cls: 4, state: 5, order: 7, before: 13, spec: 14, inout: 15, staff: 19, day0: 24 };
+  var MASTER_SHEET = '案件マスタ';   // 月目標（会社・機種・仕様ごと、月ごと）
+  /* 管理表の列（0 から数える）：A 会社名 B 機種 C 班 D 工程（実績の行は担当） E 計画/実績 F 状態 H 受注数 N 4月前 O 仕様 P 内外 S 担当メモ、Y から日付
+     B2 基準日、B3 表示月 */
+  var COL = { co: 0, model: 1, han: 2, proc: 3, state: 5, order: 7, before: 13, spec: 14, inout: 15, memo: 18, day0: 24 };
   var FIRST_ROW = 5, LAST_ROW = 528;     // 6 行目〜529 行目（計画・実績の 2 行で 1 組）
   /* 区分の並び（当て込みの候補・現場ビューの並び） */
   var CLS_ORDER = ['フレーム', '機工', 'サブ組', '総組', 'タイヤ組', '完組'];
@@ -107,6 +109,7 @@
     for (var r = FIRST_ROW; r <= LAST_ROW; r += 2) {
       var co = str(K(r, COL.co)), model = str(K(r, COL.model)), proc = str(K(r, COL.proc));
       if (!co && !model && !proc) continue;
+      if (!proc && !hasNum(K, r, dates.length)) continue;   // 工程が空の「空き行」は出さない
       var plan = [], rec = [], act = [];
       for (var j = 0; j < dates.length; j++) {
         var p = parsePlanCell(K(r, COL.day0 + j));
@@ -115,14 +118,39 @@
         act.push(a == null ? null : a);
       }
       var staff = str(K(r + 1, COL.proc));
+      if (/^▲/.test(staff)) staff = '';                     // 「▲ 空き行：工程名を入れる」などの案内
+      var han = str(K(r, COL.han));
       rows.push({
-        xlRow: r + 1 /* Excel の計画の行番号（当て込みの # と同じ） */, co: co, model: model, han: str(K(r, COL.han)), proc: proc, cls: str(K(r, COL.cls)),
+        xlRow: r + 1 /* Excel の計画の行番号（当て込みの # と同じ） */, co: co, model: model, han: han, proc: proc, cls: han.replace(/班$/, ''),
+        memo: str(K(r + 1, COL.memo)),
         state: str(K(r, COL.state)), order: num(K(r, COL.order)), before: num(K(r, COL.before)),
         spec: str(K(r, COL.spec)), inout: str(K(r, COL.inout)), staff: staff, plan: plan, rec: rec, act: act
       });
     }
-    return { dates: dates, off: off, rows: rows };
+    var dm = xlDate(K(2, 1));
+    return { dates: dates, off: off, rows: rows, month: dm ? { y: dm.getFullYear(), m: dm.getMonth() + 1 } : null };
   }
+  function hasNum(K, r, n) {
+    for (var j = 0; j < n; j++) if (num(K(r, COL.day0 + j)) || num(K(r + 1, COL.day0 + j))) return true;
+    return false;
+  }
+  function ymKey(y, m) { return y + '-' + String(m).padStart(2, '0'); }
+  /* 案件マスタの月目標：5 行目から、A 会社名・B 機種・C 仕様、AK〜AV が月ごと（4 行目に月の日付） */
+  function parseTargets(sheet) {
+    var M = sheet(MASTER_SHEET);
+    if (!M) return null;
+    var cols = [];
+    for (var c = 36; c <= 47; c++) { var d = xlDate(M(3, c)); if (d) cols.push({ c: c, ym: ymKey(d.getFullYear(), d.getMonth() + 1) }); }
+    var out = {};
+    for (var r = 4; r <= 103; r++) {
+      var co = str(M(r, 0)), model = str(M(r, 1));
+      if (!co && !model) continue;
+      var key = targetKey(co, model, M(r, 2)), o = out[key] = out[key] || {};
+      cols.forEach(function (x) { var v = num(M(r, x.c)); if (v) o[x.ym] = (o[x.ym] || 0) + v; });
+    }
+    return out;
+  }
+  function targetKey(co, model, spec) { return [norm(co), norm(model), norm(spec)].join('|'); }
 
   /* ---------- Excel の当て込みを読む ----------
      4 行目の D 列から日付。5 行目から 2 行で 1 人（上が 1 つ目の仕事、下が「└ 2つ目」）。
@@ -151,6 +179,8 @@
 
   function parseWorkbook(sheet) {
     var k = parseKanri(sheet);
+    var tg = parseTargets(sheet);
+    k.rows.forEach(function (r) { r.target = tg ? tg[targetKey(r.co, r.model, r.spec)] || {} : null; });
     k.ate = parseAte(sheet);
     return k;
   }
@@ -179,6 +209,7 @@
     }
     var order = r.order, before = r.before || 0;
     var ended = /終了/.test(str(r.state));
+    if (r.target) mTarget = month && r.target[ymKey(month.y, month.m)] || null;   // 月目標は案件マスタ（Excel と同じ）
     return {
       cumPlan: cumPlan, cumAct: cumAct,
       diff: order == null ? null : order - before - cumPlan,
@@ -256,10 +287,10 @@
     return {
       kind: 'gse_kanri', version: 1, savedAt: meta && meta.savedAt || null, savedBy: meta && meta.savedBy || null,
       from: iso[0], to: iso[iso.length - 1],
-      off: iso.filter(function (x, i) { return K.off[i]; }),
+      off: iso.filter(function (x, i) { return K.off[i]; }), month: K.month || null,
       rows: K.rows.map(function (r) {
         return { xlRow: r.xlRow, co: r.co, model: r.model, han: r.han, proc: r.proc, cls: r.cls, state: r.state,
-                 order: r.order, before: r.before, spec: r.spec, inout: r.inout, staff: r.staff,
+                 order: r.order, before: r.before, spec: r.spec, inout: r.inout, staff: r.staff, memo: r.memo || '', target: r.target || null,
                  plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act) };
       }),
       xlAt: meta && meta.xlAt || null, edited: meta && meta.edited || {},
@@ -276,9 +307,10 @@
     var rows = (js.rows || []).map(function (r) {
       return { xlRow: r.xlRow, co: r.co || '', model: r.model || '', han: r.han || '', proc: r.proc || '', cls: r.cls || '',
                state: r.state || '', order: r.order == null ? null : +r.order, before: r.before == null ? null : +r.before,
-               spec: r.spec || '', inout: r.inout || '', staff: r.staff || '', plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
+               spec: r.spec || '', inout: r.inout || '', staff: r.staff || '', memo: r.memo || '', target: r.target || null,
+               plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
     });
-    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows };
+    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, month: js.month || null };
   }
   /* ---------- Excel から同期（Excel と HTML を同時に使う間） ----------
      ・形（行・日付・受注数など）と数字は Excel に合わせる
@@ -293,7 +325,7 @@
   }
   function syncFromExcel(xl, prev, edited) {
     edited = edited || {};
-    var out = { dates: xl.dates, off: xl.off, rows: [], kept: 0, recKept: 0, dropped: 0, edited: {} };
+    var out = { dates: xl.dates, off: xl.off, month: xl.month, rows: [], kept: 0, recKept: 0, dropped: 0, edited: {} };
     var pIdx = {}, pIso = {};
     if (prev) {
       prev.dates.forEach(function (d, j) { pIso[isoDay(d)] = j; });
@@ -373,7 +405,7 @@
   return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER,
            norm: norm, num: num, day0: day0, addDays: addDays, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, fromSheetJS: fromSheetJS,
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
-           parseKanri: parseKanri, parseAte: parseAte, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
+           parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
            baseIndex: baseIndex, rowCalc: rowCalc, actState: actState, staffByRow: staffByRow, fieldView: fieldView, hans: hans, clsRank: clsRank,
            toJson: toJson, fromJson: fromJson, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
 });
