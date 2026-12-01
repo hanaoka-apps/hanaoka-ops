@@ -117,5 +117,31 @@ const C = globalThis.AppraisalCore, A = globalThis.AppraisalAdmin, Demo = global
   assert.deepStrictEqual(st5.people.find(p => p.reviewerOnly).flags, []);
   assert(!C.setupIssues(st5).some(m => m.includes('見本 役員')));
 
+  // 次の回へ引き継ぐ：経路・個別・上長・飛ばす人・様式はそのまま、人は設定だけ（確認の結果やチェックは写さない）
+  {
+    const prev = A.stateFrom(await store.loadSettings(), '2026-summer');
+    prev.overrides = Object.assign({}, prev.overrides, { 'x-1': ['x-9'] });
+    const co = A.carryOver(prev);
+    assert.deepStrictEqual(co.routes, prev.routes);
+    assert.deepStrictEqual(co.overrides['x-1'], ['x-9']);
+    assert.deepStrictEqual(co.templates, prev.templates);
+    assert.deepStrictEqual(co.heads, prev.heads);
+    co.routes['x-2'] = ['x'];
+    assert.strictEqual(prev.routes['x-2'], undefined, '写しなので前の回は変わらない');
+    assert(co.people.length && co.people.every(p => !p.decision && !p.flags), '確認の結果・チェックは写さない');
+    const acc = prev.people.find(p => p.account && !p.reviewerOnly && !(p.decision && p.decision.status === '退職'));
+    assert.deepStrictEqual(co.people.find(p => C.personKey(p) === C.personKey(acc)).account, acc.account);
+    const co2 = A.carryOver({ people: [{ code: '9', name: '見本 役員', site: '評価者のみ', dept: '', reviewerOnly: true, manual: true, account: { upn: 'y' + D } },
+      { code: '8', name: '見本 退職', site: '本社', dept: '見本', decision: { status: '退職' } }] });
+    assert.deepStrictEqual(co2.people.map(p => [p.name, !!p.reviewerOnly]), [['見本 役員', true]], '評価者だけの人は残し、退職の人は写さない');
+    // 名簿を読むと、アカウント・評価者の例外を引き継ぐ（確認の結果は空から）
+    const roster = { 対象者: [{ 社員番号: acc.code, 氏名: acc.name, 拠点: acc.site, 部署: acc.dept, 等級: acc.grade }] };
+    const withEx = co.people.map(p => C.personKey(p) === C.personKey(acc) ? Object.assign({}, p, { reviewerException: { reason: '見本の例外' } }) : p);
+    const got = A.peopleFromBonus(roster, withEx).people.find(p => C.personKey(p) === C.personKey(acc));
+    assert.deepStrictEqual(got.account, acc.account);
+    assert.strictEqual(got.reviewerException.reason, '見本の例外');
+    assert.strictEqual(got.decision, undefined);
+  }
+
   console.log('ok appraisal flow');
 })().catch(e => { console.error(e); process.exit(1); });

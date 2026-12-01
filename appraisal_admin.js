@@ -31,13 +31,26 @@
         age: Number.isFinite(+x.年齢) && String(x.年齢).trim() !== '' ? +x.年齢 : null,
         bonusRatio: typeof x.支給率 === 'number' ? x.支給率 : null, bonusRatioReason: String(x.支給率の理由 || '') };
       const prev = old[C.personKey(p)];
-      if (prev) ['account', 'decision', 'templateOverride'].forEach(k => { if (prev[k]) p[k] = prev[k]; });
+      if (prev) ['account', 'decision', 'templateOverride', 'reviewerException'].forEach(k => { if (prev[k]) p[k] = prev[k]; });
       return p;
     }).filter(p => p.code && p.name);
     // 評価者として残しておきたい人（名簿から消えた人）も、すでに設定があれば残す
     (existing || []).forEach(p => { if (!out.some(x => C.personKey(x) === C.personKey(p)) && (p.account || p.manual)) out.push(Object.assign({}, p, { missing: true })); });
     const keys = out.map(C.personKey), dup = keys.filter((k, i) => keys.indexOf(k) !== i);
     return { people: out, duplicates: [...new Set(dup)], excludedInBonus: ((json && json.対象外) || []).length };
+  }
+
+  /* 新しい対象期を作るとき、前の回から引き継ぐもの。
+     様式・割当・評価経路・この人だけの経路・部署の上長・飛ばす人は、そのまま写す（変わったところは事前準備で直す）。
+     人は、名簿を読むときの「前の設定」として使う（アカウント・個別の様式・評価者の例外・評価者だけの人）。
+     確認の結果（対象／一部期間など）・チェック・照合の記録・締めは、回ごとのものなので写さない */
+  function carryOver(prev) {
+    const cp = x => JSON.parse(JSON.stringify(x || {}));
+    const keep = ['code', 'name', 'site', 'dept', 'grade', 'title', 'joinDate', 'age', 'account', 'templateOverride', 'reviewerException', 'reviewerOnly', 'manual'];
+    return {
+      templates: cp(prev.templates || []), rules: cp(prev.rules || []), routes: cp(prev.routes), overrides: cp(prev.overrides), heads: cp(prev.heads), skips: cp(prev.skips),
+      people: (prev.people || []).filter(p => !(p.decision && p.decision.status === '退職')).map(p => { const o = {}; keep.forEach(k => { if (p[k] !== undefined) o[k] = cp({ v: p[k] }).v; }); return o; })
+    };
   }
 
   /* チェックを付け直す（様式・経路は設定が変わるたびに変わる） */
@@ -253,5 +266,5 @@
     }
   }
 
-  root.AppraisalAdmin = { stateFrom, periodsIn, peopleFromBonus, refreshFlags, copyAttendance, attendanceIndex, activate, checkEffective, setupListAccess, accessPrint, listAccessReady, saveState };
+  root.AppraisalAdmin = { stateFrom, periodsIn, peopleFromBonus, carryOver, refreshFlags, copyAttendance, attendanceIndex, activate, checkEffective, setupListAccess, accessPrint, listAccessReady, saveState };
 })(typeof window !== 'undefined' ? window : globalThis);
