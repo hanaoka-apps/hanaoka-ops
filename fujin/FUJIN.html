@@ -1072,11 +1072,11 @@ window.addEventListener('_fujin_auth_ready', function () {
   </div>
   <span class="meta-info" id="meta-info-tooltip">
     <span class="i-icon">ℹ</span>
-    <span class="meta-info-text">最終更新 11-30</span>
+    <span class="meta-info-text">最終更新 <span id="fujin-meta-last">—</span></span>
     <span class="meta-tip">
-      <b>データ基準日</b> 2026-11-30 20:26<br>
-      <b>現在庫基準日</b> 2026-12-01 03:06<br>
-      <b>統合版生成</b> 2026-11-30 20:29
+      <b>データ基準日</b> <span id="fujin-meta-data">—</span><br>
+      <b>現在庫基準日</b> <span id="fujin-meta-stock">—</span><br>
+      <b>統合版生成</b> <span id="fujin-meta-gen">—</span>
     </span>
   </span>
 </header>
@@ -1315,6 +1315,29 @@ if (window._fujinAuthReady) _startRateCheck();
 else if (location.protocol === 'file:') _finishRateCheck(false);
 else window.addEventListener('_fujin_auth_ready', _startRateCheck, { once:true });
 setTimeout(() => _finishRateCheck(false), 30000);  // 取得が詰まった場合の保険（出さない側に倒す）
+// ===== ヘッダーの最終更新・基準日 (2026-12-01) =====
+// 日次ビルドが SharePoint に置く fujin_build_meta.json から読む。
+// 画面（FUJIN.html）に日付を埋め込むと、ビルドのたびに main に書き込みが入り、
+// 新しい公開先（SWA）の「main の変更はすべて PR」の検査で公開が止まるため。読めなければ「—」のまま。
+async function _loadBuildMeta() {
+  try {
+    const msal = window._fujinMsal;
+    const account = msal && (msal.getActiveAccount?.() || msal.getAllAccounts?.()[0]);
+    if (!msal || !account) return;
+    const token = await msal.acquireTokenSilent({ scopes: ['Files.Read.All'], account });
+    const res = await fetch('https://graph.microsoft.com/v1.0/drives/b!JT-BVyiLrECv-h59BtVoApKOQutjbKlGoUT2oig6LyO5ej8pUQ4QQIYH904CzeZ8/root:/fujin_build_meta.json:/content',
+                            { headers: { Authorization: 'Bearer ' + token.accessToken }, cache: 'no-store' });
+    if (!res.ok) return;
+    const m = await res.json();
+    const put = (id, v) => { const e = document.getElementById(id); if (e && v) e.textContent = v; };
+    put('fujin-meta-last', m.lastUpdate);
+    put('fujin-meta-data', m.dataBasis);
+    put('fujin-meta-stock', m.stockBasis);
+    put('fujin-meta-gen', m.genTime);
+  } catch (e) { console.warn('[FUJIN] 最終更新・基準日を読めませんでした', e); }
+}
+if (window._fujinAuthReady) _loadBuildMeta();
+else if (location.protocol !== 'file:') window.addEventListener('_fujin_auth_ready', _loadBuildMeta, { once:true });
 // ===== ページ説明(ⓘ)と、広げた左メニューの1行説明 2026-09-24 =====
 // 説明文は各メニューの title 属性(従来のマウスオーバー説明)をそのまま使う。
 document.querySelectorAll('header .tabbar .tab').forEach(t => {
