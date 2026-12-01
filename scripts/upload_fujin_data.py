@@ -51,6 +51,7 @@ TARGETS = [
     (DATA / "hub_purchase_facts.json", "hub_purchase_facts.json"),  # HUB「会社の現在地」仕入カード用の軽量版(日別仕入のみ)
     (DATA / "value_analysis_production_results.json", "value_analysis_production_results.json"),  # 品目別完成報告（認証配信）
     (DATA / "plan_ledger.json", "plan_ledger.json"),  # 納期確認(計画/手配/実績/受注残/在庫) (2026-10追加)
+    (DATA / "fujin_build_meta.json", "fujin_build_meta.json"),  # ヘッダーの最終更新・基準日 (2026-12追加。画面に日付を埋め込まず、ここから読む)
 ]
 
 

@@ -1551,7 +1551,12 @@ def main():
 def _update_fujin_meta(build_dt):
     """FUJIN.html (ソース + auth_dist) のヘッダー最終更新日をビルド日時に同期する。
     現在庫基準日は 有効在庫一覧表.csv の SharePoint 更新時刻 (data/_stock_mtime.txt) を優先。
+
+    2026-12-01〜 何もしない。ヘッダーの日付は HTML に埋め込まず、build_shell.py が
+    data/fujin_build_meta.json に書いて、画面が SharePoint から読む（埋め込むとビルドのたびに
+    main に書き込みが入り、新しい公開先の検査で公開が止まるため）。
     """
+    return
     import re
     mmdd   = build_dt.strftime("%m-%d")
     dt_str = build_dt.strftime("%Y-%m-%d %H:%M")
