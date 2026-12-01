@@ -131,9 +131,10 @@ const C = globalThis.AppraisalCore, A = globalThis.AppraisalAdmin, Demo = global
     assert(co.people.length && co.people.every(p => !p.decision && !p.flags), '確認の結果・チェックは写さない');
     const acc = prev.people.find(p => p.account && !p.reviewerOnly && !(p.decision && p.decision.status === '退職'));
     assert.deepStrictEqual(co.people.find(p => C.personKey(p) === C.personKey(acc)).account, acc.account);
-    const co2 = A.carryOver({ people: [{ code: '9', name: '見本 役員', site: '評価者のみ', dept: '', reviewerOnly: true, manual: true, account: { upn: 'y' + D } },
+    const co2 = A.carryOver({ people: [{ code: '9', name: '見本 役員', site: '評価者のみ', dept: '', reviewerOnly: true, manual: true, account: { upn: 'y' + D }, decision: { status: '対象外', reason: '評価者のみ' } },
       { code: '8', name: '見本 退職', site: '本社', dept: '見本', decision: { status: '退職' } }] });
     assert.deepStrictEqual(co2.people.map(p => [p.name, !!p.reviewerOnly]), [['見本 役員', true]], '評価者だけの人は残し、退職の人は写さない');
+    assert.strictEqual(co2.people[0].decision.status, '対象外', '評価者だけの人の「評価者のみ」は残す');
     // 名簿を読むと、アカウント・評価者の例外を引き継ぐ（確認の結果は空から）
     const roster = { 対象者: [{ 社員番号: acc.code, 氏名: acc.name, 拠点: acc.site, 部署: acc.dept, 等級: acc.grade }] };
     const withEx = co.people.map(p => C.personKey(p) === C.personKey(acc) ? Object.assign({}, p, { reviewerException: { reason: '見本の例外' } }) : p);
