@@ -255,4 +255,56 @@ assert.strictEqual(IP2.plan.length, 0);
 const IP3 = C.excelImportPlan([rowX('本社-3', 1, '見本戊', { status: 'submitted', entry: { source: 'excel' } })], [XP[2]], 'x');
 assert.strictEqual(IP3.plan.length, 1);
 
+// 部署ごとの評価者（☑の表）
+{
+  const P = (code, name, grade, extra) => Object.assign({ site: '工場', dept: '見本課', code, name, grade, decision: { status: '対象' } }, extra || {});
+  const ppl = [P('1', '見本 課長', 'MGR3-1'), P('2', '見本 部長', 'MGR4-1'), P('3', '見本 工場長', 'MGR5-1'), P('4', '見本 一般', 'G2-1'), P('5', '見本 主任', 'G3-1'),
+    P('6', '見本 個別', 'G2-1'), P('7', '見本 退職', 'G2-1', { decision: { status: '退職' } }), P('8', '見本 他部署', 'G2-1', { dept: '見本係' })];
+  const K = c => '工場-' + c, byK = C.indexPeople(ppl);
+  // 本人と下の等級は飛ばす、3人まで
+  assert.deepStrictEqual(C.deptRoute(ppl[3], [K(1), K(2), K(3)], byK), [K(1), K(2), K(3)]);
+  assert.deepStrictEqual(C.deptRoute(ppl[0], [K(1), K(2), K(3)], byK), [K(2), K(3)], '課長本人は部長→工場長');
+  assert.deepStrictEqual(C.deptRoute(ppl[1], [K(1), K(2), K(3)], byK), [K(3)], '部長は課長に評価されない');
+  assert.deepStrictEqual(C.deptRoute(ppl[3], [K(5), K(1)], byK), [K(1)], '評価者になれない等級は入れない');
+  // 足すときは等級の順の位置に
+  assert.deepStrictEqual(C.toggleReviewer([K(1), K(3)], K(2), true, byK), [K(1), K(2), K(3)]);
+  assert.deepStrictEqual(C.toggleReviewer([K(2), K(3)], K(1), true, byK), [K(1), K(2), K(3)]);
+  assert.deepStrictEqual(C.toggleReviewer([K(1), K(2), K(3)], K(2), false, byK), [K(1), K(3)]);
+  // 今の姿：個別の人は数えるだけ、並びは出てくる段の平均
+  const routes = { [K(4)]: [K(1), K(2), K(3)], [K(5)]: [K(2), K(3)], [K(1)]: [K(2), K(3)], [K(2)]: [K(3)], [K(3)]: [], [K(6)]: [K(3)], [K(8)]: [K(2)] };
+  const V = C.deptReviewerView(ppl, routes, { [K(6)]: [K(3)] });
+  const v = V.find(x => x.dept === '工場|見本課');
+  assert.deepStrictEqual(v.reviewers, [K(1), K(2), K(3)]);
+  assert.strictEqual(v.individual, 1);
+  assert.strictEqual(v.total, 6, '退職の人は数えない');
+  assert.deepStrictEqual(v.mixed, [K(5)], '部署の並びと違う人');
+  assert.deepStrictEqual(V.find(x => x.dept === '工場|見本係').reviewers, [K(2)]);
+  // 入れる：個別・退職・他部署は変えない
+  const A2 = C.applyDeptReviewers(ppl, routes, { [K(6)]: [K(3)] }, '工場|見本課', [K(2), K(3)]);
+  assert.deepStrictEqual(A2.routes[K(4)], [K(2), K(3)]);
+  assert.deepStrictEqual(A2.routes[K(1)], [K(2), K(3)]);
+  assert.deepStrictEqual(A2.routes[K(6)], [K(3)]);
+  assert.strictEqual(A2.routes[K(7)], undefined);
+  assert.deepStrictEqual(A2.routes[K(8)], [K(2)]);
+  assert.deepStrictEqual(A2.changed, [K(4)]);
+  assert.deepStrictEqual(v.selfReviewers.sort(), [K(1), K(2), K(3)].sort(), 'この部署で評価者になっている人');
+  // 評価者本人の経路（上の人まで続く）は、部署の並びに数えない・変えない
+  const r2 = { [K(4)]: [K(1), K(2)], [K(5)]: [K(1), K(2)], [K(1)]: [K(2), K(3)], [K(2)]: [K(3)], [K(3)]: [] };
+  const v2 = C.deptReviewerView(ppl.slice(0, 5), r2, {})[0];
+  assert.deepStrictEqual(v2.reviewers, [K(1), K(2)], '課長の上（工場長）は入れない');
+  assert.deepStrictEqual(v2.mixed, []);
+  const A3 = C.applyDeptReviewers(ppl.slice(0, 5), r2, {}, '工場|見本課', [K(2)]);
+  assert.deepStrictEqual(A3.routes[K(1)], [K(2), K(3)], '外した課長の経路は変えない');
+  assert.deepStrictEqual(A3.routes[K(4)], [K(2)]);
+  // 経路が2通りあるときは、多いほうを部署の並びにして、少ないほうの人を「そろっていない」に
+  const ppl3 = ppl.slice(0, 5).concat([P('9', '見本 二班', 'G2-1'), P('10', '見本 三班', 'G2-1')]);
+  const r3 = Object.assign({}, r2, { [K(9)]: [K(1), K(2)], [K(10)]: [K(2), K(3)] });
+  const v3 = C.deptReviewerView(ppl3, r3, {})[0];
+  assert.deepStrictEqual(v3.reviewers, [K(1), K(2)]);
+  assert.deepStrictEqual(v3.mixed, [K(10)]);
+  // 新しく評価者にした人（ふつうの人だった主任など）は、自分の経路を変えない
+  const A4 = C.applyDeptReviewers(ppl.slice(0, 5), r2, {}, '工場|見本課', [K(1), K(2), K(5)]);
+  assert.deepStrictEqual(A4.routes[K(5)], [K(1), K(2)]);
+}
+
 console.log('ok appraisal core');

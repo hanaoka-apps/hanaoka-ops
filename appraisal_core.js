@@ -587,7 +587,63 @@
     return { plan, problems };
   }
 
+  /* ---------- 部署ごとの評価者（☑の表） ---------- */
+  /* 部署の評価者の並び（一次から順）→ その人の経路。本人と、本人より下の等級の人は飛ばし、3人まで */
+  function deptRoute(p, reviewers, byKey) {
+    const me = personKey(p), mine = gradeLevel(p.grade);
+    return (reviewers || []).filter(k => {
+      const v = byKey[k]; if (!v || k === me || !canReview(v)) return false;
+      const lv = gradeLevel(v.grade);
+      return !(mine !== null && lv !== null && lv < mine);
+    }).slice(0, MAX_STAGES);
+  }
+  const deptOf = p => p.site + '|' + p.dept;
+  const routeTarget = p => !p.reviewerOnly && (!p.decision || isTarget(p));
+  /* 部署の人を分ける：個別の経路の人／その部署で評価者になっている人（自分の経路は上の人まで続くので、この表では触らない）／ふつうの人 */
+  function deptMembers(people, routes, overrides, dept) {
+    const ms = (people || []).filter(p => routeTarget(p) && deptOf(p) === dept), ov = overrides || {};
+    const rv = new Set();
+    ms.forEach(p => { if (!ov[personKey(p)]) ((routes || {})[personKey(p)] || []).forEach(k => k && rv.add(k)); });
+    return { all: ms, individual: ms.filter(p => ov[personKey(p)]), selfReviewers: ms.filter(p => !ov[personKey(p)] && rv.has(personKey(p))), regular: ms.filter(p => !ov[personKey(p)] && !rv.has(personKey(p))) };
+  }
+  /* 部署ごとの今の姿。部署の並びは、ふつうの人の経路でいちばん多いもの（同じ数なら長いほう）。
+     部署の中に経路が2通り以上あるときは、少ないほうの人が「そろっていない」に出る（③で個別の経路にするか、そろえる）
+     戻り値：[{ dept, total, reviewers:[k], individual, selfReviewers:[pk], mixed:[pk] }]（mixed＝部署の並びと経路が違う人） */
+  function deptReviewerView(people, routes, overrides) {
+    const byKey = indexPeople(people);
+    const depts = [...new Set((people || []).filter(routeTarget).map(deptOf))].sort((a, b) => a.localeCompare(b, 'ja'));
+    return depts.map(dept => {
+      const m = deptMembers(people, routes, overrides, dept), count = {};
+      m.regular.forEach(p => { const r = ((routes || {})[personKey(p)] || []).filter(Boolean); if (r.length) { const s = r.join('>'); count[s] = (count[s] || 0) + 1; } });
+      const top = Object.keys(count).sort((a, b) => (count[b] - count[a]) || (b.split('>').length - a.split('>').length))[0];
+      const reviewers = top ? top.split('>') : [];
+      const mixed = m.regular.filter(p => deptRoute(p, reviewers, byKey).join() !== ((routes || {})[personKey(p)] || []).filter(Boolean).join()).map(personKey);
+      return { dept, total: m.all.length, reviewers, individual: m.individual.length, selfReviewers: m.selfReviewers.map(personKey), mixed };
+    });
+  }
+  /* 評価者を足す：等級の順の位置に入れる（同じ等級なら後ろ）。外す：抜くだけ */
+  function toggleReviewer(list, k, on, byKey) {
+    const cur = (list || []).filter(x => x !== k);
+    if (!on) return cur;
+    const lv = gradeLevel((byKey[k] || {}).grade);
+    const at = lv === null ? -1 : cur.findIndex(x => { const l = gradeLevel((byKey[x] || {}).grade); return l !== null && l > lv; });
+    if (at < 0) cur.push(k); else cur.splice(at, 0, k);
+    return cur;
+  }
+  /* 部署の並びを、その部署のふつうの人の経路に入れる（個別の経路の人・評価者になっている人・新しく評価者にした人・対象外と退職の人は変えない）。
+     戻り値：{ routes（新しい写し）, changed:[pk] } */
+  function applyDeptReviewers(people, routes, overrides, dept, reviewers) {
+    const byKey = indexPeople(people), out = Object.assign({}, routes), changed = [];
+    deptMembers(people, routes, overrides, dept).regular.filter(p => !(reviewers || []).includes(personKey(p))).forEach(p => {
+      const k = personKey(p), next = deptRoute(p, reviewers, byKey);
+      if (next.join() !== ((routes || {})[k] || []).filter(Boolean).join()) changed.push(k);
+      out[k] = next;
+    });
+    return { routes: out, changed };
+  }
+
   return {
+    deptRoute, deptReviewerView, toggleReviewer, applyDeptReviewers,
     entryPoint, entryScore, entryRadar, seasonPeriod, excelImportPlan, sameRater,
     RANKS, THRESHOLDS, CHOICES, STAGES, MAX_STAGES, REVIEWER_GRADES, ATT_FIELDS, ATT_KEYS, SUM_SKIP, SETTING_FLAGS,
     round, uniformPoints, rankFor, templateIssues, normalizeTemplate, score, itemPoint, radarValues, submitIssues,
