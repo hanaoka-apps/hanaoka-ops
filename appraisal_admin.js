@@ -49,7 +49,8 @@
     const keep = ['code', 'name', 'site', 'dept', 'grade', 'title', 'joinDate', 'age', 'account', 'templateOverride', 'reviewerException', 'reviewerOnly', 'manual'];
     return {
       templates: cp(prev.templates || []), rules: cp(prev.rules || []), routes: cp(prev.routes), overrides: cp(prev.overrides), heads: cp(prev.heads), skips: cp(prev.skips),
-      people: (prev.people || []).filter(p => !(p.decision && p.decision.status === '退職')).map(p => { const o = {}; keep.forEach(k => { if (p[k] !== undefined) o[k] = cp({ v: p[k] }).v; }); return o; })
+      // 評価者だけの人（役員など）の「評価者のみ（考課はされない）」は回ごとに変わらないので、確認の結果も残す
+      people: (prev.people || []).filter(p => !(p.decision && p.decision.status === '退職')).map(p => { const o = {}; keep.concat(p.reviewerOnly ? ['decision'] : []).forEach(k => { if (p[k] !== undefined) o[k] = cp({ v: p[k] }).v; }); return o; })
     };
   }
 
