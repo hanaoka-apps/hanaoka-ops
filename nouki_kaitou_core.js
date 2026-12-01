@@ -226,7 +226,7 @@
      翌月計画 ＝ 来月 1 日〜末日の計画の合計
      遅延     ＝ 昨日までの（実績 − 計画）の合計。マイナスが遅れ、プラスが先行
      月別     ＝ 月ごとの計画と実績の合計 */
-  function kanriCalc(dates, plan, act, today) {
+  function kanriCalc(dates, plan, act, today, hol) {
     var t = day0(today).getTime(), y = today.getFullYear(), m = today.getMonth();
     var ny = m === 11 ? y + 1 : y, nm = (m + 1) % 12;
     var land = 0, next = 0, delay = 0, months = {}, order = [];
@@ -239,7 +239,16 @@
       if (d.getFullYear() === ny && d.getMonth() === nm) next += p;
       if (dt < t) delay += (a || 0) - p;
     }
-    return { land: land, next: next, delay: delay, months: order.map(function (k) { return months[k]; }) };
+    /* 前の出勤日の差（実績−計画）。工場は毎朝これを見て、遅れたら先の空いている日に足す・先に作ったら先の計画を減らす。
+       過ぎた日の計画は書き換えない運用なので、通しの合計（delay）だと取り戻しても数字が消えない。だから 1 日分だけを見る */
+    var prev = null;
+    for (var j = dates.length - 1; j >= 0; j--) {
+      if (dates[j].getTime() >= t || isOff(hol, dates[j])) continue;
+      var pp = plan[j] || 0, aa = act[j];
+      prev = { date: dates[j], plan: pp, act: aa, diff: aa == null ? (pp ? -pp : 0) : aa - pp, missing: aa == null && pp > 0 };
+      break;
+    }
+    return { land: land, next: next, delay: delay, prev: prev, months: order.map(function (k) { return months[k]; }) };
   }
   /* 実績のマスの状態：'miss'＝計画があるのに昨日までに入っていない、'short'＝計画より少ない、'' */
   function actState(d, p, a, today) {

@@ -137,6 +137,10 @@ const k30 = C.kanriCalc(KR.dates, KR.rows[0].plan, KR.rows[0].act, new Date(2026
 assert.equal(k30.land, 238);      // 実績 170 ＋ 今日の計画 68
 assert.equal(k30.delay, 44);      // 昨日までの 実績 170 − 計画 126
 assert.equal(k30.next, 69);       // 12月の計画
+// 前の出勤日の差：休日が無ければ土日を飛ばす。11/30（月）の前は 11/27（金）：実績 92 − 計画 69
+assert.equal(C.isoDay(k30.prev.date), '2026-11-27'); assert.equal(k30.prev.diff, 23); assert.ok(!k30.prev.missing);
+const k28 = C.kanriCalc(KR.dates, KR.rows[0].plan, [], new Date(2026, 10, 28));   // 11/27 の実績が未入力
+assert.equal(k28.prev.diff, -69); assert.ok(k28.prev.missing);
 assert.deepEqual(k30.months[0], { y: 2026, m: 11, plan: 194, act: 170 });
 assert.equal(C.actState(KR.dates[26], 69, 92, new Date(2026, 10, 30)), '');
 assert.equal(C.actState(KR.dates[29], 68, null, new Date(2026, 10, 30)), '');      // 今日はまだ未入力でよい
