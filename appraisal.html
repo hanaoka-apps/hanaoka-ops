@@ -119,11 +119,12 @@ table.grid td.nw,.nw{white-space:nowrap}
 .arrow{color:var(--sub);font-size:12px}
 .fres{font-size:12px;color:var(--navy);font-weight:700;margin:0 0 6px 70px}
 table.flowtbl td{vertical-align:middle}
-table.drtbl{min-width:0}table.drtbl th.rvh{writing-mode:vertical-rl;text-orientation:upright;white-space:nowrap;padding:6px 2px;text-align:left;font-weight:600;color:var(--txt);min-width:26px}
-table.drtbl th.rvh small{color:var(--sub);font-weight:400;writing-mode:horizontal-tb;display:block;font-size:9px;margin-top:4px}
+table.drtbl{min-width:0;width:100%}table.drtbl th.rvh{white-space:nowrap;padding:6px 8px;text-align:center;font-weight:600;color:var(--txt);min-width:72px}
+table.drtbl th.rvh small{color:var(--sub);font-weight:400;display:block;font-size:10px}
 table.drtbl th.site{border-left:2px solid var(--line-strong)}table.drtbl td.ck{text-align:center;padding:4px 2px;vertical-align:middle}table.drtbl td.ck.site{border-left:2px solid var(--line-strong)}
 table.drtbl td.ck input{width:16px;height:16px;cursor:pointer}table.drtbl td.ck.on{background:var(--navy-soft)}table.drtbl td.ck b{display:block;font-size:10px;color:var(--navy)}
-table.drtbl td.res{white-space:nowrap;font-size:12px}table.drtbl .up{border:1px solid var(--line-strong);background:var(--surface);border-radius:6px;font-size:10px;padding:0 4px;margin-right:2px;cursor:pointer;color:var(--sub)}
+table.drtbl td.res{white-space:nowrap;font-size:12px;width:100%}table.drtbl .dcol{width:180px;min-width:180px}
+.drblock{border:1px solid var(--line);border-radius:var(--radius);padding:8px 10px;margin-bottom:12px}.drhead{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px}.drhead b{font-size:14px}table.drtbl .up{border:1px solid var(--line-strong);background:var(--surface);border-radius:6px;font-size:10px;padding:0 4px;margin-right:2px;cursor:pointer;color:var(--sub)}
 table.flowtbl tr.fstart td{border-top:2px solid var(--line-strong)}
 .fdept{min-width:120px;background:var(--bg)}
 .fline{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
@@ -144,7 +145,7 @@ td.fcnt{white-space:nowrap}
 <div class="toast" id="toast" hidden></div>
 
 <script src="org_grade_core.js?v=20261130"></script>
-<script src="appraisal_core.js?v=20261201c"></script>
+<script src="appraisal_core.js?v=20261201d"></script>
 <script src="appraisal_store.js?v=20261130o"></script>
 <script src="appraisal_admin.js?v=20261130o"></script>
 <script>
@@ -612,30 +613,39 @@ function routeCard(ready) {
 }
 /* 部署ごとの評価者（☑の表）：行＝部署、列＝評価者になれる人。☑で付け外しすると、その部署の人（個別の経路の人は除く）の経路が変わる。
    順番は等級の低い人から（本人と、本人より下の等級の人は自動で飛ばす）。右の「←」で前へ動かせる */
+let DR_EXTRA = {};   // まとまりに足した評価者の列（画面だけ。☑を付けると経路に入る）
 function deptCard(ready) {
   const view = C.deptReviewerView(STATE.people, STATE.routes, STATE.overrides), byKey = C.indexPeople(STATE.people);
   const nm = k => byKey[k] ? byKey[k].name : '?', off = !ready || !!STATE.meta.locked;
-  const used = new Set(view.flatMap(v => v.reviewers));
-  const cols = STATE.people.filter(p => C.canReview(p) || used.has(C.personKey(p)))
-    .sort((a, b) => String(a.site).localeCompare(String(b.site), 'ja') || ((C.gradeLevel(a.grade) || 99) - (C.gradeLevel(b.grade) || 99)) || String(a.name).localeCompare(String(b.name), 'ja'));
-  const siteStart = cols.map((p, i) => i === 0 || p.site !== cols[i - 1].site);
-  const head = '<tr><th>部署</th>' + cols.map((p, i) => '<th class="rvh' + (siteStart[i] ? ' site' : '') + '" title="' + esc(p.site + '・' + p.dept + '・' + (p.grade || '')) + '">' + esc(p.name) + '<small>' + esc(p.grade || (p.reviewerException ? '例外' : '')) + '</small></th>').join('') + '<th>この部署の並び（一次から。本人と下の等級の人は自動で飛ばす）</th></tr>';
-  const body = view.map(v => {
-    const dk = esc(v.dept);
-    const cells = cols.map((p, i) => {
-      const k = C.personKey(p), at = v.reviewers.indexOf(k);
-      return '<td class="ck' + (at >= 0 ? ' on' : '') + (siteStart[i] ? ' site' : '') + '"><input type="checkbox" data-dr="' + dk + '§' + esc(k) + '" aria-label="' + esc(v.dept.replace('|', '・') + 'を' + p.name + 'が評価する') + '"' + (at >= 0 ? ' checked' : '') + (off ? ' disabled' : '') + '>' + (at >= 0 ? '<b>' + (at + 1) + '</b>' : '') + '</td>';
+  const blocks = C.deptBlocks(view, STATE.people), cands = STATE.people.filter(C.canReview);
+  const rt = k => ((STATE.routes[k] || []).filter(Boolean).map(nm).join('→')) || '経路なし';
+  const table = b => {
+    const cols = b.reviewers.concat((DR_EXTRA[b.id] || []).filter(k => !b.reviewers.includes(k) && byKey[k]));
+    const head = '<tr><th class="dcol">部署</th>' + cols.map(k => { const p = byKey[k]; return '<th class="rvh" title="' + esc(p.site + '・' + p.dept + '・' + (p.grade || '')) + '">' + esc(p.name) + '<small>' + esc(p.grade || (p.reviewerException ? '例外' : '')) + '</small></th>'; }).join('') +
+      '<th>この部署の並び（一次から）</th></tr>';
+    const body = b.depts.map(v => {
+      const dk = esc(v.dept);
+      const cells = cols.map(k => { const at = v.reviewers.indexOf(k);
+        return '<td class="ck' + (at >= 0 ? ' on' : '') + '"><input type="checkbox" data-dr="' + dk + '§' + esc(k) + '" aria-label="' + esc(v.dept.replace('|', '・') + 'を' + nm(k) + 'が評価する') + '"' + (at >= 0 ? ' checked' : '') + (off ? ' disabled' : '') + '>' + (at >= 0 ? '<b>' + C.STAGES[at] + '</b>' : '') + '</td>'; }).join('');
+      const res = v.reviewers.length ? v.reviewers.map((k, i) => (i && !off ? '<button class="up" data-up="' + dk + '§' + esc(k) + '" title="前へ">←</button>' : '') + esc(nm(k))).join(' → ') : '<span class="chip ng">評価者がいません</span>';
+      const mixedList = v.mixed.length ? '<div class="small" style="white-space:normal;margin-top:4px;color:var(--amber)">違う人：' + v.mixed.map(k => esc(nm(k)) + '（' + esc(rt(k)) + '）').join('、') + '</div>' : '';
+      return '<tr><td class="who dcol"><b>' + esc(v.dept.replace('|', '・')) + '</b><div class="sub">' + v.total + '人</div>' +
+        (v.individual ? '<span class="chip info">個別 ' + v.individual + '人</span> ' : '') +
+        (v.selfReviewers.length ? '<span class="chip none" title="' + esc(v.selfReviewers.map(nm).join('・')) + '">評価者 ' + v.selfReviewers.length + '人</span> ' : '') +
+        (v.mixed.length ? '<span class="chip draft">そろっていない ' + v.mixed.length + '人</span>' : '') + '</td>' + cells + '<td class="res">' + res + mixedList + '</td></tr>';
     }).join('');
-    const res = v.reviewers.length ? v.reviewers.map((k, i) => (i && !off ? '<button class="up" data-up="' + dk + '§' + esc(k) + '" title="前へ">←</button>' : '') + esc(nm(k))).join(' → ') : '<span class="chip ng">評価者がいません</span>';
-    const rt = k => ((STATE.routes[k] || []).filter(Boolean).map(nm).join('→')) || '経路なし';
-    const mixedNames = v.mixed.map(nm).join('・');
-    const mixedList = v.mixed.length ? '<div class="small mut" style="white-space:normal;margin-top:4px">違う人：' + v.mixed.map(k => esc(nm(k)) + '（' + esc(rt(k)) + '）').join('、') + '</div>' : '';
-    return '<tr><td class="who"><b>' + esc(v.dept.replace('|', '・')) + '</b><div class="sub">' + v.total + '人</div>' +
-      (v.individual ? '<span class="chip info">個別 ' + v.individual + '人</span> ' : '') + (v.selfReviewers.length ? '<span class="chip none" title="' + esc(v.selfReviewers.map(nm).join('・')) + '">評価者 ' + v.selfReviewers.length + '人</span> ' : '') + (v.mixed.length ? '<span class="chip draft" title="' + esc(mixedNames) + '">そろっていない ' + v.mixed.length + '人</span>' : '') + '</td>' + cells + '<td class="res">' + res + mixedList + '</td></tr>';
-  }).join('');
-  return '<h2>部署ごとの評価者</h2><p class="small mut">☑を付けると、その人がこの部署を評価します。外すと、この部署の経路から外れます。並びは等級の低い人から一次・二次・三次（3人まで）で、評価者本人と、評価者より上の等級の人は、自動でその人を飛ばします。「評価者」は、この部署で評価者になっている人（課長など）です。その人自身の経路は上の人まで続くので、この表では変えず、③で直します。「個別」は③で「この人だけの経路」にした人で、これもこの表では変わりません。並びは、部署の中でいちばん多い経路です。「そろっていない」は、それと経路が違う人で、右に名前と今の経路を出します（部署の中に班が2つあるときなどは、③で「この人だけの経路」にします）。どこかを変えると、個別でない人は全員この並びになります。' +
+    const add = off ? '' : '<label class="small mut">評価者を足す <select data-dradd="' + esc(b.id) + '"><option value="">（選ぶ）</option>' + cands.filter(p => !cols.includes(C.personKey(p))).map(p => '<option value="' + esc(C.personKey(p)) + '">' + esc(p.name) + '（' + esc(p.grade || '例外') + '・' + esc(p.dept) + '）</option>').join('') + '</select></label>';
+    return '<div class="drblock"><div class="drhead"><b>' + (b.title ? esc(b.title) + ' までの評価' : '評価者がいない部署') + '</b><span class="small mut">' + b.depts.length + '部署・' + b.depts.reduce((n, v) => n + v.total, 0) + '人</span><div style="flex:1"></div>' + add + '</div>' +
+      '<div class="tw" style="max-height:none"><table class="grid drtbl"><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div></div>';
+  };
+  return '<h2>部署ごとの評価者</h2><p class="small mut">☑を付けた人が、その部署を評価します。評価者がつながる部署どうしをまとめ、列にはそのまとまりの評価者だけを出しています。' +
     (STATE.meta.locked ? '<b>締めた回なので、見るだけです。</b>' : STATE.meta.requestedAt ? '依頼したあとに変えたら、④の「設定の変更を反映する」で権限を合わせ直してください。' : '') + '</p>' +
-    '<div class="tw" style="max-height:none"><table class="grid drtbl"><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>';
+    '<details class="small mut" style="margin-bottom:8px"><summary>決まりごと</summary><ul style="margin:4px 0 0 18px;padding:0">' +
+    '<li>並びは等級の低い人から一次・二次・三次（3人まで）。「←」で前へ動かせます。評価者本人と、評価者より上の等級の人は、自動でその人を飛ばします。</li>' +
+    '<li>部署の並びは、部署の中でいちばん多い経路です。「そろっていない」は経路が違う人で、名前と今の経路を出します（部署の中に班が2つあるときは、③で「この人だけの経路」にします）。どこかを変えると、個別でない人は全員この並びになります。</li>' +
+    '<li>「評価者」は、この部署で評価者になっている人（課長など）です。その人自身の経路は上の人まで続くので、この表では変えず③で直します。「個別」も、この表では変わりません。</li>' +
+    '<li>まとまりにいない人を評価者にするときは、「評価者を足す」で列を足してから☑を付けます。</li></ul></details>' +
+    blocks.map(table).join('');
 }
 async function applyDept(dept, next) {
   const v = C.deptReviewerView(STATE.people, STATE.routes, STATE.overrides).find(x => x.dept === dept);
@@ -761,6 +771,7 @@ function bindPrep() {
     const [dept, k] = c.dataset.dr.split('§'), v = drView().find(x => x.dept === dept);
     applyDept(dept, C.toggleReviewer(v ? v.reviewers : [], k, c.checked, C.indexPeople(STATE.people)));
   });
+  document.querySelectorAll('[data-dradd]').forEach(sel => sel.onchange = () => { if (!sel.value) return; (DR_EXTRA[sel.dataset.dradd] = DR_EXTRA[sel.dataset.dradd] || []).push(sel.value); render(); });
   document.querySelectorAll('[data-up]').forEach(b => b.onclick = () => {
     const [dept, k] = b.dataset.up.split('§'), list = (drView().find(x => x.dept === dept) || { reviewers: [] }).reviewers.slice(), i = list.indexOf(k);
     if (i > 0) { list[i] = list[i - 1]; list[i - 1] = k; applyDept(dept, list); }

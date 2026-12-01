@@ -621,6 +621,27 @@
       return { dept, total: m.all.length, reviewers, individual: m.individual.length, selfReviewers: m.selfReviewers.map(personKey), mixed };
     });
   }
+  /* 表を見やすくするため、評価者がつながる部署どうしを1つのまとまりにする（工場・総務・営業のように分かれる）。
+     列は、そのまとまりの部署に出てくる評価者だけ（等級の低い順）。評価者のいない部署は最後に1つのまとまりにする。
+     戻り値：[{ id, title（いちばん多い最後の評価者）, reviewers:[k], depts:[view の行] }] */
+  function deptBlocks(view, people) {
+    const byKey = indexPeople(people), parent = {};
+    const find = x => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+    const join = (a, b) => { parent[find(a)] = find(b); };
+    (view || []).forEach(v => { parent['d:' + v.dept] = 'd:' + v.dept; v.reviewers.forEach(k => { if (!parent['r:' + k]) parent['r:' + k] = 'r:' + k; join('d:' + v.dept, 'r:' + k); }); });
+    const groups = {}, none = [];
+    (view || []).forEach(v => { if (!v.reviewers.length) { none.push(v); return; } const g = find('d:' + v.dept); (groups[g] = groups[g] || []).push(v); });
+    const lv = k => { const l = gradeLevel((byKey[k] || {}).grade); return l === null ? 99 : l; };
+    const people_ = b => b.depts.reduce((n, v) => n + v.total, 0);
+    const out = Object.values(groups).map(ds => {
+      const reviewers = [...new Set(ds.flatMap(v => v.reviewers))].sort((a, b) => (lv(a) - lv(b)) || String((byKey[a] || {}).name).localeCompare(String((byKey[b] || {}).name), 'ja'));
+      const last = {}; ds.forEach(v => { const k = v.reviewers[v.reviewers.length - 1]; last[k] = (last[k] || 0) + 1; });
+      const top = Object.keys(last).sort((a, b) => last[b] - last[a])[0];
+      return { id: top, title: (byKey[top] || {}).name || '', reviewers, depts: ds };
+    }).sort((a, b) => (people_(b) - people_(a)) || a.title.localeCompare(b.title, 'ja'));   // 人の多いまとまりから
+    if (none.length) out.push({ id: '', title: '', reviewers: [], depts: none });
+    return out;
+  }
   /* 評価者を足す：等級の順の位置に入れる（同じ等級なら後ろ）。外す：抜くだけ */
   function toggleReviewer(list, k, on, byKey) {
     const cur = (list || []).filter(x => x !== k);
@@ -643,7 +664,7 @@
   }
 
   return {
-    deptRoute, deptReviewerView, toggleReviewer, applyDeptReviewers,
+    deptRoute, deptReviewerView, deptBlocks, toggleReviewer, applyDeptReviewers,
     entryPoint, entryScore, entryRadar, seasonPeriod, excelImportPlan, sameRater,
     RANKS, THRESHOLDS, CHOICES, STAGES, MAX_STAGES, REVIEWER_GRADES, ATT_FIELDS, ATT_KEYS, SUM_SKIP, SETTING_FLAGS,
     round, uniformPoints, rankFor, templateIssues, normalizeTemplate, score, itemPoint, radarValues, submitIssues,

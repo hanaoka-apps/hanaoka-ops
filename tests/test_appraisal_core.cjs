@@ -302,6 +302,19 @@ assert.strictEqual(IP3.plan.length, 1);
   const v3 = C.deptReviewerView(ppl3, r3, {})[0];
   assert.deepStrictEqual(v3.reviewers, [K(1), K(2)]);
   assert.deepStrictEqual(v3.mixed, [K(10)]);
+  // 評価者がつながる部署どうしをまとめる
+  {
+    const Q = (site, dept, code, grade) => ({ site, dept, code, name: '見本' + code, grade, decision: { status: '対象' } });
+    const pq = [Q('工場', '技術', 'a', 'MGR4-1'), Q('工場', '製造', 'b', 'MGR3-1'), Q('工場', '長', 'z', 'MGR5-1'), Q('本社', '総務', 'c', 'MGR4-1'), Q('本社', '社長室', 'y', 'MGR5-1'),
+      Q('工場', '技術', '1', 'G1-1'), Q('工場', '製造', '2', 'G1-1'), Q('工場', '総務', '3', 'G1-1'), Q('本社', '総務', '4', 'G1-1'), Q('本社', '新部署', '5', 'G1-1')];
+    const kk = c => (['a', 'b', 'z', '1', '2', '3'].includes(c) ? '工場-' : '本社-') + c;
+    const rq = { [kk('1')]: [kk('a'), kk('z')], [kk('2')]: [kk('b'), kk('z')], [kk('3')]: [kk('c'), kk('y')], [kk('4')]: [kk('c'), kk('y')] };
+    const B = C.deptBlocks(C.deptReviewerView(pq, rq, {}), pq);
+    assert.deepStrictEqual(B.map(b => b.depts.map(d => d.dept).sort()), [['工場|技術', '工場|製造'], ['工場|総務', '本社|総務'], ['工場|長', '本社|新部署', '本社|社長室']], '人の多いまとまりから');
+    assert.deepStrictEqual(B.find(b => b.title === '見本z').reviewers, [kk('b'), kk('a'), kk('z')], '列は等級の低い順');
+    assert.deepStrictEqual(B.find(b => b.title === '見本y').reviewers, [kk('c'), kk('y')], '工場の総務は総務のまとまりに');
+    assert.deepStrictEqual(B[2].reviewers, [], '評価者のいない部署は最後');
+  }
   // 新しく評価者にした人（ふつうの人だった主任など）は、自分の経路を変えない
   const A4 = C.applyDeptReviewers(ppl.slice(0, 5), r2, {}, '工場|見本課', [K(1), K(2), K(5)]);
   assert.deepStrictEqual(A4.routes[K(5)], [K(1), K(2)]);
