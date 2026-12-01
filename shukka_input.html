@@ -231,6 +231,12 @@ body.in .gate{display:none}
 .nptbl9{font-size:12px}
 .nptbl9 th,.nptbl9 td{padding:6px 4px}
 @media print{.nptbl9{font-size:10.5px}.nptbl9 th,.nptbl9 td{padding:4px 3px}}
+/* 銘板見出しの上の固定情報 */
+.npfix{border-collapse:collapse;margin:0 0 12px;font-size:14px}
+.npfix th{text-align:left;font-weight:700;color:#555;padding:5px 14px 5px 0;white-space:nowrap;font-size:12.5px}
+.npfix td{padding:5px 0;font-weight:700}
+.npdet .npnote{min-width:140px}
+@media print{.npfix{font-size:12px}.npdet th,.npdet td{border:1px solid #999}}
 /* 出荷台帳。列が多いので、ほかの小窓より広くする */
 .npbox.ldbox{max-width:1180px}
 .ldbar{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-bottom:10px}
@@ -242,6 +248,20 @@ body.in .gate{display:none}
 .ldtbl th,.ldtbl td{padding:6px 4px;white-space:nowrap}
 .ldtbl td.wrap{white-space:normal}
 .ldtbl tr.ldday td{border-top:1.5px solid #cfd6df}
+.ldtbl th.ldnote,.ldtbl td.ldnote{min-width:110px}
+.ngtxt{color:#b03060}
+/* ステッカーの一覧 */
+.stlopt{display:inline-flex;align-items:center;gap:5px;font-weight:500;font-size:14px;margin:0 10px 0 0}
+.stlopt input{width:auto;margin:0}
+.stlsum{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 12px}
+.stlsum span{background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:4px 11px;font-size:13px}
+.stlsum b{font-size:14px}
+.stlck{display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;font-size:13px;margin:0}
+.stlck input{width:18px;height:18px;margin:0}
+.stltbl tr.done td{color:#888}
+.stltbl .skl{display:block;white-space:nowrap}
+/* 印刷では罫線を付けて、紙の台帳と同じように書き込めるようにする */
+@media print{.ldtbl th,.ldtbl td{border:1px solid #999}}
 @media print{.ldtbl{font-size:10px}.ldtbl th,.ldtbl td{padding:3px 3px}}
 .skt input{width:100%;padding:8px 7px;font-size:14px;border:1px solid var(--line);
   border-radius:8px;background:#fff}
@@ -303,6 +323,7 @@ body.in .gate{display:none}
     <p class="hint">車体番号や、出図管理番号でも探せます。<br>
       出図管理番号（例 00007）を入れると、その出図の車両が全部出ます。</p>
     <button type="button" class="plain" id="btnLedger" style="margin-top:6px">出荷台帳を見る（出荷日順の一覧）</button>
+    <button type="button" class="plain" id="btnStickerList" style="margin-top:9px">ステッカーの一覧（まとめて発注）</button>
   </div>
 
   <div class="spin" id="spin">さがしています…</div>
@@ -488,7 +509,19 @@ body.in .gate{display:none}
   </div>
 </div></div>
 
-<div class="np" id="cdWrap"><div class="npbox">
+<div class="np" id="stlWrap"><div class="npbox ldbox">
+  <div class="npnoprint ldbar">
+    <label class="stlopt"><input type="radio" name="stlMode" value="yet" checked> まだ手配していない出図</label>
+    <label class="stlopt"><input type="radio" name="stlMode" value="all"> すべて</label>
+  </div>
+  <div id="stlBody"></div>
+  <div class="npnoprint" style="display:flex;gap:9px;margin-top:14px">
+    <button type="button" class="plain" id="btnStlClose">閉じる</button>
+    <button type="button" id="btnStlPrint">印刷する</button>
+  </div>
+</div></div>
+
+<div class="np" id="cdWrap"><div class="npbox ldbox">
   <div id="cdBody"></div>
   <div class="npnoprint" style="display:flex;gap:9px;margin-top:14px">
     <button type="button" class="plain" id="btnCdClose">閉じる</button>
@@ -686,7 +719,7 @@ function unitOf(it){const f=it.fields||{};return {
   id:it.id,sn:f.Title||"",car:f.CarNo||"",shipNo:f.ShutsuzuNo||"",
   model:f.Model||"",product:f.ProductName||"",customer:f.Customer||"",
   dest:f.DeliveryTo||f.Destination||"",zu:f.DrawingNo||"",specNo:f.SpecNo||"",
-  cap:f.Capacity==null?"":String(f.Capacity),
+  cap:f.Capacity==null?"":String(f.Capacity), remarks:f.Remarks||"",
   date:(f.ShipDate||"").slice(0,10),
   weight:f.ActualWeight==null?"":String(f.ActualWeight),      /* 実重量 */
   nweight:f.NameplateWeight==null?"":String(f.NameplateWeight),/* 自重（吹付・銘板） */
@@ -696,18 +729,42 @@ function unitOf(it){const f=it.fields||{};return {
   npPrinted:f.NameplatePrintedAt||"", bk:f.BreakdownKey||"",
   status:f.UnitStatus||""}}
 
+/* 出図マスタの「エンドユーザー」「受注先」。1台ごとの明細にはエンドユーザーが無いので、
+   出荷関係の画面はここから引く。工場側の出荷の手配や記録はエンドユーザーで管理している
+   （例：山善→○○工業。寒河江さん 2026-12-01）。 */
+let SHIP_MASTERS={};
+async function loadShipMasters(){
+  if(!SHUTSUZU_ID)return;
+  try{
+    const items=await gAll("/sites/"+SITE_ID+"/lists/"+SHUTSUZU_ID+"/items?expand=fields&$top=999",PREF);
+    const m={};
+    items.forEach(it=>{const f=it.fields||{};m[trim(f.Title)]={user:trim(f.EndUser),cust:trim(f.Customer)}});
+    SHIP_MASTERS=m;
+  }catch(e){console.warn("出図マスタ（エンドユーザー）を読めませんでした",e)}
+}
+/* 表示用：「エンドユーザー（受注先）」。受注先が同じか空なら、エンドユーザーだけ */
+function whoLabel(shipNo,fallbackCust){
+  const m=SHIP_MASTERS[trim(shipNo)]||{},user=m.user||"",cust=m.cust||trim(fallbackCust);
+  if(!user)return cust;
+  return user+(cust&&cust!==user?"（"+cust+"）":"");
+}
+function whoShort(shipNo,fallbackCust){
+  const m=SHIP_MASTERS[trim(shipNo)]||{};
+  return m.user||m.cust||trim(fallbackCust);
+}
 async function loadTodo(){
   $("todoBody").innerHTML='<div class="hint">読み込んでいます…</div>';
   try{
     const q="/sites/"+SITE_ID+"/lists/"+UNITS_ID+"/items?expand=fields&$top=500"+
       "&$filter=fields/UnitStatus eq '未出荷'";
-    const units=(await gAll(q,PREF)).map(unitOf).filter(u=>!u.date);
+    const [items]=await Promise.all([gAll(q,PREF),loadShipMasters()]);
+    const units=items.map(unitOf).filter(u=>!u.date);
     const m=new Map();
     units.forEach(u=>{const k=u.shipNo||"（出図番号なし）";
       if(!m.has(k))m.set(k,[]);m.get(k).push(u)});
     TODO=[...m.entries()].map(([shipNo,us])=>{
       us.sort(bySn);
-      return {shipNo:shipNo,units:us,customer:us[0].customer,
+      return {shipNo:shipNo,units:us,customer:whoLabel(shipNo,us[0].customer),
         product:us[0].product,model:us[0].model,dest:us[0].dest};
     }).sort((a,b)=>String(a.shipNo).localeCompare(String(b.shipNo)));
     renderTodo();
@@ -779,11 +836,13 @@ async function doFind(){
    出図まるごと（TODOの案件、出図番号でさがした）のときは、まず
    openGroup() で「何が未完か」の概要を見せてから、ここへ進む。
    ============================================================ */
+function ctxSub(head){
+  return [whoLabel(head.shipNo,head.customer),head.dest,head.product,head.model].filter(Boolean).join("　");
+}
 function setupListCtx(title,units){
   units.sort(bySn);
   const head=units[0]||{};
-  LIST_CTX={title:title,units:units,
-    sub:[head.customer,head.dest,head.product,head.model].filter(Boolean).join("　")};
+  LIST_CTX={title:title,units:units,head:head,sub:ctxSub(head)};
   SEL=new Set();DRAFT=new Map();
   $("bDate").value="";$("bYm").value="";
   LIST_CTX.wt=null;LIST_CTX.stickerFilled=false;
@@ -894,6 +953,10 @@ async function loadShutsuzuInfo(shipNo){
     LIST_CTX.stickerFilled=normSticker(stk).length>0;
     LIST_CTX.stickerOrdered=!!f.StickerOrderedAt;
     SHUTSUZU_ITEM_CACHE=it?{id:it.id,shipNo:trim(shipNo)}:null;
+    if(it){
+      SHIP_MASTERS[trim(shipNo)]={user:trim(f.EndUser),cust:trim(f.Customer)};
+      if(LIST_CTX.head)LIST_CTX.sub=ctxSub(LIST_CTX.head);
+    }
     /* 固定値のときは実重量を待たず、開いた時点で自重を作れる */
     if(LIST_CTX.wt.method==="固定値"&&trim(LIST_CTX.wt.fixed)){
       LIST_CTX.units.forEach(autoFillNw);
@@ -902,6 +965,7 @@ async function loadShutsuzuInfo(shipNo){
   }catch(e){ console.warn("出図の情報を読めませんでした",e); LIST_CTX.wt=null; SHUTSUZU_ITEM_CACHE=null }
   await loadBreakdownDims(shipNo);
   renderWtAlert();renderToolBadges();renderGroupSummary();
+  if($("cardList").style.display!=="none")renderList();   /* 見出しのエンドユーザーを出し直す */
 }
 /* 銘板見出しに要る寸法（全長×全幅×全高）と最大積載量は、技術部が出図内訳に入れている。
    1台ごとの行（製造番号明細）には寸法が無いので、内訳キーで引く。 */
@@ -1173,24 +1237,37 @@ async function openNameplate(){
        Object.keys(kinds).map(k=>k+" が空："+kinds[k]+"台").join("　／　")+
        '<br>足りているぶんだけ下に出しています。埋めてからもう一度押してください。</div>';
   }
-  /* 列は寒河江さんの指定（11/18）：製造番号・車体番号・製造年月・品名・型式・図番・
-     全長×全幅×全高・最大積載量・自重。 */
+  /* 並べ方は寒河江さんの指定（12/01）。印刷して手元で銘板を打つので、
+     全台で同じ情報（品名・型式・図番・全長×全幅×全高・最大積載量・台口）は上にまとめ、
+     下の表は1台ごとに違う 製造番号・車体番号・自重・備考（空欄）だけにする。
+     製造年月も銘板に打つので、同じなら上に出す。
+     出図の中で値が分かれている項目（内訳ごとに寸法が違う等）は、上ではなく表の列に出す。 */
   const ng_=(cond,txt)=>'<td'+(cond?' class="ng"':'')+'>'+txt+'</td>';
-  h+='<table class="nptbl nptbl9"><thead><tr><th>製造番号</th><th>車体番号</th><th>製造年月</th>'+
-     '<th>品名</th><th>型式</th><th>図番</th><th>全長×全幅×全高</th><th>最大積載量</th><th>自重</th>'+
-     '</tr></thead><tbody>'+
+  const FIX=[
+    {lab:"品名",   get:x=>x.u.product||"",                    show:v=>esc(v||"—")},
+    {lab:"型式",   get:x=>x.u.model||"",                      show:v=>esc(v||"—")},
+    {lab:"図番",   get:x=>x.u.zu||"",                         show:v=>esc(v||"—")},
+    {lab:"全長×全幅×全高",get:x=>x.dim,                       show:v=>v?esc(v):'<span class="ngtxt">未入力</span>'},
+    {lab:"最大積載量",get:x=>x.cap,                           show:v=>v?esc(v)+"kg":'<span class="ngtxt">未入力</span>'},
+    {lab:"製造年月",get:x=>x.ym,                              show:v=>v?esc(jpYm(v)):'<span class="ngtxt">未入力</span>'}
+  ];
+  const same=FIX.filter(c=>new Set(rows.map(c.get)).size===1);
+  const vary=FIX.filter(c=>same.indexOf(c)<0);
+  h+='<table class="npfix"><tbody>'+
+     same.map(c=>'<tr><th>'+esc(c.lab)+'</th><td>'+c.show(c.get(rows[0]))+'</td></tr>').join("")+
+     '<tr><th>台口</th><td>'+rows.length+'台口</td></tr>'+
+     '</tbody></table>';
+  h+='<table class="nptbl nptbl9 npdet"><thead><tr><th>製造番号</th><th>車体番号</th>'+
+     vary.map(c=>'<th>'+esc(c.lab)+'</th>').join("")+
+     '<th>自重</th><th class="npnote">備考</th></tr></thead><tbody>'+
    rows.map(x=>{
      const u=x.u, noSn=isPlaceholderSn(u.sn);
      return '<tr>'+
        ng_(noSn,noSn?"未登録":esc(u.sn))+
        '<td>'+esc(x.car||"—")+'</td>'+
-       ng_(!x.ym,x.ym?esc(jpYm(x.ym)):"未入力")+
-       '<td>'+esc(u.product||"—")+'</td>'+
-       '<td>'+esc(u.model||"—")+'</td>'+
-       '<td>'+esc(u.zu||"—")+'</td>'+
-       ng_(!x.dim,x.dim?esc(x.dim):"未入力")+
-       ng_(!x.cap,x.cap?esc(x.cap)+"kg":"未入力")+
+       vary.map(c=>'<td>'+c.show(c.get(x))+'</td>').join("")+
        ng_(needNw&&!x.nw,needNw?(x.nw?esc(x.nw)+"kg":"未入力"):"記載なし")+
+       '<td class="npnote"></td>'+
      '</tr>';
    }).join("")+'</tbody></table>';
   if(DRAFT.size){
@@ -1222,33 +1299,30 @@ async function recordNameplatePrinted(units){
    同じ形で出せるようにしておく（提出が要る／要らないは客先次第）。
    仕向地・製造番号・管理番号（車体番号）・実重量・表示重量（自重）。
    ============================================================ */
-function carDataRows(){
-  const us=(LIST_CTX&&LIST_CTX.units)||[];
-  return us.slice().sort((a,b)=>{
-    const d=String(a.dest||"").localeCompare(String(b.dest||""),"ja");
-    return d!==0?d:bySn(a,b);
-  });
+/* 車両データ表と出荷台帳は、今の紙の台帳（Excel）と同じ列にする（寒河江さん 2026-12-01）：
+   製造番号・出荷日・客先・図番・型式・品名・車体番号・行先・備考。
+   印刷して出荷が決まるまで手元で確認するので、空欄は赤字にせず空けておく（手で書き込める）。 */
+const LEDGER_HEAD='<tr><th>製造番号</th><th>出荷日</th><th>客先</th><th>図番</th><th>型式</th>'+
+  '<th>品名</th><th>車体番号</th><th>行先</th><th class="ldnote">備考</th></tr>';
+function ledgerRowHtml(u,opts){
+  opts=opts||{};
+  const car=trim(valOf(u,"car")),date=trim(valOf(u,"date"));
+  return '<tr'+(opts.cls?' class="'+opts.cls+'"':'')+'>'+
+    '<td><b>'+(isPlaceholderSn(u.sn)?'<span class="ngtxt">未登録</span>':esc(u.sn))+'</b></td>'+
+    '<td>'+(opts.hideDate?'':esc(jp(date)))+'</td>'+
+    '<td class="wrap">'+esc(whoShort(u.shipNo,u.customer))+'</td>'+
+    '<td>'+esc(u.zu)+'</td><td>'+esc(u.model)+'</td><td>'+esc(u.product)+'</td>'+
+    '<td>'+esc(car)+'</td><td>'+esc(u.dest)+'</td>'+
+    '<td class="wrap ldnote">'+esc(u.remarks||"").replace(/\n/g,"<br>")+'</td></tr>';
 }
 function openCarData(){
   clearErr();
-  const rows=carDataRows();
+  const rows=((LIST_CTX&&LIST_CTX.units)||[]).slice().sort(bySn);
   if(!rows.length){showErr("対象の車両がありません。");return}
   let h='<h3>車両データ表　'+esc(LIST_CTX.title)+'</h3>'+
-    '<div style="font-size:12.5px;color:#666;margin-bottom:10px">'+esc(LIST_CTX.sub||"")+'</div>';
-  h+='<table class="nptbl"><thead><tr><th>No</th><th>仕向地</th><th>製造番号</th>'+
-     '<th>管理番号</th><th>実重量</th><th>表示重量</th></tr></thead><tbody>';
-  rows.forEach((u,i)=>{
-    const w=trim(valOf(u,"w")),nw=trim(valOf(u,"nw")),car=trim(valOf(u,"car"));
-    h+='<tr>'+
-      '<td>'+(i+1)+'</td>'+
-      '<td>'+esc(u.dest)+'</td>'+
-      '<td'+(isPlaceholderSn(u.sn)?' class="ng"':'')+'>'+(isPlaceholderSn(u.sn)?"未登録":esc(u.sn))+'</td>'+
-      '<td>'+esc(car&&car!=="なし"?car:"—")+'</td>'+
-      '<td'+(!w?' class="ng"':'')+'>'+(w?esc(w)+"kg":"未入力")+'</td>'+
-      '<td'+(!nw?' class="ng"':'')+'>'+(nw?esc(nw)+"kg":"未入力")+'</td>'+
-    '</tr>';
-  });
-  h+='</tbody></table>';
+    '<div style="font-size:12.5px;color:#666;margin-bottom:10px">'+esc(LIST_CTX.sub||"")+'　'+rows.length+'台</div>';
+  h+='<div style="overflow-x:auto"><table class="nptbl ldtbl"><thead>'+LEDGER_HEAD+'</thead><tbody>'+
+     rows.map(u=>ledgerRowHtml(u)).join("")+'</tbody></table></div>';
   $("cdBody").innerHTML=h;
   $("cdWrap").classList.add("on");
 }
@@ -1260,7 +1334,7 @@ function openCarData(){
    出荷日が入った製造番号明細がそのまま出荷記録。列は仮で、今の台帳の様式が
    分かったら合わせる。エンドユーザーは明細に無いので出図マスタから引く。
    ============================================================ */
-let LD_ROWS=[],LD_SHIP={};
+let LD_ROWS=[];
 function ldMonthRange(base){
   const d=base?new Date(base+"T00:00:00"):new Date();
   const s=x=>x.toLocaleDateString("sv-SE");
@@ -1286,10 +1360,7 @@ async function loadLedger(){
   try{
     const q="/sites/"+SITE_ID+"/lists/"+UNITS_ID+"/items?expand=fields&$top=999"+
       "&$filter=fields/ShipDate ge '"+from+"T00:00:00Z' and fields/ShipDate le '"+to+"T23:59:59Z'";
-    const [items,masters]=await Promise.all([gAll(q,PREF),
-      SHUTSUZU_ID?gAll("/sites/"+SITE_ID+"/lists/"+SHUTSUZU_ID+"/items?expand=fields&$top=999",PREF):Promise.resolve([])]);
-    LD_SHIP={};
-    masters.forEach(it=>{const f=it.fields||{};LD_SHIP[trim(f.Title)]={user:f.EndUser||"",cust:f.Customer||""}});
+    const [items]=await Promise.all([gAll(q,PREF),loadShipMasters()]);
     LD_ROWS=items.map(unitOf).filter(u=>u.date).sort((a,b)=>a.date.localeCompare(b.date)||bySn(a,b));
     renderLedger();
   }catch(e){
@@ -1297,29 +1368,18 @@ async function loadLedger(){
     $("ldBody").innerHTML='<p class="hint">読み込めませんでした。電波の状態を確かめて、もう一度お試しください。</p>';
   }
 }
-function ldWho(u){const m=LD_SHIP[trim(u.shipNo)]||{};return m.user||m.cust||u.customer||""}
 function renderLedger(){
   const kw=trim($("ldQ").value).toLowerCase();
-  const rows=LD_ROWS.filter(u=>!kw||[u.sn,u.car,ldWho(u),u.customer,u.product,u.model,u.zu,u.dest,u.shipNo]
+  const rows=LD_ROWS.filter(u=>!kw||[u.sn,u.car,whoLabel(u.shipNo,u.customer),u.product,u.model,u.zu,u.dest,u.shipNo,u.remarks]
     .join(" ").toLowerCase().includes(kw));
   let h='<h3>出荷台帳　'+esc(jp($("ldFrom").value))+' 〜 '+esc(jp($("ldTo").value))+'　'+rows.length+'台</h3>';
   if(!rows.length){$("ldBody").innerHTML=h+'<p class="hint">この期間に出荷済みの車両はありません。</p>';return}
-  h+='<div style="overflow-x:auto"><table class="nptbl ldtbl"><thead><tr><th>出荷日</th><th>製造番号</th><th>車体番号</th>'+
-     '<th>エンドユーザー（受注先）</th><th>品名</th><th>型式</th><th>図番</th><th>仕向地</th>'+
-     '<th>製造年月</th><th>自重</th><th>出図</th></tr></thead><tbody>';
+  /* 列は紙の台帳と同じ。並びは出荷日順（同じ日は製造番号順）で、日が変わる行に区切り線 */
   let prev="";
-  rows.forEach(u=>{
-    const newDay=u.date!==prev;prev=u.date;
-    h+='<tr'+(newDay?' class="ldday"':'')+'>'+
-      '<td>'+(newDay?esc(jp(u.date)):'')+'</td>'+
-      '<td'+(isPlaceholderSn(u.sn)?' class="ng"':'')+'>'+(isPlaceholderSn(u.sn)?"未登録":esc(u.sn))+'</td>'+
-      '<td>'+esc(trim(u.car)||"—")+'</td>'+
-      '<td class="wrap">'+esc(ldWho(u)||"—")+'</td>'+
-      '<td>'+esc(u.product||"—")+'</td><td>'+esc(u.model||"—")+'</td><td>'+esc(u.zu||"—")+'</td>'+
-      '<td>'+esc(u.dest||"—")+'</td><td>'+esc(u.ym?jpYm(u.ym):"—")+'</td>'+
-      '<td>'+(u.nweight?esc(u.nweight)+"kg":"—")+'</td><td>'+esc(u.shipNo)+'</td></tr>';
-  });
-  $("ldBody").innerHTML=h+'</tbody></table></div>';
+  h+='<div style="overflow-x:auto"><table class="nptbl ldtbl"><thead>'+LEDGER_HEAD+'</thead><tbody>'+
+    rows.map(u=>{const nd=u.date!==prev;prev=u.date;return ledgerRowHtml(u,{cls:nd?"ldday":""})}).join("")+
+    '</tbody></table></div>';
+  $("ldBody").innerHTML=h;
 }
 
 /* ============================================================
@@ -1473,6 +1533,87 @@ async function openSticker(){
   }catch(e){
     console.error(e);
     $("skBody").innerHTML='<h3>ステッカー</h3><p class="hint">読み込みに失敗しました。もう一度お試しください。</p>';
+  }
+}
+/* ---- ステッカーの一覧（まとめて発注）----
+   ステッカーは、生産の状況を見て「まとめ発注」するので、出図ごとではなく全体で見たい
+   （寒河江さん 2026-12-01）。手配済みのチェックは、出図マスタの StickerOrderedAt
+   （技術部の出図管理の「ステッカー発注」チェックと同じ値）に書く。 */
+let STL_ROWS=[];
+async function openStickerList(){
+  clearErr();
+  $("stlBody").innerHTML='<h3>ステッカーの一覧</h3><p class="hint">読み込んでいます…</p>';
+  $("stlWrap").classList.add("on");
+  try{
+    if(!SHUTSUZU_ID)throw new Error("出図マスタが読めません");
+    const items=await gAll("/sites/"+SITE_ID+"/lists/"+SHUTSUZU_ID+"/items?expand=fields&$top=999",PREF);
+    STL_ROWS=items.map(it=>{
+      const f=it.fields||{};
+      let st=[];try{st=JSON.parse(f.StickerJson||"[]")}catch(e){st=[]}
+      return {id:it.id,shipNo:trim(f.Title),user:trim(f.EndUser),cust:trim(f.Customer),
+        product:trim(f.ProductName),model:trim(f.Model),units:f.UnitCount==null?"":String(f.UnitCount),
+        list:normSticker(st).filter(r=>r.kind&&r.kind!=="なし"),
+        noneOnly:normSticker(st).some(r=>r.kind==="なし")&&!normSticker(st).some(r=>r.kind&&r.kind!=="なし"),
+        ordered:(f.StickerOrderedAt||"").slice(0,10)};
+    }).filter(r=>r.shipNo).sort((a,b)=>a.shipNo.localeCompare(b.shipNo));
+    renderStickerList();
+  }catch(e){
+    console.error(e);
+    $("stlBody").innerHTML='<h3>ステッカーの一覧</h3><p class="hint">読み込めませんでした。もう一度お試しください。</p>';
+  }
+}
+function renderStickerList(){
+  const mode=(document.querySelector('input[name="stlMode"]:checked')||{}).value||"yet";
+  const withSt=STL_ROWS.filter(r=>r.list.length);
+  const rows=withSt.filter(r=>mode==="all"||!r.ordered);
+  const missing=STL_ROWS.filter(r=>!r.list.length&&!r.noneOnly);
+  /* まだ手配していない出図の、種類ごとの合計（まとめ発注の数） */
+  const sum={};
+  withSt.filter(r=>!r.ordered).forEach(r=>r.list.forEach(s=>{
+    const n=parseInt(s.total,10);sum[s.kind]=(sum[s.kind]||0)+(isFinite(n)?n:0);
+  }));
+  const who=r=>r.user?(r.user+(r.cust&&r.cust!==r.user?"（"+r.cust+"）":"")):r.cust;
+  let h='<h3>ステッカーの一覧　'+(mode==="all"?"すべて":"まだ手配していない出図")+'　'+rows.length+'件</h3>';
+  const kinds=Object.keys(sum);
+  h+=kinds.length
+    ? '<div class="hint" style="margin:0">まだ手配していない分の合計</div><div class="stlsum">'+
+      kinds.map(k=>'<span>'+esc(k)+'　<b>'+sum[k]+'</b>枚</span>').join("")+'</div>'
+    : '<p class="hint">まだ手配していないステッカーはありません。</p>';
+  if(rows.length){
+    h+='<div style="overflow-x:auto"><table class="nptbl stltbl"><thead><tr><th>手配済み</th><th>出図</th>'+
+       '<th>エンドユーザー（受注先）</th><th>品名・型式</th><th>台数</th><th>ステッカー（総数）</th></tr></thead><tbody>'+
+       rows.map(r=>'<tr'+(r.ordered?' class="done"':'')+'>'+
+         '<td><label class="stlck"><input type="checkbox" data-id="'+esc(r.id)+'"'+(r.ordered?' checked':'')+'>'+
+           (r.ordered?esc(jp(r.ordered)):'')+'</label></td>'+
+         '<td><b>'+esc(r.shipNo)+'</b></td><td>'+esc(who(r)||"—")+'</td>'+
+         '<td>'+esc([r.product,r.model].filter(Boolean).join("　")||"—")+'</td>'+
+         '<td>'+esc(r.units?r.units+"台":"")+'</td>'+
+         '<td>'+r.list.map(s=>'<span class="skl">'+esc(s.kind)+(s.total?'　×'+esc(s.total):'')+'</span>').join("")+'</td>'+
+       '</tr>').join("")+'</tbody></table></div>';
+  }
+  if(missing.length){
+    h+='<p class="hint npnoprint" style="margin-top:12px">ステッカーがまだ入っていない出図：'+
+       missing.map(r=>esc(r.shipNo)).join("・")+'（技術部が出図の「仕様・手配」で入れます）</p>';
+  }
+  $("stlBody").innerHTML=h;
+}
+async function toggleStickerOrdered(cb){
+  const r=STL_ROWS.find(x=>x.id===cb.dataset.id);if(!r)return;
+  const on=cb.checked;
+  if(!on&&!confirm("出図 "+r.shipNo+" の「手配済み」を外します。よろしいですか？")){cb.checked=true;return}
+  const val=on?today():"";
+  cb.disabled=true;
+  try{
+    await g("PATCH","/sites/"+SITE_ID+"/lists/"+SHUTSUZU_ID+"/items/"+r.id+"/fields",
+      {StickerOrderedAt:val?val+"T00:00:00Z":null});
+    r.ordered=val;
+    if(LIST_CTX&&currentShipNo()===r.shipNo){LIST_CTX.stickerOrdered=!!val}
+    renderStickerList();
+    showOk("出図 "+r.shipNo+" のステッカーを"+(val?"手配済みにしました。":"未手配に戻しました。"));
+  }catch(e){
+    console.error(e);
+    cb.checked=!on;cb.disabled=false;
+    showErr("保存できませんでした。もう一度お試しください。");
   }
 }
 function skRender(shipNo,list){
@@ -1934,7 +2075,7 @@ function openOne(u){
     ["自重",valOf(u,"nw")?valOf(u,"nw")+" kg":""],
     ["出荷日",valOf(u,"date")?jp(valOf(u,"date")):""],
     ["製造年月",valOf(u,"ym")?jpYm(valOf(u,"ym")):""],
-    ["品名",u.product],["型式",u.model],["受注先",u.customer],["仕向地",u.dest],
+    ["品名",u.product],["型式",u.model],["エンドユーザー（受注先）",whoLabel(u.shipNo,u.customer)],["仕向地",u.dest],
     ["図番",u.zu],["出図管理番号",u.shipNo]];
   $("oneKv").innerHTML=rows.filter(r=>trim(r[1]))
     .map(r=>'<div class="k">'+esc(r[0])+'</div><div>'+esc(r[1])+'</div>').join("");
@@ -2026,6 +2167,11 @@ document.addEventListener("DOMContentLoaded",()=>{
   $("btnDwClose").onclick=()=>$("dwWrap").classList.remove("on");
   $("btnCarData").onclick=openCarData;
   $("btnLedger").onclick=openLedger;
+  $("btnStickerList").onclick=openStickerList;
+  $("btnStlClose").onclick=()=>$("stlWrap").classList.remove("on");
+  $("btnStlPrint").onclick=()=>window.print();
+  document.querySelectorAll('input[name="stlMode"]').forEach(el=>el.addEventListener("change",renderStickerList));
+  $("stlBody").addEventListener("change",e=>{const cb=e.target.closest('input[type="checkbox"][data-id]');if(cb)toggleStickerOrdered(cb)});
   $("btnLdClose").onclick=()=>$("ldWrap").classList.remove("on");
   $("btnLdPrint").onclick=()=>window.print();
   $("ldPrev").onclick=()=>ldShiftMonth(-1);
