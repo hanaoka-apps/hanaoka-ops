@@ -442,9 +442,11 @@ function Invoke-RepoPython([string]$ScriptName, [string]$ConfigFile = '', [strin
 function Invoke-RegenerateFacts { Invoke-RepoPython 'regenerate_facts.py' }
 
 # 後処理(after)の名前 → 実行する関数。増やすときはここと Invoke-After に足す
-$AfterJobs = @('regenerate_facts', 'build_ec_index', 'build_ship_index', 'build_fax_lookup')
+$AfterJobs = @('regenerate_facts', 'build_ec_index', 'build_ship_index', 'build_fax_lookup', 'check_nightly_outputs')
 function Invoke-After([string]$After) {
   switch ($After) {
+    # SMILE の業務予定(毎日0:00)が出すはずの CSV が今日の分かを確かめ、古ければ Teams「自動処理アラート」へ知らせる(知らせはスクリプトが自分で送る)
+    'check_nightly_outputs' { Invoke-RepoPython 'check_nightly_outputs.py' }
     # FAX の取引先の照合表 fax_relation_lookup.json を作る(得意先マスタ.csv・仕入先マスタ.csv から。止めたときの知らせはスクリプトが自分で送る)
     'build_fax_lookup' { Invoke-RepoPython 'build_fax_lookup.py' }
     'regenerate_facts' { Invoke-RegenerateFacts }
@@ -1332,6 +1334,41 @@ function Invoke-Schedules {
   }
 }
 
+# 夜は SMILE を開いておく(rpa_jobs.json の smile.keepOpen = { "from": "20:00", "to": "23:55", "everyMinutes": 5 })。
+# SMILE の業務予定(毎日0:00のマスタ出力)は SMILE が開いていないと動かない。夜に Windows Update などで PC が再起動すると、
+# SMILE が閉じたまま 0:00 を過ぎて出力が抜ける(2026-12-01)。そのため、この時間帯は数分ごとに SMILE が開いているかを確かめ、
+# 閉じていれば起動用の PADフローで開く。ジョブは1件ずつ順に動くので、ほかの PADフローと重ならない。
+# from が to より遅い時刻なら、0時をまたぐ時間帯として扱う。keepOpen が無ければ何もしない。
+$script:KeepOpenCheckedAt = [datetime]::MinValue
+$script:KeepOpenBadLogged = $false
+function Invoke-SmileKeepOpen {
+  $cfg = (Get-JobDefinitionsCached).smile
+  if (-not $cfg -or -not $cfg.keepOpen) { return }
+  $ko = $cfg.keepOpen
+  try {
+    $from = [datetime]::ParseExact([string]$ko.from, 'HH:mm', $null)
+    $to = [datetime]::ParseExact([string]$ko.to, 'HH:mm', $null)
+  } catch {
+    if (-not $script:KeepOpenBadLogged) {
+      $script:KeepOpenBadLogged = $true
+      Write-Log "smile.keepOpen の時刻が読めません(HH:mm で書く): from=$($ko.from) to=$($ko.to)"
+    }
+    return
+  }
+  $now = Get-Date
+  if ($from -le $to) { $inside = ($now -ge $from -and $now -lt $to) }
+  else { $inside = ($now -ge $from -or $now -lt $to) }
+  if (-not $inside) { return }
+  $every = 5
+  if ($ko.everyMinutes) { $every = [int]$ko.everyMinutes }
+  if (($now - $script:KeepOpenCheckedAt).TotalMinutes -lt $every) { return }
+  $script:KeepOpenCheckedAt = $now
+  if (Test-SmileReady $cfg) { return }
+  Write-Log '夜間の SMILE の出力(業務予定)に備えて、SMILE を開きます'
+  Update-Heartbeat ([string]$cfg.startFlow) -Force
+  Ensure-Smile $cfg
+}
+
 # 前回、実行中のまま止まった依頼は失敗扱いにする(どこまで進んだか分からないため)
 function Resolve-InterruptedJobs {
   foreach ($item in @(Get-ChildItem -LiteralPath $RunningDir -Filter '*.json' -File)) {
@@ -1403,6 +1440,8 @@ while ($true) {
   } catch {
     Write-Log "エラー: $($_.Exception.Message)"
   }
+  # 依頼の処理とは別に確かめる(SMILE を開けなくても、依頼の処理は止めない。数分後にもう一度試す)
+  try { Invoke-SmileKeepOpen } catch { Write-Log "エラー: 夜間に SMILE を開けませんでした: $($_.Exception.Message)" }
   # 実行した直後は、待っている次の依頼をすぐ確認する
   if (-not $worked) { Start-Sleep -Seconds $PollSeconds }
   if (((Get-Date) - $lastCleanup).TotalHours -ge 1) {
