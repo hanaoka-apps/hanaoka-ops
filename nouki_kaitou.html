@@ -65,6 +65,7 @@
   th{font-size:11.5px;color:var(--sub);font-weight:700;background:var(--bg)}
   td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
   tr.neck td{background:var(--red-soft)}
+  .pill.p-ok{background:var(--green-soft,#e6f4ec);color:#1c6b4a}
   .pill{display:inline-block;font-size:11px;font-weight:700;border-radius:6px;padding:1px 7px}
   .p-x{background:var(--navy-soft);color:var(--navy)} .p-f{background:var(--purple-soft);color:var(--purple)}
   .p-ng{background:var(--red-soft);color:var(--red-ink)} .p-wn{background:var(--amber-soft);color:var(--amber)}
@@ -255,7 +256,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261202b"></script>
+<script src="nouki_kaitou_core.js?v=20261202c"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -557,6 +558,8 @@ function afterLoad() {
 function stamp(iso) { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
 
 /* ---------- 納期回答 ---------- */
+const LOW_UNITS = 10;   // あと何台分がこれを切ったら「残りわずか」
+const inStock = d => d && new Date(d.getFullYear(), d.getMonth(), d.getDate()) <= new Date(S.today.getFullYear(), S.today.getMonth(), S.today.getDate());   // 今日（以前）にそろう＝在庫あり
 function renderSug() {}   /* 型式の候補は入力欄のプルダウン（datalist）で出す */
 function ask() {
   const m = $('qModel').value.trim(), qty = Math.max(1, parseInt($('qQty').value, 10) || 1);
@@ -567,20 +570,23 @@ function ask() {
   let head;
   if (a.ng) head = `<div class="big ng">${a.qty}台は、表の期間内に部品がそろいません</div><div class="sub">工場に確認してください（ボトルネックの部品の計画が入っていない可能性があります）。</div>`;
   else if (a.after) head = `<div class="big ng">${a.qty}台は、表の期間の後（${esc(a.parts.find(p => p.when && p.when.after).when.label)}）になります</div><div class="sub">工場に確認してください。</div>`;
+  else if (inStock(a.ready)) head = `<div class="big ok">在庫あり：${a.qty}台なら 受注後 2〜3日で出荷できます</div><div class="sub">今ある部品でそろいます（ほかの注残の分を引いたあと）。</div>`;
   else head = `<div class="big ok">${a.qty}台なら ${md(a.ship)} ごろ出荷できる見込み</div><div class="sub">部品がそろう日 ${md(a.ready)}${a.lt ? ` ＋ 組立 ${a.lt}営業日（FUJIN の型式の日数）` : ''}。工場の計画どおりに進んだ場合の目安です。</div>`;
   const kp = `<div class="kpis">
     <div class="kpi"><div class="l">今の見込みで あと</div><div class="v">${a.units == null ? '—' : fmt(a.units)}<small> 台分</small></div></div>
     <div class="kpi"><div class="l">ボトルネック</div><div class="v" style="font-size:15px">${a.neck ? esc(a.neck.label) : '—'}</div></div>
     <div class="kpi"><div class="l">型式</div><div class="v" style="font-size:15px">${esc(a.model)} <small>${esc(a.name)}</small></div></div></div>`;
+  const low = a.parts.filter(p => p.units != null && p.units >= a.qty && p.units < LOW_UNITS);
   const rows = a.parts.map((p, i) => `<tr class="${p === a.neck ? 'neck' : ''}">
-      <td>${esc(p.label)}${p.noStock ? ' <span class="pill p-wn" title="起点在庫（月初などに数えた実在庫）">起点在庫 未入力</span>' : ''}</td>
+      <td>${esc(p.label)}${p.units != null && p.units < LOW_UNITS ? ` <span class="pill p-wn" title="あと ${LOW_UNITS}台分を切っています">残りわずか</span>` : ''}${p.noStock ? ' <span class="pill p-wn" title="起点在庫（月初などに数えた実在庫）">起点在庫 未入力</span>' : ''}</td>
       <td><span class="pill ${p.src === 'Excel' ? 'p-x' : 'p-f'}" title="${p.src === 'Excel' ? '工場が入れた計画・実績から計算' : 'FUJIN（SMILE）の計画・手配・在庫から計算'}">${p.src === 'Excel' ? '工場の計画' : 'FUJIN'}</span></td>
       <td class="n">${fmt(p.per)}</td><td class="n">${fmt(p.need)}</td>
       <td class="n">${p.avail != null && p.avail < 0 ? `<span class="act">${fmt(p.avail)}</span><div class="sub" style="font-size:11px">${fmt(-p.avail)}枚 不足</div>` : fmt(p.avail)}</td><td class="n"><b>${p.units == null ? '—' : fmt(p.units)}</b></td>
-      <td>${p.when ? (p.when.after ? esc(p.when.label) : md(p.when.date)) : '<span class="pill p-ng">期間内なし</span>'}</td>
+      <td>${p.when ? (p.when.after ? esc(p.when.label) : inStock(p.when.date) ? '<span class="pill p-ok">在庫あり</span>' : md(p.when.date)) : '<span class="pill p-ng">期間内なし</span>'}</td>
       <td><button class="linkbtn" data-ord="${i}">${p.orders.length}件</button></td>
       <td><button class="linkbtn" data-det="${i}">日ごと</button></td></tr>`).join('');
   $('result').innerHTML = `<div class="card">${head}${kp}
+    ${low.map(p => `<div class="warn" style="background:var(--amber-soft)"><b>⚠ ${esc(p.label)}：残りわずか（あと ${fmt(p.units)}台分）。</b>この ${a.qty}台を受けると残り ${fmt(p.units - a.qty)}台分です。次の手配（発注・製造指示）が入っているか確認してください。</div>`).join('')}
     ${a.notes.map(n => `<div class="warn">${esc(n)}</div>`).join('')}
     ${a.parts.filter(p => p.kind === 'frame').map(p => { const n = lateOrders(p.frame).length; return n ? `<div class="warn">フレーム ${esc(p.frame)}：出荷予定日を過ぎてまだ出ていない注残が ${n} 件あります（③引き当てで赤字の日）。見込み在庫では今日の時点で引いています。</div>` : ''; }).join('')}
     ${a.parts.filter(p => p.kind === 'frame').map(p => { const x = NC.frameShort(S.FR, p.frame, S.today); return x && x.short ? `<div class="warn" style="background:var(--red-soft);color:var(--red-ink)"><b>フレーム ${esc(p.frame)}：今の計画では注残を全部は出せません。</b>${x.first.date ? md(x.first.date) : esc(x.first.label)}の出荷予定から足りなくなり、いちばん多いときで <b>${fmt(x.short)}枚</b> 足りません → 工場に計画（全周ゴム）を増やしてもらう必要があります。</div>` : ''; }).join('')}
@@ -922,6 +928,7 @@ function allocHtml() {
     const sl = a => a.slice(from, to);
     const rows = [
       ['＋完成（全周ゴム）', sl(f.make), '', null],
+      ['＋使える（完成の翌日）', sl(f.avail || f.make), '', null],
       ['－出荷実績', sl(f.used), 'shp', null],
       ['－注残（出荷予定）', sl(f.order), 'ord', f.after ? f.after.order : null],
       ['＝見込み在庫', sl(f.stock), 'stk', f.after ? f.after.stock : null],
@@ -944,7 +951,7 @@ function allocHtml() {
     <div class="kgwrap" style="margin-top:8px"><table class="kg"><thead>${head}</thead><tbody>${body}</tbody></table></div>
     <div class="legend"><span><i style="background:var(--red-soft)"></i><b style="color:var(--red-ink)">赤字の注残</b>＝出荷予定日を過ぎてまだ出ていない（見込み在庫では今日の時点で引いている）</span>
     <span><i style="box-shadow:inset 0 0 0 2px var(--red)"></i>赤枠＝見込み在庫が最初にマイナスになる日</span>
-    <span>見込み在庫＝起点在庫＋完成（全周ゴム）−出荷実績−注残</span><span>新規で出せる枚数＝その日から先で見込み在庫がいちばん少ないところ。マイナス＝今の計画では注残を出しきれない→工場に計画の追加を相談</span></div></div>`;
+    <span>見込み在庫＝起点在庫＋使える（全周ゴムの翌日）−出荷実績−注残</span><span>新規で出せる枚数＝その日から先で見込み在庫がいちばん少ないところ。マイナス＝今の計画では注残を出しきれない→工場に計画の追加を相談</span></div></div>`;
 }
 function updChg() {
   const n = Object.keys(S.edits).length + Object.keys(S.capEdits).length, html = S.src === 'html', canSave = html && S.kj && !S.sample;
