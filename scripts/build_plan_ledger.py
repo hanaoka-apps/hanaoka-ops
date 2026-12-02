@@ -474,6 +474,15 @@ def main():
         }
         if c in via_assy:
             rec["assy"] = sorted(via_assy[c])          # このメッキ品を使う FullASSY（画面の説明用）
+            # FullASSY で残っている在庫も、メッキ品に戻して足す（FullASSY 1 個＝メッキ品 取数分）
+            extra = 0.0
+            for fa, q in via_assy[c].items():
+                fs = stock.get(master.get(fa, {}).get("name", ""), 0.0)
+                if fs > 0:
+                    extra += fs / (q or 1)
+            rec["stockPlating"] = rec["stock"]
+            rec["stockAssy"] = extra
+            rec["stock"] = rec["stock"] + extra
         if kind == "frame":
             pc = find_plating(c)
             if pc and pc in master:

@@ -471,7 +471,9 @@
     var avail = c ? c.atp[PL.today] : null;
     return { kind: kind, label: (KLAB[kind] || kind) + ' ' + (it.name || code), code: code, per: per, need: need,
              avail: avail, units: avail == null ? null : Math.floor(Math.max(0, avail) / per),
-             when: plEarliest(PL, code, need, cache), src: 'FUJIN', orders: plOrders(PL, code) };
+             when: plEarliest(PL, code, need, cache), src: 'FUJIN', orders: plOrders(PL, code),
+             /* ハンドルをメッキ品で見ているとき：今の在庫の内訳（メッキ品＋FullASSY のまま残っている分） */
+             stockNote: it.stockAssy ? '今の在庫 ' + (it.stockPlating || 0) + '（メッキ品）＋' + it.stockAssy + '（FullASSY のまま）' : '' };
   }
 
   /* ============================================================
