@@ -630,14 +630,15 @@
       });
       var start = fl.start ? day0(fl.start) : dates[0], s0 = dIdx[isoDay(start)];
       if (s0 == null) s0 = start.getTime() < dates[0].getTime() ? 0 : N;
-      /* 全周ゴムが終わった日は出荷に使えない。翌日から使える（av＝その日に使える完成数）。表の最後の日の完成は「以降」に回す */
+      /* 全周ゴムが終わった日は出荷に使えない。翌日から使える（av＝その日に使える完成数）。表の最後の日の完成は「以降」に回す。
+         起点の日は足さない（起点在庫＝起点の日の朝の実棚＝前の日の完成はもう入っている） */
       var av = new Array(N).fill(0); for (var j = 0; j < N - 1; j++) av[j + 1] = mk[j];
       var lastMk = N ? mk[N - 1] : 0;
       var lateAt = Math.max(T, s0), stock = new Array(N).fill(null), s = null;
       for (var i = 0; i < N; i++) {
         if (i < s0) continue;
         if (i === s0) s = fl.stock || 0;
-        s += av[i] - (i <= T ? used[i] : 0) - (i >= T ? ord[i] : 0) - (i === lateAt ? late : 0);   // 今日は、もう出た分と今日の注残の両方を引く
+        s += (i === s0 ? 0 : av[i]) - (i <= T ? used[i] : 0) - (i >= T ? ord[i] : 0) - (i === lateAt ? late : 0);   // 今日は、もう出た分と今日の注残の両方を引く
         stock[i] = s;
       }
       var stockAfter = s == null ? null : s + lastMk - ordAfter, atp = new Array(N).fill(null), mn = stockAfter == null ? Infinity : stockAfter;
