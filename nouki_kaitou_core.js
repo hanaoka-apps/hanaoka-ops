@@ -250,7 +250,7 @@
   function kanriCalc(dates, plan, act, today, hol, rec) {
     var t = day0(today).getTime(), y = today.getFullYear(), m = today.getMonth();
     var ny = m === 11 ? y + 1 : y, nm = (m + 1) % 12;
-    var land = 0, next = 0, delay = 0, recPlan = 0, months = {}, order = [];
+    var land = 0, next = 0, delay = 0, recPlan = 0, months = {}, order = [], withToday = false;
     for (var i = 0; i < dates.length; i++) {
       var d = dates[i], p = plan[i] || 0, a = act[i], dt = d.getTime(), rc = (rec && rec[i]) || 0;
       var key = d.getFullYear() + '-' + (d.getMonth() + 1);
@@ -258,9 +258,11 @@
       months[key].plan += p; months[key].act += a || 0;
       if (d.getFullYear() === y && d.getMonth() === m) land += dt < t ? (a || 0) : p;   // 着地＝昨日までの実績＋今日からの計画（GSE と同じ。今日の実績を入れても着地は変わらない）
       if (d.getFullYear() === ny && d.getMonth() === nm) next += p;
-      if (dt < t) delay += (a || 0) - (p - rc); else recPlan += rc;
+      /* 遅延＝昨日までの実績−計画。今日の実績を入れたら、今日の分も入れる（入れた時点で今日の遅れが分かる。12/2 花岡専務） */
+      if (dt < t || (dt === t && a != null)) { delay += (a || 0) - (p - rc); if (dt === t) withToday = true; }
+      else recPlan += rc;
     }
-    return { land: land, next: next, delay: delay, recPlan: recPlan, months: order.map(function (k) { return months[k]; }) };
+    return { land: land, next: next, delay: delay, recPlan: recPlan, withToday: withToday, months: order.map(function (k) { return months[k]; }) };
   }
   /* 計画のマスの文字 → { total, rec }。「94」「94+61」「+61」「42-42」。空は null。読めない文字は undefined */
   function parsePlanCell(raw) {
