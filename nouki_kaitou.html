@@ -92,6 +92,7 @@
   .seg button{border:none;background:var(--surface);padding:5px 12px;font-size:12.5px;font-weight:700;color:var(--sub);cursor:pointer}
   .seg button[aria-pressed=true]{background:var(--navy);color:#fff}
   .kg td.rec input{color:var(--navy);font-weight:700;background:var(--cyan-soft)} .kg td.bad input{outline:2px solid var(--red)}
+  #toolbar.inbody{box-shadow:none;border:0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);border-radius:0;padding:10px 0;margin:8px 0}
   .chk{display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:var(--surface);border:1px solid var(--line);border-left:5px solid;border-radius:10px;padding:8px 12px;margin:10px 0}
   .chk.fac{border-left-color:#1f8a5b} .chk.sal{border-left-color:var(--navy)}
   .chk-h{font-weight:800;margin-right:4px} .chk-n{font-size:11px;color:var(--sub);flex-basis:100%}
@@ -240,16 +241,16 @@
       <div id="result"></div>
     </section>
     <div id="planCheck"></div>
-    <div class="card" id="toolbar" hidden>
+    <div id="tbHome"><div class="card noprint" id="toolbar" hidden>
       <div class="bar"><span class="lbl">品目</span><span id="grpChips" class="sug" style="margin:0"></span></div>
       <div class="bar" id="procWrap" style="margin-top:6px"><span class="lbl">工程</span><span id="procChips" class="sug" style="margin:0"></span><span class="sub" style="margin-left:8px">工程を選ぶと、その工程の全部の品目と 1 日の合計が出る（能力を入れると超えた日が赤、出勤日で 0 の日は「なし」）</span></div>
       <div class="bar" style="margin-top:8px">
         <span id="viewWrap"><span class="lbl">表示</span><span class="seg" id="viewSeg"><button data-v="day" aria-pressed="true">日ごと</button><button data-v="load" aria-pressed="false">工程ごとの計画</button><button data-v="work" aria-pressed="false">作業指示（印刷）</button><button data-v="month" aria-pressed="false">月別</button></span></span>
         <span id="orderWrap" hidden><span class="lbl" style="margin-left:10px">並び</span><span class="seg" id="orderSeg"><button data-o="item" aria-pressed="true">品目ごと</button><button data-o="proc" aria-pressed="false">工程ごと</button></span></span>
-        <span id="spanWrap"><span class="lbl" style="margin-left:10px">期間</span><span class="seg" id="spanSeg"><button data-s="near" aria-pressed="true">先月〜来月末</button><button data-s="all" aria-pressed="false">全部</button></span></span>
+        <span id="spanWrap"><span class="lbl" style="margin-left:10px">期間</span><span class="seg" id="spanSeg"><button data-s="near" aria-pressed="true" id="spanNear">先月〜3か月先</button><button data-s="all" aria-pressed="false">全部</button></span></span>
       </div>
       <div class="trial" id="trial"><span class="seg" id="srcSeg" hidden></span><span id="trialMsg"></span><span id="chgInfo"></span></div>
-    </div>
+    </div></div>
     <section id="tab-plan" hidden><div id="planBody"></div></section>
     <section id="tab-alloc" hidden><div id="allocBody"></div></section>
   </main>
@@ -258,7 +259,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261202c"></script>
+<script src="nouki_kaitou_core.js?v=20261202d"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -698,7 +699,7 @@ function kcalc(ri) { const { p, a, rc } = krow(ri); return NC.kanriCalc(S.FR.kan
 function span(dates) {
   const T = NC.todayIndex(dates, S.today);
   if (S.span === 'all') return [0, dates.length];
-  const t = S.today, endD = new Date(t.getFullYear(), t.getMonth() + 2, 0);
+  const t = S.today, endD = new Date(t.getFullYear(), t.getMonth() + 4, 0);   // 3 か月先の月末まで（12月なら3月末）
   let to = dates.findIndex(d => d > endD); if (to < 0) to = dates.length;
   const st = new Date(t.getFullYear(), t.getMonth() - 1, 1);   // 先月のはじめから
   let from = dates.findIndex(d => d >= st); if (from < 0) from = Math.max(0, T - 7);
@@ -724,6 +725,8 @@ const sgn = v => v > 0 ? `<span class="pos">+${fmt(v)}</span>` : v < 0 ? `<span 
 function dayCls(d) { const T0 = day0(S.today); return (NC.isOff(S.FR.hol, d) ? 'off ' : '') + (d.getTime() === T0.getTime() ? 'tod ' : ''); }
 function renderPlan() {
   const tab = !$('tab-alloc').hidden ? 'alloc' : 'plan';
+  $('tbHome').appendChild($('toolbar')); $('toolbar').classList.remove('inbody');   // 表を作り直す前に、絞り込みの欄を元の場所へ戻す
+  { const e = new Date(S.today.getFullYear(), S.today.getMonth() + 4, 0); $('spanNear').textContent = `先月〜${e.getMonth() + 1}月末`; }
   $('main').classList.add('wide');
   $('viewWrap').style.display = tab === 'plan' ? '' : 'none';
   $('trial').style.display = tab === 'plan' ? '' : 'none';
@@ -747,6 +750,14 @@ function renderPlan() {
     updChg(); syncRange();
   }
   $('allocBody').innerHTML = allocHtml(); syncRange();
+  placeToolbar(tab);
+}
+/* 絞り込み（品目・工程・表示・期間）は、それで絞る表のカードの中（見出しのすぐ下）に置く */
+function placeToolbar(tab) {
+  const card = document.querySelector(tab === 'alloc' ? '#allocBody > .card' : '#planBody > .card'); if (!card) return;
+  const hd = card.querySelector(':scope > .hd'), tb = $('toolbar');
+  tb.classList.add('inbody');
+  if (hd) hd.after(tb); else card.prepend(tb);
 }
 function inGrp(item) { return !S.grp || NC.itemGroup(item) === S.grp; }
 /* 遅れ・先行のある工程の知らせと、毎日の手順 */
@@ -1113,10 +1124,14 @@ $('reloadBtn').onclick = () => { if (Object.keys(S.edits).length && !confirm('�
 $('regenBtn').onclick = requestRegen;
 /* ---------- 左右の移動バーと、なぞった範囲の合計 ---------- */
 function wrapOf(el) { const sb = el.closest('.scrollbar'); return sb && sb.nextElementSibling && sb.nextElementSibling.classList.contains('kgwrap') ? sb.nextElementSibling : null; }
+const SCR = {};   // 表ごとの左右の位置（作り直しても同じ位置に戻す。最初は今日から）
 function syncRange() {
   document.querySelectorAll('.scrollbar .kgr').forEach(r => {
     const w = wrapOf(r); if (!w) return;
-    const set = () => { const m = w.scrollWidth - w.clientWidth; r.value = m > 0 ? Math.round(w.scrollLeft / m * 1000) : 0; };
+    const key = (w.closest('#allocBody') ? 'alloc' : 'plan:' + S.view) + ':' + S.span;
+    const set = () => { const m = w.scrollWidth - w.clientWidth; r.value = m > 0 ? Math.round(w.scrollLeft / m * 1000) : 0; SCR[key] = w.scrollLeft; };
+    if (SCR[key] != null) w.scrollLeft = SCR[key];
+    else { const t = w.querySelector('thead th.tod'); if (t) w.scrollLeft = Math.max(0, t.offsetLeft - fxRight(w) - 4); }
     set(); w.onscroll = set;
   });
 }
