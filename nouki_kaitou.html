@@ -81,7 +81,9 @@
   .grid tr.st td{font-weight:700} .grid tr.atp td{font-weight:700;color:var(--navy)}
   #sheet{position:fixed;inset:0;background:rgba(22,26,61,.35);display:none;align-items:flex-start;justify-content:center;padding:40px 16px;z-index:50;overflow:auto}
   #sheet.on{display:flex}
-  #sheet .card{max-width:980px;width:100%}
+  #sheet .card{max-width:980px;width:100%;max-height:calc(100vh - 80px);display:flex;flex-direction:column}
+  #sBody{overflow-y:scroll;flex:1;min-height:0;scrollbar-gutter:stable}   /* 明細が長いときは中だけ上下に動かす（スクロールバーをいつも出す） */
+  #sBody .scroll{overflow:visible} #sBody thead th{position:sticky;top:0;background:var(--surface);z-index:1;box-shadow:0 1px 0 var(--line)}
   #sheet h2{margin:0 0 6px;font-size:16px;color:var(--navy)}
   .hd{display:flex;justify-content:space-between;align-items:center;gap:10px}
   #msg{padding:16px 18px;color:var(--sub)}
@@ -94,6 +96,7 @@
   .kg td.rec input{color:var(--navy);font-weight:700;background:var(--cyan-soft)} .kg td.bad input{outline:2px solid var(--red)}
   #toolbar.inbody{box-shadow:none;border:0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);border-radius:0;padding:10px 0;margin:8px 0}
   .kg td.cntc input{width:100%;min-width:44px;border:1px solid #c9cfe6;border-radius:4px;text-align:right;font:inherit;padding:1px 3px;background:#fff} .kg td.cntc.chg input{background:#fff6d6}
+  .kg td.lk input{color:#8a90a8;cursor:not-allowed;background:repeating-linear-gradient(135deg,transparent 0 5px,rgba(0,0,0,.035) 5px 7px)}
   .chk{display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:var(--surface);border:1px solid var(--line);border-left:5px solid;border-radius:10px;padding:8px 12px;margin:10px 0}
   .chk.fac{border-left-color:#1f8a5b} .chk.sal{border-left-color:var(--navy)}
   .chk-h{font-weight:800;margin-right:4px} .chk-n{font-size:11px;color:var(--sub);flex-basis:100%}
@@ -787,7 +790,7 @@ function aheadHtml(K) {
   const list = K.rows.map((r, ri) => ({ r, ri })).filter(x => inGrp(x.r.item)).map(x => {
     const c = kcalc(x.ri); return { r: x.r, d: c.delay, rp: c.recPlan };
   }).filter(x => x.d);
-  const rule = `<div class="rule"><b>入力したら必ず「保存する」</b>（実績はその日の夜まで）。増減がある場合は<b>翌日以降の計画を変更</b>（過ぎた日の計画は触らない）</div>`;
+  const rule = `<div class="rule"><b>入力したら必ず「保存する」</b>（実績はその日の夜まで）。増減がある場合は<b>翌日以降の計画を変更</b>（今日と過ぎた日の計画・過ぎた日の実績は、しま模様のマスで変えられません）</div>`;
   return rule;
 }
 function gridHtml(K) {
@@ -808,7 +811,8 @@ function gridHtml(K) {
       const di = from + i, v = k === 'p' ? p[di] : a[di], key = ri + ':' + k + ':' + di;
       const st = k === 'a' ? NC.actState(K.dates[di], p[di], a[di], t) : '';
       const txt = v == null ? '' : v, rcl = k === 'p' && rc[di] ? ' rec' : '', tip = k === 'p' && rc[di] ? ` title="${v}台のうち挽回 ${rc[di]}"` : '';
-      return `<td class="${dayCls(K.dates[di])}${st}${rcl}${key in S.edits ? ' chg' : ''}"${tip}><input inputmode="numeric" data-k="${key}" value="${txt}"></td>`;
+      const lk = isLocked(k, K.dates[di]);
+      return `<td class="${dayCls(K.dates[di])}${st}${rcl}${key in S.edits ? ' chg' : ''}${lk ? ' lk' : ''}"${lk ? ` title="${k === 'p' ? '今日と過ぎた日の計画は変えられません（翌日以降の計画を直す）' : '過ぎた日の実績は変えられません（実績はその日の夜まで）'}"` : tip}><input inputmode="numeric" data-k="${key}" value="${txt}"${lk ? ' readonly tabindex="-1"' : ''}></td>`;
     };
     body += `<tr class="pl${ng}"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.note)}">${esc(r.proc)}</td><td class="fx f3">計画</td>` +
       `<td class="fx f4" id="ld-${ri}">${fmt(c.land)}</td><td class="fx f5" id="nx-${ri}">${c.next ? fmt(c.next) : ''}</td><td class="fx f6" id="rp-${ri}">${recCell(c)}</td>${ds.map((d, i) => cell('p', i)).join('')}</tr>`;
@@ -1047,9 +1051,16 @@ function onCap(inp) {
   const K = S.FR.kanri; K.dates.forEach((d, di) => updProcTotal(proc, di));
   updChg();
 }
+/* 今日と過ぎた日の計画、過ぎた日の実績は変えられない（URL に ?unlock を付けたときだけ直せる。直しは管理者が） */
+const UNLOCK = typeof location !== "undefined" && /[?&]unlock\b/.test(location.search);
+function isLocked(k, d) {
+  if (UNLOCK) return false;
+  const t0 = day0(S.today).getTime();
+  return k === 'p' ? d.getTime() <= t0 : d.getTime() < t0;
+}
 function onEdit(e) {
   if (e.target.dataset && e.target.dataset.cap != null) return onCap(e.target);
-  const inp = e.target.closest('input[data-k]'); if (!inp) return;
+  const inp = e.target.closest('input[data-k]'); if (!inp || inp.readOnly) return;
   const key = inp.dataset.k, [ri, k, di] = key.split(':'), r = S.FR.kanri.rows[+ri];
   const raw = inp.value.normalize('NFKC').trim();
   if (k === 'p') {
