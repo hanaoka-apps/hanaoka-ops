@@ -184,8 +184,8 @@
   .ws thead th{background:var(--navy);color:#fff;font-size:14px;text-align:center}
   .ws thead th.off{background:#8a90a8}
   .ws td.pr{background:#eef0ff;font-weight:800;font-size:15px;width:110px;vertical-align:middle}
-  .ws .wl{display:flex;align-items:center;gap:6px;margin:2px 0;font-size:14px}
-  .ws .wl b{min-width:58px} .ws .wl .q{font-weight:800;font-size:16px;min-width:34px;text-align:right}
+  .ws .wl{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;margin:3px 0;font-size:14px;padding-bottom:3px;border-bottom:1px dotted #d4d8e6} .ws .wl:last-child{border-bottom:0}
+  .ws .wl b{flex-basis:100%;font-size:12.5px;color:#333} .ws .wl .q{font-weight:800;font-size:16px;min-width:34px;text-align:right}
   .ws .box{display:inline-block;width:46px;height:20px;border:1px solid #555;border-radius:3px;margin-left:auto}
   .ws td.none{color:#b3b8cb;text-align:center;vertical-align:middle}
   .wsHead{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:8px}
@@ -768,9 +768,10 @@ function renderPlan() {
 /* 絞り込み（品目・工程・表示・期間）は、それで絞る表のカードの中（見出しのすぐ下）に置く */
 function placeToolbar(tab) {
   const card = document.querySelector(tab === 'alloc' ? '#allocBody > .card' : '#planBody > .card'); if (!card) return;
-  const hd = card.querySelector(':scope > .hd'), tb = $('toolbar');
+  const sb = card.querySelector('.scrollbar'), hd = card.querySelector(':scope > .hd'), tb = $('toolbar');
   tb.classList.add('inbody');
-  if (hd) hd.after(tb); else card.prepend(tb);
+  if (sb) sb.before(tb); else if (hd) hd.after(tb); else card.prepend(tb);   // 表のすぐ上（移動バーの上）に置く
+  syncRange();
 }
 function inGrp(item) { return !S.grp || NC.itemGroup(item) === S.grp; }
 /* 遅れ・先行のある工程の知らせと、毎日の手順 */
@@ -881,7 +882,14 @@ function weekDays() {
 function workHtml(K) {
   const days = weekDays(), idx = {}; K.dates.forEach((d, i) => idx[NC.isoDay(d)] = i);
   if (!days.length) return '<div class="card sub">この週は出勤日がありません</div>';
-  const head = `<tr><th style="width:110px">工程</th><th style="width:120px">遅れ分<br><small>空いている日に</small></th>${days.map(d => `<th>${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）</th>`).join('')}</tr>`;
+  /* 2 週間を 1 週ずつ 2 段の表にする（1 段に 12 日並べると字が重なる） */
+  const weeks = []; days.forEach(d => { const k = NC.isoDay(new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7))); let w = weeks.find(x => x.k === k); if (!w) weeks.push(w = { k, days: [] }); w.days.push(d); });
+  const tables = weeks.map((wk, wi) => wsTable(K, wk.days, idx, wi === 0)).join('');
+  const a = days[0], b = days[days.length - 1];
+  return wsWrap(K, a, b, tables);
+}
+function wsTable(K, days, idx, withLate) {
+  const head = `<tr><th style="width:110px">工程</th>${withLate ? '<th style="width:120px">遅れ分<br><small>空いている日に</small></th>' : '<th style="width:120px"></th>'}${days.map(d => `<th class="${NC.isOff(S.FR.hol, d) ? 'off' : ''}">${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）</th>`).join('')}</tr>`;
   let body = '';
   procList(K).forEach(pr => {
     const rows = K.rows.map((r, ri) => ({ r, ri })).filter(x => x.r.proc === pr && inGrp(x.r.item));
@@ -891,10 +899,12 @@ function workHtml(K) {
       return ls.length ? `<td>${ls.map(x => `<div class="wl"><b>${esc(dn(x.item))}</b><span class="q">${fmt(x.q)}</span><span class="box" title="できた数を書く"></span></div>`).join('')}</td>` : '<td class="none">—</td>';
     });
     const late = rows.map(x => { const c = kcalc(x.ri); return { item: x.r.item, d: Math.min(0, c.delay + c.recPlan) }; }).filter(x => x.d < 0);   // 挽回を入れた分は日のマスに出るので、まだ挽回の計画が無い分だけ
-    const lateTd = late.length ? `<td>${late.map(x => `<div class="wl"><b>${esc(dn(x.item))}</b><span class="q">${fmt(-x.d)}</span><span class="box" title="できた数を書く"></span></div>`).join('')}</td>` : '<td class="none">—</td>';
+    const lateTd = !withLate ? '<td class="none"></td>' : late.length ? `<td>${late.map(x => `<div class="wl"><b>${esc(dn(x.item))}</b><span class="q">${fmt(-x.d)}</span><span class="box" title="できた数を書く"></span></div>`).join('')}</td>` : '<td class="none">—</td>';
     body += `<tr><td class="pr">${esc(pr)}</td>${lateTd}${cells.join('')}</tr>`;
   });
-  const a = days[0], b = days[days.length - 1];
+  return `<table class="ws" style="margin-bottom:10px"><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+function wsWrap(K, a, b, tables) {
   return `<div class="card noprint"><div class="bar">
       <button class="btn ghost" data-wk="-1">◀ 前の週</button><button class="btn ghost" data-wk="0">今週</button><button class="btn ghost" data-wk="1">次の週 ▶</button>
       <button class="btn" id="printBtn" style="margin-left:auto">🖨 印刷（A3 横）</button></div>
@@ -902,7 +912,7 @@ function workHtml(K) {
     <div class="card" id="printArea">
       <div class="wsHead"><h2>作業指示　${a.getMonth() + 1}/${a.getDate()}（${WD[a.getDay()]}）〜 ${b.getMonth() + 1}/${b.getDate()}（${WD[b.getDay()]}）${S.grp ? '　' + esc(S.grp) : ''}</h2>
         <span class="sub">外作フレーム　工程ごとに、どの品目を何枚やるか（数字＝やる枚数、□＝できた数を書く）　印刷 ${S.today.getMonth() + 1}/${S.today.getDate()}</span></div>
-      <table class="ws"><thead>${head}</thead><tbody>${body}</tbody></table>
+      ${tables}
     </div>`;
 }
 function monthHtml(K) {
@@ -1164,10 +1174,11 @@ function syncRange() {
   document.querySelectorAll('.scrollbar .kgr').forEach(r => {
     const w = wrapOf(r); if (!w) return;
     const key = (w.closest('#allocBody') ? 'alloc' : 'plan:' + S.view) + ':' + S.span;
-    const set = () => { const m = w.scrollWidth - w.clientWidth; r.value = m > 0 ? Math.round(w.scrollLeft / m * 1000) : 0; SCR[key] = w.scrollLeft; };
+    const show = () => { const m = w.scrollWidth - w.clientWidth; r.value = m > 0 ? Math.round(w.scrollLeft / m * 1000) : 0; };
+    if (!w.clientWidth) return;                       // 隠れているタブの表は、見えたときにやる（位置が測れない）
     if (SCR[key] != null) w.scrollLeft = SCR[key];
     else { const t = w.querySelector('thead th.tod'); if (t) w.scrollLeft = Math.max(0, t.offsetLeft - fxRight(w) - 4); }
-    set(); w.onscroll = set;
+    show(); w.onscroll = () => { show(); SCR[key] = w.scrollLeft; };
   });
 }
 document.addEventListener('input', e => {
