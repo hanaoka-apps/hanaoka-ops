@@ -381,6 +381,32 @@
     for (var j = N - 1; j >= T; j--) { mn = Math.min(mn, bal[j]); atp[j] = Math.max(0, mn); }
     return (cache[code] = { inF: inF, outF: outF, bal: bal, atp: atp });
   }
+  /* 次に入る予定（今日から先でいちばん早い入り）。{ date, qty, kinds:[確定手配/未確定手配/生産計画], late: 遅れている確定手配の数 } か null */
+  var IN_LAB = { conf: '確定手配', unc: '未確定手配', plan: '生産計画' };
+  function plNextIn(PL, code) {
+    var r = PL.items[code]; if (!r) return null;
+    var T = PL.today, by = {}, late = 0;
+    r.ev.forEach(function (e) {
+      var i = e[0], t = e[1], q = e[2], x = e[3] || {};
+      if (!IN_LAB[t]) return;
+      if (t === 'plan') q = Math.max(0, q - (x.done || 0));
+      if (!(q > 0)) return;
+      if (t === 'conf' && x.late && i < T) { late += q; return; }
+      if (i < T) return;
+      var b = by[i] || (by[i] = { qty: 0, kinds: [] });
+      b.qty += q; if (b.kinds.indexOf(IN_LAB[t]) < 0) b.kinds.push(IN_LAB[t]);
+    });
+    var ks = Object.keys(by).map(Number).sort(function (a, b) { return a - b; });
+    if (!ks.length) return late ? { date: null, qty: 0, kinds: [], late: late } : null;
+    return { date: fromIso(PL.dates[ks[0]]), qty: by[ks[0]].qty, kinds: by[ks[0]].kinds, late: late };
+  }
+  /* フレーム：次に全周ゴムが完成して使えるようになる日（今日から先） */
+  function frameNextIn(FR, name, today) {
+    var f = FR.frames[name]; if (!f) return null;
+    var T = todayIndex(FR.dates, today), av = f.avail || f.make;
+    for (var i = T; i < FR.dates.length; i++) if (av[i] > 0) return { date: FR.dates[i], qty: av[i], kinds: ['工場の計画（全周ゴムの翌日）'], late: 0 };
+    return null;
+  }
   function plEarliest(PL, code, need, cache) {
     var c = plCalc(PL, code, cache);
     if (!c) return null;
@@ -463,7 +489,7 @@
     var x = frameInfo(FR, fn, today), need = qty * per;
     return { kind: 'frame', label: 'フレーム ' + fn, frame: fn, code: code, per: per, need: need,
              avail: x.avail, units: x.avail == null ? null : Math.floor(Math.max(0, x.avail) / per),
-             when: frameEarliest(FR, fn, need, today), noStock: x.noStock, src: 'Excel',
+             when: frameEarliest(FR, fn, need, today), noStock: x.noStock, src: 'Excel', nextIn: frameNextIn(FR, fn, today),
              orders: FR.orders.filter(function (o) { return o.frame === fn; }) };
   }
   function plPart(PL, code, per, kind, qty, cache) {
@@ -471,7 +497,7 @@
     var avail = c ? c.atp[PL.today] : null;
     return { kind: kind, label: (KLAB[kind] || kind) + ' ' + (it.name || code), code: code, per: per, need: need,
              avail: avail, units: avail == null ? null : Math.floor(Math.max(0, avail) / per),
-             when: plEarliest(PL, code, need, cache), src: 'FUJIN', orders: plOrders(PL, code),
+             when: plEarliest(PL, code, need, cache), src: 'FUJIN', orders: plOrders(PL, code), nextIn: plNextIn(PL, code),
              /* ハンドルをメッキ品で見ているとき：今の在庫の内訳（メッキ品＋FullASSY のまま残っている分） */
              stockNote: it.stockAssy ? '今の在庫 ' + (it.stockPlating || 0) + '（メッキ品）＋' + it.stockAssy + '（FullASSY のまま）' : '' };
   }
