@@ -285,6 +285,7 @@
       kind: 'frame_kanri', version: 1, savedAt: meta && meta.savedAt || null, savedBy: meta && meta.savedBy || null,
       from: iso[0], to: iso[iso.length - 1],
       rows: kanri.rows.map(function (r) { return { item: r.item, proc: r.proc, note: r.note || '', plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act) }; }),
+      caps: (meta && meta.caps) || kanri.caps || {},          // 工程ごとの 1 日の能力（例 { スポット: 100 }）
       log: (meta && meta.log) || []
     };
   }
@@ -298,7 +299,7 @@
       if (items.indexOf(r.item) < 0) items.push(r.item);
       return { item: r.item, proc: r.proc, note: r.note || '', plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
     });
-    return { dates: dates, rows: rows, items: items };
+    return { dates: dates, rows: rows, items: items, caps: js.caps || {} };
   }
 
   /* 実績のマスの状態：'miss'＝計画があるのに昨日までに入っていない、'short'＝計画より少ない、'' */
