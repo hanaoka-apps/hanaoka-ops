@@ -128,6 +128,7 @@ def main():
             continue
         master[c] = {
             "name": nk(g(r, "品目名")), "big": nk(g(r, "大分類名")), "gyomu": g(r, "業務納期確認名"),
+            "idx": nk(g(r, "品目名索引")).replace(" ", ""),   # 索引（例 Hメッキ＝ハンドル・袖・支柱のメッキ品。2026-12-02 栗原さん）
             "safety": sf(g(r, "安全在庫数")), "plan_flag": g(r, "生産計画区分名"),
             # 使用禁止日が先の日付（例 2026/12/31。v27 への切り替えで旧型式に入っている）なら、その日まではまだ使える
             "banned": bool(pd(g(r, "使用禁止日"))) and pd(g(r, "使用禁止日")) <= today, "lt": sf(g(r, "累積ﾘｰﾄﾞﾀｲﾑ", "累積リードタイム")),
@@ -272,12 +273,32 @@ def main():
             if parts:
                 models[pa] = parts
 
-    # ---- ハンドルは FullASSY の 1 つ下の「メッキ」で見る（2026-12-02 尚さん指示）
+    # ---- ハンドルは部材（メッキ品）で見る（2026-12-02 尚さん指示・栗原さん確認）
     #   工場はハンドルを完成（FullASSY）では在庫せず、メッキ品などの部材で持ち、出荷のときに組み立てる。
-    #   なので型式の部品のハンドルは、FullASSY の子のうち名称に「メッキ」を含む品目に置きかえる（取数は掛け合わせ）。
-    #   メッキ品の「出」は、FullASSY を通り越して型式（親の親）の計画・手配・受注から数える（FullASSY には計画・在庫を持たない前提）。
-    #   ステンレスなどメッキの無いハンドル（SA・SL）は、FullASSY の子の「ハンドル」本体（銘板・ネジ・リベット以外）で見る。
-    #   名称に FullASSY が無いハンドル（もともと部材のもの）はそのまま。
+    #   対象は品目マスタの索引が「Hメッキ」の品目（「＊＊＊/＊＊＊-＊＊ﾊﾝﾄﾞﾙ/ﾒｯｷ」、＊＊-P・上部袖・支柱も同じ）。
+    #   型式の構成を下までたどり（フレームの下は見ない）、Hメッキ の品目を取数を掛け合わせて部品にする。
+    #   途中の組立品（FullASSY など）は「通り道」として、メッキ品の出は型式（など通り道の外の親）から数え、
+    #   通り道の組立品に残っている在庫は、中のメッキ品の数に直して足す。
+    #   Hメッキ が無い型式（ステンレスの SA・SL など）は、FullASSY の子の「ハンドル」本体で見る。それも無ければ今までどおり。
+    def is_hm(c):
+        return master.get(c, {}).get("idx", "") == "Hメッキ"
+
+    def find_hm(c, mul=1.0, depth=0, path=()):
+        out = {}
+        if depth > 5:
+            return out
+        for ch, q in bom.get(c, {}).items():
+            if ch in frames or master.get(ch, {}).get("banned"):
+                continue
+            if is_hm(ch):
+                per0, p0 = out.get(ch, (0.0, set()))
+                out[ch] = (per0 + mul * q, p0 | set(path))
+            else:
+                for k, (per, pth) in find_hm(ch, mul * q, depth + 1, path + (ch,)).items():
+                    per0, p0 = out.get(k, (0.0, set()))
+                    out[k] = (per0 + per, p0 | pth)
+        return out
+
     def plating_of_handle(h):
         if "FULLASSY" not in master.get(h, {}).get("name", "").replace(" ", "").upper():
             return None, None
@@ -291,29 +312,48 @@ def main():
                 return ch, q
         return None, None
 
-    via_assy = defaultdict(dict)      # メッキ品 → { FullASSY: メッキの取数 }
+    through = defaultdict(set)        # メッキ品 → 通り道の組立品（FullASSY など）
     for pa, parts in models.items():
+        hm = find_hm(pa)
+        hm_paths = set().union(*[p for _, p in hm.values()]) if hm else set()
         new = []
         for ch, per, k in parts:
             if k == "handle":
-                pc, q = plating_of_handle(ch)
-                if pc:
-                    via_assy[pc][ch] = q
-                    new.append((pc, per * q, "handle"))
-                    continue
+                if is_hm(ch) or ch in hm_paths:
+                    continue                      # Hメッキ の品目に置きかえる（下で足す）
+                if not hm:
+                    pc, q = plating_of_handle(ch)  # ステンレスなど
+                    if pc:
+                        through[pc].add(ch)
+                        new.append((pc, per * q, "handle"))
+                        continue
             new.append((ch, per, k))
+        for c, (per, pth) in hm.items():
+            through[c] |= pth
+            new.append((c, per, "handle"))
         models[pa] = new
 
     def demand_parents(c):
-        """出を数える親 { 親: 取数 }。FullASSY を通るメッキ品は、FullASSY の親（型式）まで上がる"""
-        out = {}
-        for pa, per in parents_of.get(c, {}).items():
-            if pa in via_assy.get(c, {}):
-                for gpa, per2 in parents_of.get(pa, {}).items():
-                    out[gpa] = out.get(gpa, 0) + per2 * per
-            else:
-                out[pa] = out.get(pa, 0) + per
+        """出を数える親 { 親: 取数 }。通り道の組立品は通り越して、その親（型式など）まで上がる"""
+        out, thr = {}, through.get(c, set())
+
+        def up(x, mul, depth):
+            for pa, per in parents_of.get(x, {}).items():
+                if pa in thr and depth < 6:
+                    up(pa, mul * per, depth + 1)
+                else:
+                    out[pa] = out.get(pa, 0) + mul * per
+        up(c, 1.0, 0)
         return out
+
+    def contained(a, c, depth=0):
+        """組立品 a の 1 個に、メッキ品 c が何個入っているか"""
+        if depth > 6:
+            return 0.0
+        n = 0.0
+        for ch, q in bom.get(a, {}).items():
+            n += q if ch == c else q * contained(ch, c, depth + 1)
+        return n
     products = {c for c, m in master.items() if m["plan_flag"] == "行う" and not m["banned"]
                 and c not in frames and c not in handles_all
                 and any(start <= p["d"] <= end for p in plans.get(c, []))}
@@ -472,14 +512,14 @@ def main():
             "planned": m["plan_flag"] == "行う", "noPlan14": m["plan_flag"] == "行う" and not upcoming,
             "late": late, "ev": ev, "parents": len(demand_parents(c)),
         }
-        if c in via_assy:
-            rec["assy"] = sorted(via_assy[c])          # このメッキ品を使う FullASSY（画面の説明用）
-            # FullASSY で残っている在庫も、メッキ品に戻して足す（FullASSY 1 個＝メッキ品 取数分）
+        if through.get(c):
+            rec["assy"] = sorted(through[c])          # このメッキ品を中に持つ組立品（画面の説明用）
+            # 組立品（FullASSY など）のまま残っている在庫も、中のメッキ品の数に直して足す
             extra = 0.0
-            for fa, q in via_assy[c].items():
+            for fa in through[c]:
                 fs = stock.get(master.get(fa, {}).get("name", ""), 0.0)
                 if fs > 0:
-                    extra += fs / (q or 1)
+                    extra += fs * contained(fa, c)
             rec["stockPlating"] = rec["stock"]
             rec["stockAssy"] = extra
             rec["stock"] = rec["stock"] + extra
