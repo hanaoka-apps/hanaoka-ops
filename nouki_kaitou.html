@@ -118,7 +118,9 @@
   .kg .f3{left:172px;min-width:38px;max-width:38px;text-align:center;font-size:11px}
   .kg .f4{left:210px;min-width:60px;max-width:60px;text-align:right}
   .kg .f5{left:270px;min-width:60px;max-width:60px;text-align:right}
-  .kg .f2w{left:76px;min-width:314px;max-width:314px;border-right:3px solid var(--navy)}
+  .kg .f2w{left:76px;min-width:214px;max-width:214px}
+  .kg .fsum{left:290px;min-width:100px;max-width:100px;border-right:3px solid var(--navy);text-align:right!important;font-weight:700}
+  .kg td.fsum .clk{cursor:pointer;color:var(--navy);text-decoration:underline dotted}
   .kg .f6{left:330px;min-width:92px;max-width:92px;white-space:nowrap;text-align:right;border-right:3px solid var(--navy)}
   .kg tr.pl td{border-top:1px solid var(--line-strong)}
   .kg tr.ac td.fx{background:#fbf6dd} .kg tr.ac .f1{color:var(--sub);font-weight:600}
@@ -632,6 +634,13 @@ function showShips(p, keepSort) {
   openSheet(`出荷実績：${p.label}`, `<div class="sub">${p.ships.length}件・フレーム 計 ${fmt(sum)}枚（SMILE の出荷明細から）。見出しを押すと並び替えます。</div>
     <div class="scroll"><table><thead><tr>${sortHead(SCOLS)}</tr></thead><tbody>${rows || '<tr><td colspan="8" class="sub">この日の出荷実績の明細がありません（出荷実績の明細が無い日です）</td></tr>'}</tbody></table></div>`);
 }
+/* 完成（全周ゴム）の日ごと（今日から） */
+function showMake(fn) {
+  const F = S.FR, f = F.frames[fn], t0 = day0(S.today); let tot = 0;
+  const rows = F.dates.map((d, i) => [d, f.make[i] || 0]).filter(([d, v]) => d >= t0 && v).map(([d, v]) => { tot += v; return `<tr><td>${md(d)}</td><td class="n">${fmt(v)}</td><td>${d.getTime() === t0.getTime() ? '今日' : ''}</td></tr>`; }).join('');
+  openSheet(`完成（全周ゴム）：${fn}`, `<div class="sub">今日から先の全周ゴムの計画（今日に実績があれば実績）。合計 ${fmt(tot)}枚。出荷に使えるのは翌日から。先に作った分は計画から引いています。</div>
+    <div class="scroll"><table><thead><tr><th>日</th><th class="n">枚数</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="sub">計画がありません</td></tr>'}</tbody></table></div>`);
+}
 function openSheet(t, h) { $('sTitle').textContent = t; $('sBody').innerHTML = h; $('sheet').classList.add('on'); }
 
 /* ---------- ハンドル・キャスターの日ごと（小さい画面で開く）。フレームは③引き当てへ ---------- */
@@ -921,11 +930,16 @@ function allocHtml() {
   const frames = F.frameOrder.filter(f => !S.grp || NC.frameInGroup(f, S.grp));
   if (!frames.length) return '<div class="card sub">この品目のフレームはありません</div>';
   const showAfter = S.span === 'all' && frames.some(f => F.frames[f].after);
-  const head = `<tr><th class="fx f1">フレーム</th><th class="fx f2w">項目</th>${ds.map(d => `<th class="${dayCls(d)}">${mdS(d)}<br>${WD[d.getDay()]}</th>`).join('')}${showAfter ? `<th>${esc(F.frames[frames[0]].after ? F.frames[frames[0]].after.label : '')}</th>` : ''}</tr>`;
+  const head = `<tr><th class="fx f1">フレーム</th><th class="fx f2w">項目</th><th class="fx fsum" title="完成＝今日から先の全周ゴム（計画・実績）。注残＝全部（期限切れ・表の後も含む）。出荷実績＝表の期間">合計</th>${ds.map(d => `<th class="${dayCls(d)}">${mdS(d)}<br>${WD[d.getDay()]}</th>`).join('')}${showAfter ? `<th>${esc(F.frames[frames[0]].after ? F.frames[frames[0]].after.label : '')}</th>` : ''}</tr>`;
   let body = '';
   frames.forEach(fn => {
     const f = F.frames[fn], late = lateOrders(fn).length, sh = NC.frameShort(F, fn, S.today);
-    const sl = a => a.slice(from, to);
+    const sl = a => a.slice(from, to), T = Math.max(0, F.dates.findIndex(d => d.getTime() >= t0));
+    const mkSum = f.make.slice(T).reduce((a, v) => a + (v || 0), 0), shSum = sl(f.used).reduce((a, v) => a + (v || 0), 0);
+    const odSum = F.orders.filter(o => o.frame === fn).reduce((a, o) => a + (o.need != null ? o.need : o.qty * o.per), 0);
+    const sums = [mkSum ? `<span class="clk" data-mk="${esc(fn)}" title="今日から先の全周ゴム。クリックで日ごと">${fmt(mkSum)}</span>` : '',
+      '', shSum ? `<span class="clk" data-sa="${esc(fn)}" title="表の期間の出荷実績。クリックで明細">${fmt(shSum)}</span>` : '',
+      odSum ? `<span class="clk" data-fo="${esc(fn)}" title="注残の合計（期限切れ・表の後も含む）。クリックで明細">${fmt(odSum)}</span>` : '', '', ''];
     const rows = [
       ['＋完成（全周ゴム）', sl(f.make), '', null],
       ['＋使える（完成の翌日）', sl(f.avail || f.make), '', null],
@@ -934,9 +948,9 @@ function allocHtml() {
       ['＝見込み在庫', sl(f.stock), 'stk', f.after ? f.after.stock : null],
       ['新規で出せる枚数', sl(f.atp), 'atp', f.after ? f.after.atp : null]];
     rows.forEach(([l, vals, k, aft], ri) => {
-      const lab = ri === 0 ? `<td class="fx f1" rowspan="5" id="fr-${esc(fn)}" style="vertical-align:top"><span class="clk" data-fo="${esc(fn)}" style="cursor:pointer;text-decoration:underline dotted">${esc(fn)}</span>
+      const lab = ri === 0 ? `<td class="fx f1" rowspan="${rows.length}" id="fr-${esc(fn)}" style="vertical-align:top"><b>${esc(fn)}</b>
           <div class="sub" style="font-weight:400;font-size:10.5px;line-height:1.4;margin-top:2px">起点 ${f.start ? mdS(f.start) : '—'}<br>在庫 ${f.stock0 == null ? '未入力' : fmt(f.stock0)}${late ? `<br><span style="color:var(--red-ink);font-weight:700">期限切れ ${late}件</span>` : ''}</div></td>` : '';
-      body += `<tr class="${k}${ri === 0 ? ' blk' : ''}">${lab}<td class="fx f2w">${l}</td>` + vals.map((v, i) => {
+      body += `<tr class="${k}${ri === 0 ? ' blk' : ''}">${lab}<td class="fx f2w">${l}</td><td class="fx fsum">${sums[ri]}</td>` + vals.map((v, i) => {
         const d = ds[i]; let cls = 'c ' + dayCls(d), attr = '';
         if (k === 'ord' && v > 0) { cls += ' clk' + (d < t0 ? ' late' : ''); attr = ` data-od="${esc(fn)}|${iso(d)}" title="クリックで明細"`; }
         if (k === 'shp' && v > 0) { cls += ' clk'; attr = ` data-sd="${esc(fn)}|${iso(d)}" title="クリックで明細"`; }
@@ -1070,11 +1084,17 @@ $('planBody').addEventListener('keydown', e => {
   }
   if (nx) { e.preventDefault(); nx.focus(); nx.select(); nx.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
 });
+$('planCheck').onclick = e => $('allocBody').onclick(e);
 $('allocBody').onclick = e => {
   const c = e.target.closest('[data-od]'), f = e.target.closest('[data-fo]');
   if (c) { const [fn, d] = c.dataset.od.split('|'); const list = S.FR.orders.filter(o => o.frame === fn && iso(o.ship) === d);
     showOrders({ label: `${fn}・${d.slice(5).replace('-', '/')} 出荷予定${d < iso(S.today) ? '（期限切れ）' : ''}`, orders: list }); }
   if (f) { const fn = f.dataset.fo; showOrders({ label: 'フレーム ' + fn, orders: S.FR.orders.filter(o => o.frame === fn) }); }
+  const mk = e.target.closest('[data-mk]');
+  if (mk) showMake(mk.dataset.mk);
+  const sa = e.target.closest('[data-sa]');
+  if (sa) { const fn = sa.dataset.sa, [a, b] = span(S.FR.dates), d0 = S.FR.dates[a], d1 = S.FR.dates[b - 1];
+    showShips({ label: `${fn}・表の期間`, ships: (S.FR.ships || []).filter(o => o.frame === fn && o.ship && o.ship >= d0 && o.ship <= d1) }); }
   const lt = e.target.closest('[data-late]');
   if (lt) { const fn = lt.dataset.late; showOrders({ label: `${fn}・出荷予定日を過ぎた注残`, orders: lateOrders(fn) }); }
   const sd = e.target.closest('[data-sd]');
