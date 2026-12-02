@@ -302,7 +302,31 @@
       if (items.indexOf(r.item) < 0) items.push(r.item);
       return { item: r.item, proc: r.proc, note: r.note || '', plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
     });
+    rows = alignProcs(rows, dates.length);
     return { dates: dates, rows: rows, items: items, caps: js.caps || {}, counts: js.counts || {} };
+  }
+  /* PROCS_OF の機種：入力が1つもない余分な工程の行は外し、足りない工程の行は空で足して、FUJINの並びにする。入力のある余分な行は残す（消さない） */
+  function alignProcs(rows, n) {
+    var empty = function (r) { var z = function (a) { return (a || []).every(function (v) { return v == null || v === 0; }); }; return z(r.plan) && z(r.rec) && z(r.act); };
+    var out = [], placed = {};
+    rows.forEach(function (r) {
+      var spec = PROCS_OF[r.item];
+      if (!spec) { out.push(r); return; }
+      if (placed[r.item]) return;
+      placed[r.item] = 1;
+      var mine = rows.filter(function (x) { return x.item === r.item && (spec.indexOf(x.proc) >= 0 || !empty(x)); });
+      spec.forEach(function (pr) {
+        if (!mine.some(function (x) { return x.proc === pr; })) mine.push({ item: r.item, proc: pr, note: '', plan: new Array(n).fill(null), rec: new Array(n).fill(null), act: new Array(n).fill(null) });
+      });
+      var ix = function (x) { var k = spec.indexOf(x.proc); return k < 0 ? 99 : k; };
+      mine.map(function (x, i) { return [x, i]; }).sort(function (a, b) { return ix(a[0]) - ix(b[0]) || a[1] - b[1]; }).forEach(function (a) { out.push(a[0]); });
+    });
+    /* 行がまだ1つも無い機種（SMトレーなど）も、工程の行を足す */
+    Object.keys(PROCS_OF).forEach(function (it) {
+      if (placed[it] || !rows.length) return;
+      PROCS_OF[it].forEach(function (pr) { out.push({ item: it, proc: pr, note: '', plan: new Array(n).fill(null), rec: new Array(n).fill(null), act: new Array(n).fill(null) }); });
+    });
+    return out;
   }
 
   /* 実績のマスの状態：'miss'＝計画があるのに昨日までに入っていない、'short'＝計画より少ない、'' */
@@ -406,7 +430,7 @@
   function frameNextIn(FR, name, today) {
     var f = FR.frames[name]; if (!f) return null;
     var T = todayIndex(FR.dates, today), av = f.avail || f.make;
-    for (var i = T; i < FR.dates.length; i++) if (av[i] > 0) return { date: FR.dates[i], qty: av[i], kinds: ['工場の計画（全周ゴムの翌日）'], late: 0 };
+    for (var i = T; i < FR.dates.length; i++) if (av[i] > 0) return { date: FR.dates[i], qty: av[i], kinds: ['工場の計画（' + finalProcOf(name) + 'の翌日）'], late: 0 };
     return null;
   }
   function plEarliest(PL, code, need, cache) {
@@ -517,6 +541,17 @@
      新規で出せる枚数 ＝ その日から先で見込み在庫がいちばん少ないところ
      ============================================================ */
   var FRAME_ITEM_OF = { DL: 'DX' };          // 引き当てのフレーム名 → 管理表の品目名（違うものだけ）
+  /* 機種ごとの工程（FUJINの品目手順マスタ・構成マスタに合わせる。2026/12/2 花岡専務）。ここに書いた機種だけ、管理表の行をこの並びにそろえる。
+     SA：絞り→袖穴→スポット→全周ゴム ／ SL：絞り→袖穴→裾切り→スポット（全周ゴムなし）／ SMトレー：絞り→袖穴→スポット（裾切り・全周ゴムなし）。
+     この3機種にメッキは無い。コーナーカットは計画で見ない */
+  var PROCS_OF = {
+    SA: ['絞り', '袖穴', 'スポット', '全周ゴム'],
+    SL: ['絞り', '袖穴', '裾切り', 'スポット'],
+    'SMトレー': ['絞り', '袖穴', 'スポット']
+  };
+  /* 「完成」とする最後の工程。指定がなければ全周ゴム */
+  function finalProc(item) { var l = PROCS_OF[item]; return l ? l[l.length - 1] : '全周ゴム'; }
+  function finalProcOf(frameName) { return finalProc(FRAME_ITEM_OF[frameName] || frameName); }
   function frameOfCode(code) {
     var c = String(code || '').trim().replace(/V$/i, '');
     return FRAME_CODES[c] || null;
@@ -641,7 +676,7 @@
       var name = fl.name, item = FRAME_ITEM_OF[name] || name;
       var mk = new Array(N).fill(0), used = new Array(N).fill(0), ord = new Array(N).fill(0), ordAfter = 0, late = 0, ahead = 0;
       kanri.rows.forEach(function (r) {
-        if (r.item !== item || r.proc !== '全周ゴム') return;
+        if (r.item !== item || r.proc !== finalProc(item)) return;
         for (var i = 0; i < N; i++) { var a = r.act[i], p = r.plan[i]; mk[i] += i < T ? (a || 0) : (a != null ? a : (p || 0)); }
         /* 先に作った分（昨日までの実績−計画が＋）は、先の計画からその分を引く。
            工場は計画を触らない運用（遅れも先行も実績だけで直す）なので、引かないと二重に数える。遅れ（−）は足さない（作るまで数えない） */
@@ -829,5 +864,5 @@
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
            kanriCalc: kanriCalc, actState: actState, holidaysFromEvents: holidaysFromEvents, parsePlanCell: parsePlanCell, planText: planText, kanriToJson: kanriToJson, kanriFromJson: kanriFromJson,
            parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
-           FRAME_CODES: FRAME_CODES, KLAB: KLAB };
+           FRAME_CODES: FRAME_CODES, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs };
 });

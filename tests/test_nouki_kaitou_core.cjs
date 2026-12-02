@@ -305,3 +305,26 @@ assert.equal(D2.ships.find(x => x.model === 'DAT2').need, 8);
   assert.ok(C.isOff(h, new Date(2027, 0, 1)) && C.isOff(h, new Date(2027, 0, 3)) && !C.isOff(h, new Date(2027, 0, 4)));
 }
 console.log('ok2');
+
+// ---- 機種ごとの工程（FUJINの品目手順に合わせる）：SA は全周ゴムで終わり、SL・SMトレーはスポットで終わり ----
+{
+  assert.equal(C.finalProc('SA'), '全周ゴム'); assert.equal(C.finalProc('SL'), 'スポット'); assert.equal(C.finalProc('SMトレー'), 'スポット');
+  assert.equal(C.finalProc('DA'), '全周ゴム'); assert.equal(C.finalProcOf('DL'), '全周ゴム');
+  const z = n => new Array(n).fill(null);
+  const mk = (item, proc, plan) => ({ item, proc, note: '', plan: plan || {}, rec: {}, act: {} });
+  const js = { kind: 'frame_kanri', version: 1, from: '2026-12-01', to: '2026-12-03', rows: [
+    mk('SL', '絞り'), mk('SL', '袖穴'), mk('SL', '裾切り', { '2026-12-02': 5 }), mk('SL', 'スポット', { '2026-12-02': 7 }),
+    mk('SL', '全周ゴム'), mk('SL', '鍍金出し'), mk('SL', '鍍金戻り'),                     // 入力のない余分な行は外れる
+    mk('SMトレー', 'スポット'), mk('SMトレー', '鍍金出し'), mk('SMトレー', '全周ゴム'),    // 絞り・袖穴が足され、鍍金・全周ゴムは外れる
+    mk('DMトレー', '全周ゴム'), mk('SA', '全周ゴム', { '2026-12-03': 9 }), mk('SA', '鍍金出し', { '2026-12-02': 1 })   // DMトレーはそのまま。SA の入力ありの余分な行は残す
+  ] };
+  const K = C.kanriFromJson(js), by = it => K.rows.filter(r => r.item === it).map(r => r.proc).join('>');
+  assert.equal(by('SL'), '絞り>袖穴>裾切り>スポット');
+  assert.equal(by('SMトレー'), '絞り>袖穴>スポット');
+  assert.equal(by('DMトレー'), '全周ゴム');
+  assert.equal(by('SA'), '絞り>袖穴>スポット>全周ゴム>鍍金出し');
+  assert.equal(K.rows.find(r => r.item === 'SL' && r.proc === '裾切り').plan[1], 5);       // 入っていた計画は消えない
+  const again = C.kanriFromJson(C.kanriToJson(K, {}));                                      // 保存して読み直しても同じ
+  assert.equal(again.rows.map(r => r.item + r.proc).join(), K.rows.map(r => r.item + r.proc).join());
+}
+console.log('ok-proc');
