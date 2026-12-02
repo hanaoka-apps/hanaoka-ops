@@ -481,7 +481,8 @@
        トレーも同じ（DMトレー 21062002000・SMトレー 21114502000 の品目に当たったら止める）
      ・完成     ：工場の計画（管理表）の各フレームの「全周ゴム」。昨日までは実績、今日からは実績か計画
      ・起点在庫 ：frame_stock.json（チャットで聞いた実棚を Claude が入れる）
-     見込み在庫 ＝ 起点在庫 ＋ 完成 − 出荷実績（今日まで）− 注残（今日から。期限切れは今日に引く）
+     ・使える日 ：全周ゴムが終わった日の翌日から出荷に使える（終わった日には出さない）
+     見込み在庫 ＝ 起点在庫 ＋ 完成（前の日の分）− 出荷実績（今日まで）− 注残（今日から。期限切れは今日に引く）
      新規で出せる枚数 ＝ その日から先で見込み在庫がいちばん少ないところ
      ============================================================ */
   var FRAME_ITEM_OF = { DL: 'DX' };          // 引き当てのフレーム名 → 管理表の品目名（違うものだけ）
@@ -629,16 +630,19 @@
       });
       var start = fl.start ? day0(fl.start) : dates[0], s0 = dIdx[isoDay(start)];
       if (s0 == null) s0 = start.getTime() < dates[0].getTime() ? 0 : N;
+      /* 全周ゴムが終わった日は出荷に使えない。翌日から使える（av＝その日に使える完成数）。表の最後の日の完成は「以降」に回す */
+      var av = new Array(N).fill(0); for (var j = 0; j < N - 1; j++) av[j + 1] = mk[j];
+      var lastMk = N ? mk[N - 1] : 0;
       var lateAt = Math.max(T, s0), stock = new Array(N).fill(null), s = null;
       for (var i = 0; i < N; i++) {
         if (i < s0) continue;
         if (i === s0) s = fl.stock || 0;
-        s += mk[i] - (i <= T ? used[i] : 0) - (i >= T ? ord[i] : 0) - (i === lateAt ? late : 0);   // 今日は、もう出た分と今日の注残の両方を引く
+        s += av[i] - (i <= T ? used[i] : 0) - (i >= T ? ord[i] : 0) - (i === lateAt ? late : 0);   // 今日は、もう出た分と今日の注残の両方を引く
         stock[i] = s;
       }
-      var stockAfter = s == null ? null : s - ordAfter, atp = new Array(N).fill(null), mn = stockAfter == null ? Infinity : stockAfter;
+      var stockAfter = s == null ? null : s + lastMk - ordAfter, atp = new Array(N).fill(null), mn = stockAfter == null ? Infinity : stockAfter;
       for (i = N - 1; i >= 0; i--) { if (stock[i] != null) mn = Math.min(mn, stock[i]); if (i >= T && stock[i] != null) atp[i] = mn; }
-      frames[name] = { name: name, start: start, stock0: fl.stock == null ? null : fl.stock, ahead: ahead, make: mk, used: used, order: ord, stock: stock, atp: atp,
+      frames[name] = { name: name, start: start, stock0: fl.stock == null ? null : fl.stock, ahead: ahead, make: mk, avail: av, used: used, order: ord, stock: stock, atp: atp,
                        after: { label: afterLabel, order: ordAfter, stock: stockAfter, atp: stockAfter } };
       order.push(name);
     });
