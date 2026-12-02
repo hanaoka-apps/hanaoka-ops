@@ -190,6 +190,9 @@
   .ws .wl{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;margin:3px 0;font-size:14px;padding-bottom:3px;border-bottom:1px dotted #d4d8e6} .ws .wl:last-child{border-bottom:0}
   .ws .wl b{flex-basis:100%;font-size:12.5px;color:#333} .ws .wl .q{font-weight:800;font-size:16px;min-width:34px;text-align:right}
   .ws .box{display:inline-block;width:46px;height:20px;border:1px solid #555;border-radius:3px;margin-left:auto}
+  .ws .vi{font-size:11px;font-weight:500;line-height:1.25;margin-top:2px;opacity:.85} .ws td.pr .vi{color:#334} .ws thead .vi{color:#dfe3ff}
+  .pstamp{border:2px solid var(--navy);border-radius:8px;padding:4px 12px;text-align:right;font-size:13px;color:var(--navy);white-space:nowrap}
+  .pstamp b{font-size:20px} .pstamp .vi{font-size:11px;color:#556} .pstamp .pnote{font-size:11px;color:var(--sub)}
   .ws td.none{color:#b3b8cb;text-align:center;vertical-align:middle}
   .wsHead{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:8px}
   .wsHead h2{margin:0;font-size:20px;color:var(--navy)}
@@ -262,7 +265,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261202g"></script>
+<script src="nouki_kaitou_core.js?v=20261202h"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -723,7 +726,7 @@ function span(dates) {
   return [from, to];
 }
 /* 遅延（表の始めからの通し）のマス。工場は計画を触らず、遅れは空いている日に多めに作って実績を入れる → 作り終わるまで出る */
-const delayCell = c => c.delay < 0 ? `<span class="neg2">遅れ${fmt(-c.delay)}</span>` : c.delay > 0 ? `<span class="pos">先行${fmt(c.delay)}</span>` : '';
+const delayCell = c => (c.delay < 0 ? `<span class="neg2">遅れ${fmt(-c.delay)}</span>` : c.delay > 0 ? `<span class="pos">先行${fmt(c.delay)}</span>` : '') + (c.withToday ? '<br><small class="sub">今日の実績まで</small>' : '');
 /* 計画の行の右端：遅れに対して挽回計画が足りているか（＋余り／−不足） */
 const recCell = c => {
   const back = Math.max(0, -c.delay), rp = Math.max(0, c.recPlan);
@@ -796,7 +799,7 @@ function aheadHtml(K) {
 function gridHtml(K) {
   const [from, to] = span(K.dates), ds = K.dates.slice(from, to), t = S.today, y = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1);
   const nm = (t.getMonth() + 1) % 12 + 1;
-  const head = `<tr><th class="fx f1">品目</th><th class="fx f2">工程</th><th class="fx f3">区分</th><th class="fx f4">${t.getMonth() + 1}月<br>着地</th><th class="fx f5">${nm}月<br>計画</th><th class="fx f6">遅延<br>${mdS(y)}時点</th>` +
+  const head = `<tr><th class="fx f1">品目</th><th class="fx f2">工程</th><th class="fx f3">区分</th><th class="fx f4">${t.getMonth() + 1}月<br>着地</th><th class="fx f5">${nm}月<br>計画</th><th class="fx f6" title="昨日までの実績−計画。今日の実績を入れた行は、今日の分も入れる">遅延<br><small>実績を入れた日まで</small></th>` +
     ds.map(d => `<th class="${dayCls(d)}">${mdS(d)}<br>${WD[d.getDay()]}</th>`).join('') + '</tr>';
   let prev = '', body = '';
   const T0 = day0(t), byProc = S.order === 'proc';
@@ -900,8 +903,26 @@ function workHtml(K) {
   const a = days[0], b = days[days.length - 1];
   return wsWrap(K, a, b, tables);
 }
+/* 作業指示のベトナム語（工場にベトナム人の作業者が多いため。社内の言い方ではなく、作業の中身で訳す。12/2 花岡専務） */
+const VI = {
+  'フレーム絞り': 'Dập khung',                        // フレームのプレス
+  '梁絞り': 'Dập thanh dầm',                          // 梁（はり）のプレス
+  '袖穴': 'Đột lỗ tay cầm',                           // ハンドル穴
+  'スポット': 'Hàn điểm',                             // スポット溶接
+  '鍍金出し': 'Gửi đi mạ',                            // メッキに出荷する
+  '鍍金戻り': 'Nhận hàng mạ về',                      // メッキから戻ってくる
+  '全周ゴム': 'Quấn cao su quanh khung',              // フレームのまわりにゴムを巻く
+  '絞り(入荷)': 'Nhận khung dập từ bên ngoài',        // 外注でプレスしたフレームが戻ってくる
+  '絞り': 'Dập khung (tại xưởng)',                    // フレームのプレス（社内）
+  '裾切り': 'Cắt ba-via mép dưới khung'               // フレームの下のバリを切る
+};
+const VI_WD = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+/* 印刷した日時（計画は毎日変わるので、どの紙が新しいか分かるように大きく出す） */
+function printStamp() { const d = new Date(); return `${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
+if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('beforeprint', () => document.querySelectorAll('.printStamp').forEach(e => { e.textContent = printStamp(); }));
+const vi = t => t ? `<div class="vi">${t}</div>` : '';
 function wsTable(K, days, idx, withLate) {
-  const head = `<tr><th style="width:110px">工程</th>${withLate ? '<th style="width:120px">遅れ分<br><small>空いている日に</small></th>' : '<th style="width:120px"></th>'}${days.map(d => `<th class="${NC.isOff(S.FR.hol, d) ? 'off' : ''}">${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）</th>`).join('')}</tr>`;
+  const head = `<tr><th style="width:130px">工程${vi('Công đoạn')}</th>${withLate ? `<th style="width:130px">遅れ分<br><small>空いている日に</small>${vi('Phần bị trễ – làm vào ngày trống')}</th>` : '<th style="width:130px"></th>'}${days.map(d => `<th class="${NC.isOff(S.FR.hol, d) ? 'off' : ''}">${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）${vi(VI_WD[d.getDay()])}</th>`).join('')}</tr>`;
   let body = '';
   procList(K).forEach(pr => {
     const rows = K.rows.map((r, ri) => ({ r, ri })).filter(x => x.r.proc === pr && inGrp(x.r.item));
@@ -912,7 +933,7 @@ function wsTable(K, days, idx, withLate) {
     });
     const late = rows.map(x => { const c = kcalc(x.ri); return { item: x.r.item, d: Math.min(0, c.delay + c.recPlan) }; }).filter(x => x.d < 0);   // 挽回を入れた分は日のマスに出るので、まだ挽回の計画が無い分だけ
     const lateTd = !withLate ? '<td class="none"></td>' : late.length ? `<td>${late.map(x => `<div class="wl"><b>${esc(dn(x.item))}</b><span class="q">${fmt(-x.d)}</span><span class="box" title="できた数を書く"></span></div>`).join('')}</td>` : '<td class="none">—</td>';
-    body += `<tr><td class="pr">${esc(pr)}</td>${lateTd}${cells.join('')}</tr>`;
+    body += `<tr><td class="pr">${esc(pr)}${vi(VI[pr] || '')}</td>${lateTd}${cells.join('')}</tr>`;
   });
   return `<table class="ws" style="margin-bottom:10px"><thead>${head}</thead><tbody>${body}</tbody></table>`;
 }
@@ -922,8 +943,9 @@ function wsWrap(K, a, b, tables) {
       <button class="btn" id="printBtn" style="margin-left:auto">🖨 印刷（A3 横）</button></div>
       <div class="sub" style="margin-top:6px">品目を選ぶと、その品目だけの作業指示になります（上の「品目」）。数字は工場の計画（②の日ごとで変えた数字も入る）。「遅れ分」は昨日までに遅れている枚数（空いている日に多めに作る）。□ は、作業した人ができた数を書く欄。</div></div>
     <div class="card" id="printArea">
-      <div class="wsHead"><h2>作業指示　${a.getMonth() + 1}/${a.getDate()}（${WD[a.getDay()]}）〜 ${b.getMonth() + 1}/${b.getDate()}（${WD[b.getDay()]}）${S.grp ? '　' + esc(S.grp) : ''}</h2>
-        <span class="sub">外作フレーム　工程ごとに、どの品目を何枚やるか（数字＝やる枚数、□＝できた数を書く）　印刷 ${S.today.getMonth() + 1}/${S.today.getDate()}</span></div>
+      <div class="wsHead"><h2>作業指示 <span class="vi" style="display:inline;font-size:14px">Chỉ thị công việc</span>　${a.getMonth() + 1}/${a.getDate()}（${WD[a.getDay()]}）〜 ${b.getMonth() + 1}/${b.getDate()}（${WD[b.getDay()]}）${S.grp ? '　' + esc(S.grp) : ''}</h2>
+        <span class="sub">外作フレーム　工程ごとに、どの品目を何枚やるか（数字＝やる枚数、□＝できた数を書く）${vi('Số = số lượng cần làm, □ = ghi số lượng đã làm xong')}</span>
+        <div class="pstamp">印刷 <b class="printStamp">${printStamp()}</b>${vi('Ngày in – dùng bản in mới nhất')}<div class="pnote">計画は毎日変わります。いちばん新しい日付の紙を使う</div></div></div>
       ${tables}
     </div>`;
 }

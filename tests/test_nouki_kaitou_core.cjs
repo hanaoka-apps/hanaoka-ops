@@ -155,6 +155,14 @@ assert.equal(k30.next, 69);       // 12月の計画
   // 挽回を入れない（普通の計画 61）なら遅れ 61 のまま
   assert.equal(C.kanriCalc(dd, p, a, new Date(2026, 11, 2)).delay, -61);
 }
+// 今日の実績を入れたら、今日の分も遅延に入る（入れるまでは昨日まで）
+{
+  const dd = []; for (let i = 0; i < 5; i++) dd.push(new Date(2026, 11, 1 + i));
+  const p = [10, 20, 20, null, null], a = [10, null, null, null, null];
+  const t = new Date(2026, 11, 2);
+  let c = C.kanriCalc(dd, p, a, t); assert.equal(c.delay, 0); assert.equal(c.withToday, false);
+  a[1] = 12; c = C.kanriCalc(dd, p, a, t); assert.equal(c.delay, -8); assert.equal(c.withToday, true);   // 今日 計画 20・実績 12 → 遅れ 8
+}
 assert.deepEqual(C.parsePlanCell('94+61'), { total: 155, rec: 61 });
 assert.deepEqual(C.parsePlanCell('+61'), { total: 61, rec: 61 });
 assert.deepEqual(C.parsePlanCell('４２－４２'), { total: 0, rec: -42 });
