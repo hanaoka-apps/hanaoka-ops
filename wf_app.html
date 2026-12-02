@@ -828,6 +828,10 @@ function renderAbsenceBtn() {
 /* WF 管理者は、ほかの人の分（例：社長の出張）も設定できる（フローA が役割を確かめる） */
 /* 役割（WF_Role）に入っているか。画面に出すかどうかだけ（実際に書けるかは SharePoint の権限） */
 const hasRole = title => st.M.roles.some(r => r.Title === title && r.Active !== false && (r.MemberUPNs || '').toLowerCase().split(';').map(x => x.trim()).includes(st.me.upn));
+/* 公開前の申請書のテスト：役割「申請書のテスト」の人は、公開前（Active が false）の申請書も出せる。
+   経路の差し替えは定義（StepsJson の "test"）と wf-engine.js が行う。公開するときは定義から "test" を外す */
+const TEST_ROLE = '申請書のテスト';
+const isTester = () => hasRole(TEST_ROLE);
 const isWfAdmin = () => st.M.roles.some(r => r.Title === 'WF管理者' && r.Active !== false && (r.MemberUPNs || '').toLowerCase().split(';').map(x => x.trim()).includes(st.me.upn));
 function openAbsence(forUpn) {
   if (!st.me.org) return;
@@ -3076,7 +3080,7 @@ function canSubmit(f) {
 function intentsAll() {
   const w = pj(st.M.settings['wf.intents'], {});
   const ok = i => { const f = st.M.forms.find(x => x.FormCode === i.form);
-    return f && canSubmit(f) && (f.Active !== false || hasAllView()) && (!i.roles || i.roles.some(hasRole)); };
+    return f && canSubmit(f) && (f.Active !== false || hasAllView() || isTester()) && (!i.roles || i.roles.some(hasRole)); };
   return { groups: w.groups || [], intents: (w.intents || []).filter(ok) };
 }
 const intentOf = key => (pj(st.M.settings['wf.intents'], {}).intents || []).find(i => i.key === key);
@@ -3115,7 +3119,7 @@ function renderCatalog(main) {
 /* 前からの申請書の一覧（慣れている人・総務向け） */
 function renderFormList(main) {
   const cats = pj(st.M.settings['app.categories'], []);
-  const forms = st.M.forms.filter(f => (f.Active !== false || hasAllView()) && canSubmit(f));
+  const forms = st.M.forms.filter(f => (f.Active !== false || hasAllView() || isTester()) && canSubmit(f));
   const groups = [...new Set([...cats, ...forms.map(f => f.Category)])].map(c => ({ c, fs: forms.filter(f => f.Category === c) })).filter(g => g.fs.length);
   main.innerHTML = `<div class="catalog">${intentsAll().intents.length ? '<div class="alt" style="margin:0 0 6px"><a href="#" id="backIntents">← 「何をしたいですか？」から選ぶ</a></div>' : ''}${groups.length ? groups.map(g => `<h3>${esc(g.c)}</h3><div class="forms">${g.fs.map(f =>
     `<div class="fcard" data-c="${esc(f.FormCode)}"><div class="n">${esc(f.Title)}${f.Active === false ? ' <span class="badge b-gray">準備中</span>' : ''}</div><div class="d">${esc((f.Description || '').split('\n')[0].slice(0, 60))}</div></div>`).join('')}</div>`).join('')
@@ -3740,10 +3744,12 @@ function dataForRules(ed) {
 function preview() {
   updateReqLeft();
   const res = routeFor(st.editor);
-  $('preview').innerHTML = (res.errors.length ? `<div class="errbox">${res.errors.map(esc).join('<br>')}</div>` : '') +
-    '<div class="proute">' + res.route.map(s => `<div class="${s.skipped ? 'skip' : ''} ${s.type === '決裁' ? 'kessai' : ''}"><b>${esc(s.name)}</b>（${esc(s.type)}）<br>${s.skipped ? esc(s.reason) : esc(s.upns.map(nameOf).join(' / ')) + (s.upns.length > 1 ? (s.mode === 'all' ? '（全員）' : '（いずれか）') : '')}${!s.skipped && s.delegates && Object.keys(s.delegates).length ? `<br><span style="color:var(--warn)">🏖 ${esc(Object.entries(s.delegates).map(([u, d]) => nameOf(u) + ' は不在中 → 代理：' + nameOf(d)).join('、'))}</span>` : ''}</div>`).join('') + '</div>' +
-    (res.post.length ? `<h3>決裁後の後処理</h3><div class="muted">${res.post.map(p => esc(p.name) + '：' + esc(p.upns.map(nameOf).join('・'))).join('<br>')}</div>` : '') +
-    (res.circulate.length ? `<h3>回覧</h3><div class="muted">${esc(res.circulate.map(nameOf).join('、'))}</div>` : '') + editorLinkHtml();
+  const real = a => res.test && a && a.length ? `<br><small class="muted">本番なら：${esc(a.map(nameOf).join(' / '))}</small>` : '';
+  $('preview').innerHTML = (res.test ? `<div class="return-banner" style="margin-bottom:8px">🧪 テスト中の申請書です。承認・後処理・回覧は役割「${esc(res.test)}」の人だけに回り、本番の担当者には通知が届きません。件名に「【テスト】」を付けてください。</div>` : '') +
+    (res.errors.length ? `<div class="errbox">${res.errors.map(esc).join('<br>')}</div>` : '') +
+    '<div class="proute">' + res.route.map(s => `<div class="${s.skipped ? 'skip' : ''} ${s.type === '決裁' ? 'kessai' : ''}"><b>${esc(s.name)}</b>（${esc(s.type)}）<br>${s.skipped ? esc(s.reason) : esc(s.upns.map(nameOf).join(' / ')) + (s.upns.length > 1 ? (s.mode === 'all' ? '（全員）' : '（いずれか）') : '') + (s.skipped ? '' : real(s.realUpns))}${!s.skipped && s.delegates && Object.keys(s.delegates).length ? `<br><span style="color:var(--warn)">🏖 ${esc(Object.entries(s.delegates).map(([u, d]) => nameOf(u) + ' は不在中 → 代理：' + nameOf(d)).join('、'))}</span>` : ''}</div>`).join('') + '</div>' +
+    (res.post.length ? `<h3>決裁後の後処理</h3><div class="muted">${res.post.map(p => esc(p.name) + '：' + esc(p.upns.map(nameOf).join('・')) + real(p.realUpns)).join('<br>')}</div>` : '') +
+    (res.circulate.length ? `<h3>回覧</h3><div class="muted">${esc(res.circulate.map(nameOf).join('、'))}${real(res.realCirculate)}</div>` : '') + editorLinkHtml();
 }
 /* 入力中：元の申請（稟議など）との比べを右に出す */
 function editorLinkHtml() {

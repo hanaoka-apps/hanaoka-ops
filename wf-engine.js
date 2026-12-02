@@ -9,6 +9,7 @@
  *   "steps": [ { "no":1, "type":"承認|決裁|作業", "name":"…", "assignee":{…}, "condition":{…}, "editable":[…] } ],
  *   "post":      [ { "name":"…", "assignee":{…}, "condition":{…} } ],   // 決裁後のTODO
  *   "circulate": [ { "kind":"dept|role|user|field", …, "condition":{…} } ] // 決裁後の回覧
+ *   "test": { "role":"申請書のテスト" }   // 公開前のテスト中だけ付ける（下の resolveRoute の最後を参照）
  * }
  * assignee の種類:
  *   {"kind":"chain", "until":"部門長|役員", "max":3}   上長を順に辿る
@@ -208,12 +209,27 @@
     // 経路の最後が決裁で、担当者がいなければエラー
     if (!route.some(s => !s.skipped)) errors.push('承認者が1人もいません');
 
-    return {
-      route,
-      post: resolveExtra(def.post, ctx, errors, '後処理'),
-      circulate: resolveCirculate(def.circulate, ctx, errors),
-      errors
-    };
+    const post = resolveExtra(def.post, ctx, errors, '後処理'), circulate = resolveCirculate(def.circulate, ctx, errors);
+
+    // 公開前のテスト：定義に "test": { "role": "…" } があれば、本番の経路を計算したうえで、各段・後処理・回覧の担当を
+    // その役割の人に差し替える（室長・社長・上長に通知が届かない）。本番ならだれかは realUpns / realCirculate に残す。
+    // 段・飛ばし方・条件は本番のまま。フローも同じコードで計算し直して照らし合わせるので、差し替えても断られない
+    const testRole = def.test && def.test.role;
+    if (testRole) {
+      const t = resolveRole({ kind: 'role', role: testRole }, ctx);
+      const T = t.groups && t.groups.length ? t.groups[0].upns : [];
+      if (!T.length) errors.push(`テストの役割「${testRole}」に担当者がいません`);
+      else {
+        route.forEach(st => {
+          if (st.skipped) return;
+          st.realUpns = st.upns; st.realRole = st.role;
+          st.upns = T.slice(); st.mode = 'any'; st.need = 1; st.delegates = {}; st.role = testRole;
+        });
+        post.forEach(x => { x.realUpns = x.upns; x.upns = T.slice(); });
+        return { route, post, circulate: T.slice(), realCirculate: circulate, test: testRole, errors };
+      }
+    }
+    return { route, post, circulate, errors };
   }
 
   function resolveExtra(list, ctx, errors, label) {
