@@ -167,6 +167,8 @@ assert.equal(C.planText(155, 61), '94+61'); assert.equal(C.planText(0, -42), '42
   assert.equal(js.from, '2026-11-01'); assert.equal(js.rows[0].plan['2026-11-27'], 69);
   const back = C.kanriFromJson(js);
   assert.deepEqual(C.kanriFromJson(Object.assign({}, js, { caps: { スポット: 100 } })).caps, { スポット: 100 });
+  assert.deepEqual(C.kanriFromJson(Object.assign({}, js, { counts: { DA: { "2026-12-02": 90 } } })).counts, { DA: { "2026-12-02": 90 } });   // 実棚も読み書きで残る
+  assert.deepEqual(C.kanriToJson({ dates: back.dates, rows: back.rows, counts: { DA: { "2026-12-02": 90 } } }).counts, { DA: { "2026-12-02": 90 } });
   assert.equal(back.dates.length, 61); assert.equal(back.rows[0].plan[26], 69); assert.equal(back.rows[0].act[26], 92); assert.deepEqual(back.items, ['DA']);
 }
 assert.deepEqual(k30.months[0], { y: 2026, m: 11, plan: 194, act: 170 });
