@@ -58,6 +58,9 @@ assert.ok(C.frameInfo(FR, 'Y', t1).noStock);
 const sh1 = C.frameShort(FR, 'X', t1);
 assert.equal(C.isoDay(sh1.first.date), '2026-12-03'); assert.equal(sh1.short, 5);
 assert.equal(C.frameShort(FR, 'X', t4).short, 0);
+// 工場の要確認は「全注残＞在庫＋全計画」だけ。日ごとに足りない日があっても（12/3 が −5）、全部で足りていれば不足にしない
+assert.equal(sh1.totalShort, 0); assert.equal(sh1.total, 3);
+{ const keep = FR.frames.X.after.stock; FR.frames.X.after.stock = -4; assert.equal(C.frameShort(FR, 'X', t1).totalShort, 4); FR.frames.X.after.stock = keep; }
 // 起点日より前（Excel が空欄）は、起点日からの数字を使う
 FR.frames.X.atp[0] = null; FR.frames.X.atp[1] = null;
 assert.equal(C.frameInfo(FR, 'X', t1).avail, -5);

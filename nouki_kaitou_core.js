@@ -368,7 +368,10 @@
       if (!first) first = { date: null, label: f.after.label, stock: f.after.stock };
       if (!worst || f.after.stock < worst.stock) worst = { date: null, label: f.after.label, stock: f.after.stock };
     }
-    return { first: first, worst: worst, short: worst ? -worst.stock : 0 };
+    /* 工場の要確認用：全注残 ＞ 在庫＋全計画 のときだけ不足。日付の前後は見ない（「以降」の在庫＝全部足し引きしたあとの数）。
+       日ごとに足りない日があっても、全部で足りていれば工場の不足ではない（営業・業務の納期変更の話） */
+    var fin = f.after && f.after.stock != null ? f.after.stock : (function () { for (var k = f.stock.length - 1; k >= 0; k--) if (f.stock[k] != null) return f.stock[k]; return null; })();
+    return { first: first, worst: worst, short: worst ? -worst.stock : 0, total: fin, totalShort: fin != null && fin < 0 ? -fin : 0 };
   }
   /* need 枚がそろう最初の日。{ date, after:true（期間の外）}。そろわなければ null */
   function frameEarliest(FR, name, need, today) {

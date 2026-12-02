@@ -275,7 +275,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261202i"></script>
+<script src="nouki_kaitou_core.js?v=20261202j"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -622,7 +622,9 @@ function ask() {
     ${low.map(p => `<div class="warn" style="background:var(--amber-soft)"><b>⚠ ${esc(p.label)}：残りわずか（あと ${fmt(p.units)}台分）。</b>この ${a.qty}台を受けると残り ${fmt(p.units - a.qty)}台分です。${nextInText(p)}</div>`).join('')}
     ${a.notes.map(n => `<div class="warn">${esc(n)}</div>`).join('')}
     ${a.parts.filter(p => p.kind === 'frame').map(p => { const n = lateOrders(p.frame).length; return n ? `<div class="warn">フレーム ${esc(p.frame)}：出荷予定日を過ぎてまだ出ていない注残が ${n} 件あります（③引き当てで赤字の日）。見込み在庫では今日の時点で引いています。</div>` : ''; }).join('')}
-    ${a.parts.filter(p => p.kind === 'frame').map(p => { const x = NC.frameShort(S.FR, p.frame, S.today); return x && x.short ? `<div class="warn" style="background:var(--red-soft);color:var(--red-ink)"><b>フレーム ${esc(p.frame)}：今の計画では注残を全部は出せません。</b>${x.first.date ? md(x.first.date) : esc(x.first.label)}の出荷予定から足りなくなり、いちばん多いときで <b>${fmt(x.short)}枚</b> 足りません → 工場に計画（${esc(NC.finalProcOf(p.frame))}）を増やしてもらう必要があります。</div>` : ''; }).join('')}
+    ${a.parts.filter(p => p.kind === 'frame').map(p => { const x = NC.frameShort(S.FR, p.frame, S.today); if (!x) return ''; const dt = x.first && x.first.date ? md(x.first.date) : (x.first ? esc(x.first.label) : '');
+      return x.totalShort ? `<div class="warn" style="background:var(--red-soft);color:var(--red-ink)"><b>フレーム ${esc(p.frame)}：今の計画の数では注残を全部は出せません。</b>全注残が 在庫＋全計画 より <b>${fmt(x.totalShort)}枚</b> 多い → 工場に計画（${esc(NC.finalProcOf(p.frame))}）を増やしてもらう必要があります。</div>`
+        : x.short ? `<div class="warn"><b>フレーム ${esc(p.frame)}：計画の数は足りていますが、${dt}から見込み在庫がマイナスになります。</b>このままだと、いちばん多いときで ${fmt(x.short)}枚 出荷できない日があります → 納期の変更（または計画を前倒し）の相談が必要です。</div>` : ''; }).join('')}
     ${a.parts.some(p => p.noStock) ? '<div class="warn">フレームの起点在庫（月初などに数えた実在庫）が入っていません。在庫 0 として計算しています。</div>' : ''}
     <div class="scroll"><table><thead><tr><th>部品</th><th>数字の出どころ</th><th class="n">取数</th><th class="n">必要数</th><th class="n">新規で出せる枚数</th><th class="n">あと何台分</th><th>${a.qty}台分がそろう日</th><th>注残</th><th>詳細</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="sub" style="margin-top:8px">「新規で出せる枚数」＝今日から先で見込み在庫がいちばん少なくなるところ（その数までなら、ほかの注残に迷惑をかけずに出せる）。「あと何台分」＝それ ÷ 取数。マイナスは、今の計画では注残も出しきれないということ（工場に計画の追加を相談）。</div></div>`;
@@ -996,11 +998,11 @@ function shortInfo(frames) {
 }
 /* 工場 要確認：計画が足りないフレームだけを、小さな札で出す（①製造計画・実績と③引き当て） */
 function factoryCheckHtml(frames) {
-  const bad = shortInfo(frames.slice().sort((a, b) => frameRank(a) - frameRank(b))).filter(i => i.x.short);
+  const bad = shortInfo(frames.slice().sort((a, b) => frameRank(a) - frameRank(b))).filter(i => i.x.totalShort);   // 全注残＞在庫＋全計画のフレームだけ（日の前後は見ない）
   if (!bad.length) return `<div class="chk fac ok"><span class="chk-h">🏭 工場 要確認</span><span class="tag okt">✓ なし（今の計画で注残を全部出せる）</span></div>`;
   return `<div class="chk fac"><span class="chk-h">🏭 工場 要確認</span>${bad.map(i =>
-    `<span class="tag ng" title="新規で出せる枚数が −${fmt(i.x.short)}。注残を全部出すには、${esc(NC.finalProcOf(i.fn))}をあと ${fmt(i.x.short)}枚 増産する計画が必要"><b>${esc(i.fn)}</b> ${esc(NC.finalProcOf(i.fn))} <b>${fmt(i.x.short)}枚不足</b>${i.x.first && i.x.first.date ? `<small>（${md(i.x.first.date)}出荷分から）</small>` : ''}</span>`).join('')}
-    <span class="chk-n">注残を全部出すために、最後の工程（SA・DA などは全周ゴム、SL・SMトレーはスポット）をあと何枚 増産する計画が要るか（新規で出せる枚数のマイナス分）。計画を足しても、「○月○日出荷分から」より後に完成する計画では不足は消えません。その日の前日までに完成する計画を入れてください</span></div>`;
+    `<span class="tag ng" title="全注残が、在庫＋全計画より ${fmt(i.x.totalShort)}枚 多い。注残を全部出すには、${esc(NC.finalProcOf(i.fn))}をあと ${fmt(i.x.totalShort)}枚 増産する計画が必要"><b>${esc(i.fn)}</b> <b>${fmt(i.x.totalShort)}枚不足</b></span>`).join('')}
+    <span class="chk-n">全注残が「在庫＋全計画」より多いフレーム＝今の計画の数では注残を出しきれません。最後の工程（SA・DA などは全周ゴム、SL・SMトレーはスポット）をあと何枚 増産する計画が要るか。日ごとに出荷できない日は、下の営業・業務センターの確認で見ます</span></div>`;
 }
 /* 営業・業務センター 要確認：出荷予定日に出せない注残・出荷予定日を過ぎた注残だけ（③引き当て） */
 function salesCheckHtml(frames) {
@@ -1011,7 +1013,7 @@ function salesCheckHtml(frames) {
     if (i.late.length) tags.push(`<span class="tag wn clk" data-late="${esc(i.fn)}" title="出荷予定日を過ぎた注残。クリックで明細"><b>${esc(i.fn)}</b> ⏰ 期限切れ ${i.late.length}件</span>`);
   });
   if (!tags.length) return `<div class="chk sal ok"><span class="chk-h">💬 営業・業務センター 要確認</span><span class="tag okt">✓ なし</span></div>`;
-  return `<div class="chk sal"><span class="chk-h">💬 営業・業務センター 要確認</span>${tags.join('')}<span class="chk-n">🚚✕＝見込み在庫が最初にマイナスになる日。N枚NG＝その日の出荷予定のうち出せない枚数　⏰＝出荷予定日を過ぎた注残（クリックで明細）</span></div>`;
+  return `<div class="chk sal"><span class="chk-h">💬 営業・業務センター 要確認</span>${tags.join('')}<span class="chk-n">🚚✕＝見込み在庫が最初にマイナスになる日＝この日のままだと出荷できないので、納期の変更が必要。N枚NG＝その日の出荷予定のうち出せない枚数　⏰＝出荷予定日を過ぎた注残（クリックで明細）</span></div>`;
 }
 function allocHtml() {
   if (!S.FR) return '';
