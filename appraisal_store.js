@@ -72,6 +72,10 @@
       if (!id) { const e = new Error('リスト「' + LISTS[key].name + '」がありません。設定の「リストの準備」で作ってください。'); e.code = 'nolist'; throw e; }
       return '/sites/' + s + '/lists/' + id;
     }
+    // 見えないリスト（権限がない）は空として扱う。評価者には設定のリストが見えない
+    async function readSeen(key) {
+      try { return await readAll(key); } catch (e) { if (e.code === 'nolist') return []; throw e; }
+    }
     async function readAll(key) {
       let url = (await listBase(key)) + '/items?$expand=fields&$top=999', out = [];
       while (url) { const r = await graph(url); (r.value || []).forEach(x => out.push({ id: x.id, etag: x.eTag || x['@odata.etag'], f: x.fields })); url = r['@odata.nextLink'] || null; }
@@ -182,14 +186,14 @@
         const r = await createItem('settings', fields); return { value, spId: r.id, etag: r.etag };
       },
       async loadEval() {
-        return (await readAll('eval')).map(r => ({ spId: r.id, etag: r.etag, key: r.f.Title, periodId: r.f.Period, personKey: r.f.PersonKey, stage: +r.f.Stage, status: r.f.Status || 'empty', meta: J(r.f.Meta) || {}, entry: J(r.f.Data) || {} }));
+        return (await readSeen('eval')).map(r => ({ spId: r.id, etag: r.etag, key: r.f.Title, periodId: r.f.Period, personKey: r.f.PersonKey, stage: +r.f.Stage, status: r.f.Status || 'empty', meta: J(r.f.Meta) || {}, entry: J(r.f.Data) || {} }));
       },
       async saveEntry(item, entry, status) {
         const etag = await updateItem('eval', item.spId, { Status: status, Data: JSON.stringify(entry) }, item.etag);
         return Object.assign({}, item, { entry, status, etag });
       },
       async loadAttendance() {
-        return (await readAll('attendance')).map(r => ({ spId: r.id, key: r.f.Title, periodId: r.f.Period, personKey: r.f.PersonKey, data: J(r.f.Data) || {} }));
+        return (await readSeen('attendance')).map(r => ({ spId: r.id, key: r.f.Title, periodId: r.f.Period, personKey: r.f.PersonKey, data: J(r.f.Data) || {} }));
       },
       /* 管理：評価の行を作る・中身（様式・人の情報）を直す。入力の中身（Data）には触らない */
       async upsertEvalRow(existing, row) {
