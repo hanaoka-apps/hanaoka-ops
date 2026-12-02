@@ -65,6 +65,7 @@
       { f: 'master_viewer.html',     l: 'マスタビューワー', ic: mark('favicon_master.svg') },
       { f: 'ec_viewer.html',         l: 'EC・ふるさと納税', ic: mark('favicon_ec.svg') },   // 状況（EC・ふるさと納税）と売上の分析。ページの上のタブで行き来する（見るだけ）
       { f: 'ship_search.html',       l: '出荷・配送',       ic: mark('favicon_ship.svg') },
+      { f: 'exchange_rate.html',     l: '社内為替レート',   ic: mark('favicon_rate.svg') },   // 毎月の社内レート（見るだけ）
       { f: 'usage_stats.html',       l: '利用状況',         ic: mark('favicon_usage.svg'), admin: true },   // 役員と福田さんだけ（isAdminHere）
       { label: '外部アプリ' },
       { f: 'https://teams.microsoft.com', l: 'Teams', ext: true,
