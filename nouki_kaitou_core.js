@@ -654,6 +654,31 @@
                     '梁絞り': /ハリ(プレス|絞り)/, '梁袖穴': /ハリ袖[孔穴]/, '裾切り': /裾切/ };
   /* 管理表で DG8・DG6 をまとめて「DG」と書く工程（フレーム絞り・梁絞り）は、DG8 の品目で見る（DG6 も同じ品目を使う） */
   var PROC_ITEM_OF = { DG: 'DG8', 'DX・DMトレー': 'DL', 'SL・SMトレー': 'SL' };
+  /* 計画表の行 → FUJIN の品目コード（第一工場のフレーム。2026/12/3 室長・花岡専務で確認した紐付け表）。
+     ここに書いた行は、上のことばで探すやり方より優先する（ことばだと共通品や別の品目に当たることがあるため）。
+     ・袖穴（DG8・DG6）はハリの袖孔。フレーム本体の袖孔は DG8・DG6 共通なので計画では見ない
+     ・鍍金出しは、鍍金屋へ支給する品目（スポットまで終わった SubASSY）。実績は支給伝票で数える
+     ・1/1 からの v27 の品目（末尾 V・VA・V1）が品目手順マスタにあれば、それも一緒に出す（12月までの手配が残るため両方） */
+  var PROC_MAP = {
+    DG: { 'フレーム絞り': '21081901002-A', '梁絞り': '21081901006-A' },
+    DG8: { '袖穴': '21081901006', 'スポット': '21081901001', '鍍金出し': '21081901001', '鍍金戻り': '21081901007', '全周ゴム': '21081901000' },
+    DG6: { '袖穴': '21082001003', 'スポット': '21082001001', '鍍金出し': '21082001001', '鍍金戻り': '21082001004', '全周ゴム': '21082001000' },
+    DA: { '絞り(入荷)': '21061401001-A', '袖穴': '21061401001', 'スポット': '21061401002', '鍍金出し': '21061401002', '鍍金戻り': '21061401004', '全周ゴム': '21061401000' },
+    DH: { '絞り(入荷)': '21091801003-A', '袖穴': '21091801003', 'スポット': '21091801002', '鍍金出し': '21091801002', '鍍金戻り': '21091801001', '全周ゴム': '21091801000' },
+    'DX・DMトレー': { '絞り(入荷)': '21062001010-A', '袖穴': '21062001010' },
+    DX: { 'スポット': '21062001002', '鍍金出し': '21062001002', '鍍金戻り': '21062001001', '全周ゴム': '21062001000' },
+    'DMトレー': { 'スポット': '21062002002', '鍍金出し': '21062002002', '鍍金戻り': '21062002001', '全周ゴム': '21062002000' },
+    SA: { '絞り': '21124001002-A', '袖穴': '21124001002', 'スポット': '21124001001', '全周ゴム': '21124001000' },
+    'SL・SMトレー': { '絞り': '21124401001-A', '袖穴': '21124401001', '裾切り': '21125001000-1' },
+    SL: { 'スポット': '21125001000' },
+    'SMトレー': { 'スポット': '21114502000' }
+  };
+  var PROC_NOTE = { '鍍金出し': '鍍金屋へ支給する品目（スポットまで終わった SubASSY）。実績は支給伝票で数える' };
+  /* 品目コード → v27 の品目コード（あれば）。-A → VA、-1 → V1、それ以外は末尾に V */
+  function v27Of(code) {
+    var m = /^(\d+)-([A-Z0-9])$/.exec(code);
+    return m ? m[1] + 'V' + m[2] : code + 'V';
+  }
   function buildProcInfo(routeText, bom) {
     var rows = parseCsv(routeText), R = {}, h = rows[0] || [], iC = h.indexOf('品目ｺｰﾄﾞ'), iN = h.indexOf('品目名'), iNo = h.indexOf('手順№'),
         iP = h.indexOf('工程名'), iIO = h.indexOf('内外区分名');
@@ -693,11 +718,25 @@
       if (R[m]) out['完組'] = R[m][0];
       info[m] = out;
     });
+    /* 紐付け表（PROC_MAP）の行。手順が2つある品目は、工程名のことばに合う手順の№を出す（無ければ1つ目） */
+    var mapped = {};
+    Object.keys(PROC_MAP).forEach(function (it) {
+      mapped[it] = {};
+      Object.keys(PROC_MAP[it]).forEach(function (pn) {
+        var code = PROC_MAP[it][pn], steps = R[code] || [];
+        var st = steps.filter(function (x) { return PROC_WORD[pn] && PROC_WORD[pn].test(String(x.proc).normalize('NFKC')); })[0] || steps[0] || { item: '', no: '', proc: '', io: '' };
+        var codes = [code], names = [st.item], v = v27Of(code);
+        if (R[v]) { codes.push(v); names.push(R[v][0].item); }
+        mapped[it][pn] = { code: codes.join('／'), item: names.join('／'), no: st.no, proc: st.proc, io: st.io, note: PROC_NOTE[pn] || '' };
+      });
+    });
+    info._map = mapped;
     return info;
   }
   /* 計画表の品目名（DX など）と工程名から { code, item, no, proc, io } を返す。無ければ null */
   function procInfoOf(info, item, proc) {
     if (!info) return null;
+    if (info._map && info._map[item] && info._map[item][proc]) return info._map[item][proc];
     var fn = PROC_ITEM_OF[item] || item; Object.keys(FRAME_ITEM_OF).forEach(function (k) { if (FRAME_ITEM_OF[k] === item) fn = k; });
     return (info[fn] && info[fn][proc]) || null;
   }
@@ -1017,5 +1056,5 @@
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
            kanriCalc: kanriCalc, actState: actState, holidaysFromEvents: holidaysFromEvents, parsePlanCell: parsePlanCell, planText: planText, kanriToJson: kanriToJson, kanriFromJson: kanriFromJson,
            parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
-           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, LIFT_MODELS: LIFT_MODELS, factoryOf: factoryOf, FRAME_ITEM_OF: FRAME_ITEM_OF, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf };
+           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, LIFT_MODELS: LIFT_MODELS, factoryOf: factoryOf, FRAME_ITEM_OF: FRAME_ITEM_OF, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf, PROC_MAP: PROC_MAP };
 });
