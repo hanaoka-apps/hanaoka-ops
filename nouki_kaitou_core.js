@@ -36,6 +36,11 @@
   };
   /* 納期回答で、どの部品（フレーム・キャスター・ハンドル）も残しておく予備の数。引き当て表の数字は実数のまま */
   var BUFFER = 10;
+  /* AB・GB・AST の付く型式：準備・組立に2週間かかる（2026/12/3 花岡専務）。
+     ・引き当て：フレームは出荷日の2週間前から使う ・納期回答：部品がそろっても出荷まで10営業日（2週間） */
+  var PREP_DAYS = 14, PREP_BIZ = 10;
+  function isPrep(code) { var b = String(code || '').trim().split('/')[0].replace(/v27$/i, ''); return /(AB|GB|AST)$/.test(b); }
+  function prepDate(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() - PREP_DAYS); }
   var LIFT_BUFFER = 0;     // リフト・レベラーの完組の予備（未決のため 0）
   var KLAB = { frame: 'フレーム', handle: 'ハンドル', caster: 'キャスター', product: '完成品' };
 
@@ -471,7 +476,6 @@
     var m = {};
     if (PL) Object.keys(PL.models).forEach(function (k) {
       var x = PL.models[k];
-      if (x.self) return;                 // 完成品（リフトなど）はここでは扱わない
       m[norm(k)] = { code: k, name: x.name || '' };
     });
     if (FR) Object.keys(FR.models).forEach(function (k) { if (!m[k]) m[k] = { code: FR.models[k].model, name: '' }; });
@@ -527,6 +531,7 @@
     });
     var isLift = parts.some(function (p) { return p.frame && LIFT_MODELS[p.frame]; });
     var lt = isLift ? 0 : M ? (M.lt || 0) : 0;            // リフト・レベラーは完組が最後（組立の日数は足さない）
+    var prep = isPrep(plKey || input); if (prep) lt = Math.max(lt, PREP_BIZ);   // AB・GB・AST は部品がそろっても2週間
     var ship = !ng && !after && ready ? addBizDays(ready, lt) : null;
     /* 予備（BUFFER）：どの部品も BUFFER 個は無いものとして、そろう日を出す（2026/12/3 花岡専務・業務センター） */
     var b = { units: null, neck: null, ready: null, ng: false, after: false };
@@ -538,7 +543,7 @@
     });
     b.ship = !b.ng && !b.after && b.ready ? addBizDays(b.ready, lt) : null;
     return { model: plKey || (frM && frM.model) || input, name: M ? M.name : '', qty: qty, parts: parts, units: units, neck: neck,
-             ready: ready, ship: ship, lt: lt, ng: ng, after: after, notes: notes, buf: b, BUFFER: BUFFER };
+             ready: ready, ship: ship, lt: lt, ng: ng, after: after, notes: notes, buf: b, BUFFER: BUFFER, prep: prep };
   }
   function framePart(FR, fn, per, qty, today, code) {
     var x = frameInfo(FR, fn, today), need = qty * per, B = LIFT_MODELS[fn] ? LIFT_BUFFER : BUFFER;
@@ -850,7 +855,7 @@
         if (!(rem > 0) || !code) return;
         var fr = framesOf(code, bom, memo);
         Object.keys(fr).forEach(function (f) {
-          orders.push({ frame: f, ship: ship, model: code, name: l.name || '', cust: h.customer_alias || h.customer_name || '',
+          orders.push({ frame: f, ship: ship, use: isPrep(code) && ship ? prepDate(ship) : null, model: code, name: l.name || '', cust: h.customer_alias || h.customer_name || '',
                         no: String(no), qty: rem, per: fr[f], need: rem * fr[f], note: '', od: ymdStr(h.order_date), due: ymdStr(h.due_date) });
         });
       });
@@ -881,10 +886,12 @@
       data.ships.forEach(function (x) { if (x.frame !== name || !x.ship) return; var i = dIdx[isoDay(x.ship)]; if (i != null && i <= T) used[i] += x.need; });
       data.orders.forEach(function (o) {
         if (o.frame !== name) return;
-        var d = o.ship, i;
-        if (!d) i = T; else if (d.getTime() < dates[0].getTime()) i = 0; else { i = dIdx[isoDay(d)]; if (i == null) { ordAfter += o.need; return; } }
+        /* AB・GB・AST は出荷日の2週間前からフレームを使う（取っておいて準備する）。その日がもう過ぎていれば今日使う。遅れ（期限切れ）は出荷日で見る */
+        var d = o.use || o.ship, i;
+        if (o.use && d.getTime() < t0 && !(o.ship && o.ship.getTime() < t0)) i = T;
+        else if (!d) i = T; else if (d.getTime() < dates[0].getTime()) i = 0; else { i = dIdx[isoDay(d)]; if (i == null) { ordAfter += o.need; return; } }
         ord[i] += o.need;
-        if (d && d.getTime() < t0) late += o.need;
+        if (o.ship && o.ship.getTime() < t0) late += o.need;
       });
       var start = fl.start ? day0(fl.start) : dates[0], s0 = dIdx[isoDay(start)];
       if (s0 == null) s0 = start.getTime() < dates[0].getTime() ? 0 : N;
@@ -1056,5 +1063,5 @@
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
            kanriCalc: kanriCalc, actState: actState, holidaysFromEvents: holidaysFromEvents, parsePlanCell: parsePlanCell, planText: planText, kanriToJson: kanriToJson, kanriFromJson: kanriFromJson,
            parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
-           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, LIFT_MODELS: LIFT_MODELS, factoryOf: factoryOf, FRAME_ITEM_OF: FRAME_ITEM_OF, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf, PROC_MAP: PROC_MAP };
+           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, isPrep: isPrep, PREP_BIZ: PREP_BIZ, PREP_DAYS: PREP_DAYS, LIFT_MODELS: LIFT_MODELS, factoryOf: factoryOf, FRAME_ITEM_OF: FRAME_ITEM_OF, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf, PROC_MAP: PROC_MAP };
 });
