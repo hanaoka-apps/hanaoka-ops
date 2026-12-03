@@ -355,7 +355,7 @@
     return {
       kind: 'gse_kanri', version: 1, savedAt: meta && meta.savedAt || null, savedBy: meta && meta.savedBy || null,
       from: iso[0], to: iso[iso.length - 1],
-      off: iso.filter(function (x, i) { return K.off[i]; }), month: K.month || null, anken: K.anken || null,
+      off: iso.filter(function (x, i) { return K.off[i]; }), offOv: K.offOv || undefined, month: K.month || null, anken: K.anken || null,
       rows: K.rows.map(function (r) {
         return { xlRow: r.xlRow, co: r.co, model: r.model, han: r.han, proc: r.proc, cls: r.cls, state: r.state,
                  order: r.order, before: r.before, spec: r.spec, inout: r.inout, staff: r.staff, memo: r.memo || '', target: r.target || null,
@@ -378,7 +378,7 @@
                spec: r.spec || '', inout: r.inout || '', staff: r.staff || '', memo: r.memo || '', target: r.target || null,
                plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act), added: !!r.added };
     });
-    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, month: js.month || null, anken: js.anken || null, ate: ateFromJson(js.ate) };
+    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, offOv: js.offOv || null, month: js.month || null, anken: js.anken || null, ate: ateFromJson(js.ate) };
   }
   /* ---------- Excel から同期（Excel と HTML を同時に使う間） ----------
      ・形（行・日付・受注数など）と数字は Excel に合わせる

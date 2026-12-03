@@ -321,13 +321,17 @@ function renderHelp() {
 <li>マスを選んで数字を打つ → Enter（下へ）／Tab（右へ）。矢印で移動。F2 かダブルクリックで直す。Excel からコピーして貼り付けもできる。</li>
 <li>なぞって（または Shift＋矢印で）範囲を選ぶと、下に計画・実績の合計が出る。範囲を選んで Delete で一括で消せる。</li>
 <li>「◀ 1週」「今日へ」「1週 ▶」で横に動く。表の右下をドラッグすると縦に大きくできる（大きさは覚えます）。</li>
-<li>休みの日は灰色。土曜出勤のときもマスに入れられます。</li>
+<li>休みの日は灰色。土曜出勤のときもマスに入れられます。本番では、土日・祝日・会社の予定表の「休日」が休み、予定表の「土曜出社日」は稼働日。工場だけの休み・出勤は日付の見出しをダブルクリックで切り替え。</li>
+<li>Excel にない機種・工程は「＋ 工程を足す」。会社名〜状態をダブルクリックで直す（「終了」にすると表・印刷・候補から外れる）。</li>
 </ul>
 <h3>■ 当て込み</h3>
 <ul>
 <li>「当て込み」で、人 × 日のマスをなぞって選び、右の候補から仕事を押す。自分の班の工程が先、ほかの班（応援）はあと。</li>
 <li>1 人 1 日に 2 つの仕事は「└ 2つ目」の行に入れる。外作の工程は出ません。</li>
 <li>管理表のマスにマウスを乗せると、その日の担当が出ます。</li>
+<li><b>管理表の中でも当て込みできます</b>：計画のマスを右クリック（または選んで「👷 担当」）→ その日その工程に入る人に ☑。</li>
+<li><b>遅れて翌日も同じ作業になったら</b>「翌日も同じ担当で続ける」：☑ の人を翌稼働日もこの工程にして、その人の後の予定を稼働日 1 日ずつ後ろへずらします（入れ直し不要）。</li>
+<li>「担当・工程で探す」に名前を入れると、その人が入っている計画のマスがオレンジになり、近い日の一覧が出ます。</li>
 </ul>
 <h3>■ 印刷</h3>
 <ul>
@@ -344,7 +348,10 @@ function renderHelp() {
 <li>「Excel を見る（今の正）」は Excel の中身を見るだけ。「HTML で入れる（試行）」で入れて保存します（保存先 SharedMasters）。</li>
 <li>開いたとき Excel のほうが新しければ、自動で Excel から同期します。HTML で入れたマスは、Excel 側でそのマスが直されていなければ残ります。</li>
 <li>本番では Excel をやめて、HTML に直接入れます。</li>
-</ul>`;
+</ul>
+<h3>■ 本番への切り替え（管理者）</h3>
+<div id="honbanBox"></div>`;
+  renderHonbanBox();
 }
 
 
@@ -457,7 +464,7 @@ async function loadHolidays(from, to) {
     if (!r.ok) throw new Error('会社の予定表を読めませんでした（HTTP ' + r.status + '）');
     const j = await r.json();
     (j.value || []).forEach(ev => {
-      const sj = ev.subject || '', to = /出社日|出勤日|稼働日/.test(sj) ? work : /休日|祝|休業/.test(sj) ? off : null;
+      const sj = ev.subject || '', to = /出社日|出勤日|稼働日/.test(sj) ? work : /休日|祝|休業|休暇/.test(sj) ? off : null;
       if (!to) return;
       let d = G.fromIso(ev.start.dateTime.slice(0, 10)); const e = G.fromIso(ev.end.dateTime.slice(0, 10));
       do { to.add(G.isoDay(d)); d = G.addDays(d, 1); } while (d.getTime() < e.getTime());
@@ -467,11 +474,25 @@ async function loadHolidays(from, to) {
   return { off, work };
 }
 /* 休み＝土日・祝日（計算）・予定表の「休日」。予定表の「土曜出社日」などは稼働日 */
+/* 過ぎた日は保存してある休みの印のまま（Excel から引き継いだもの）。今日から先を予定表・祝日で出す。
+   工場だけの休み・出勤は、管理表の日付の見出しをダブルクリックで切り替え（offOv に残る） */
 function applyHolidays(K, cal) {
   if (!K) return;
   const o = {}, w = {}; if (cal) { cal.off.forEach(x => { o[x] = 1; }); cal.work.forEach(x => { w[x] = 1; }); }
-  K.off = G.offDays(K.dates, o, w);
+  const calc = G.offDays(K.dates, o, w), t0 = G.day0(S.today).getTime(), ov = K.offOv || {};
+  K.off = K.dates.map((d, j) => { const iso = G.isoDay(d); if (iso in ov) return !!ov[iso]; return d.getTime() < t0 ? !!K.off[j] : calc[j]; });
 }
+function toggleOff(j) {
+  const K = S.K; if (!K || S.src !== 'html' || !S.kj) return;
+  const d = K.dates[j], iso = G.isoDay(d), now = !!K.off[j];
+  if (!confirm(`${mdS(d)}（${WD[d.getDay()]}）を${now ? '稼働日' : '休み'}にしますか？（工場だけの休み・出勤のとき）`)) return;
+  K.offOv = K.offOv || {}; K.offOv[iso] = !now; K.off[j] = !now;
+  S.rowEdits['off:' + iso] = now ? '稼働日に' : '休みに';
+  renderKanri(); updTrial();
+}
+document.addEventListener('dblclick', e => {
+  const th = e.target.closest('#kgBody thead th[data-j]'); if (th) toggleOff(+th.dataset.j);
+});
 
 /* ---------- 管理表の中で当て込み（計画のマスから担当を選ぶ） ----------
    計画のマスを右クリック（または選んで「👷 担当」）→ その日のその工程に入る人に ☑。
@@ -617,3 +638,33 @@ document.addEventListener('dblclick', e => {
   const td = e.target.closest('#kgBody tr.pl td.fx'); if (!td) return;
   const tr = td.closest('tr'); openRowEdit(+tr.dataset.ri);
 });
+
+
+/* ---------- 本番に切り替える（Excel をやめる） ----------
+   最後に Excel から同期（計画・実績・当て込み・マスタ）してから、保存ファイルに「本番」の印を付ける。
+   本番では Excel を読まない。受注数・月目標・人は HTML のマスタから。休日は会社の予定表と祝日から */
+function renderHonbanBox() {
+  const box = $('honbanBox'); if (!box) return;
+  if (S.sample) { box.innerHTML = '<div class="sub">見本データでは切り替えません。</div>'; return; }
+  if (S.honban) {
+    box.innerHTML = `<div class="sub">今は<b>本番</b>です（Excel は使っていません）。</div>` + (UNLOCK ? '<button class="btn ghost" id="toTrial">試行に戻す（Excel をまた読む）</button>' : '');
+    if ($('toTrial')) $('toTrial').onclick = () => setHonban(false);
+    return;
+  }
+  const ready = S.kj && S.tj && S.wb;
+  box.innerHTML = `<div class="warn"><b>切り替えると Excel は使わなくなります（Excel の入力は HTML に入りません）。</b><span class="todo">→ 工場・営業に「今日から HTML に入れる」と伝えてから押してください</span></div>
+    <button class="btn" id="toHonban"${ready ? '' : ' disabled'}>本番に切り替える（最後に Excel から取り込んでから）</button>
+    ${ready ? '' : '<div class="sub">「HTML で入れる（試行）」で、管理表とマスタ・営業の保存ファイルを作ってから押せます。</div>'}`;
+  if ($('toHonban')) $('toHonban').onclick = () => setHonban(true);
+}
+async function setHonban(on) {
+  if (on) {
+    if (!confirm('本番に切り替えます。\n最後に Excel の中身（計画・実績・当て込み・マスタ）を取り込み、そのあとは Excel を使いません。よろしいですか？')) return;
+    if (!confirm('もう一度確認します。工場・営業に「今日から HTML に入れる」と伝えましたか？')) return;
+    if (S.src !== 'html') setSrc('html');
+    await syncExcel(true); await syncTabsBtn(true); await loadKj();
+  } else if (!confirm('試行に戻します（Excel をまた読みます）。よろしいですか？')) return;
+  const js = S.kj.js; js.honban = on; js.log = (js.log || []).concat([{ at: new Date().toISOString(), by: who(), kind: on ? '本番に切り替え' : '試行に戻す' }]);
+  try { await putKj(js, S.kj.etag); alert(on ? '本番に切り替えました。読み直します。' : '試行に戻しました。読み直します。'); location.reload(); }
+  catch (e) { alert('できませんでした：' + e.message); }
+}
