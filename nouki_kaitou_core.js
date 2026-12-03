@@ -584,21 +584,17 @@
     'DX・DMトレー': ['絞り(入荷)', '袖穴'],
     'SL・SMトレー': ['絞り', '袖穴', '裾切り']
   };
-  /* 共通の行のあとは、DG8・DG6 と同じく工程ごとに2機種を交互に並べる（DL スポット → DMトレー スポット → DL 鍍金出し …） */
+  /* 並び：共通の行 → 1つ目の機種の行（全部）→ 2つ目の機種の行（全部）。機種を混ぜない（2026/12/3 花岡専務）。DG8・DG6 も同じ */
+  var ORDER_GROUPS = { 'DX・DMトレー': ['DX', 'DMトレー'], 'SL・SMトレー': ['SL', 'SMトレー'], DG: ['DG8', 'DG6'] };
   function interleaveShared(rows) {
-    Object.keys(SHARED).forEach(function (sh) {
-      var src = SHARED[sh], at = rows.findIndex(function (r) { return r.item === sh || src.indexOf(r.item) >= 0; });
+    Object.keys(ORDER_GROUPS).forEach(function (sh) {
+      var src = ORDER_GROUPS[sh], inG = function (r) { return r.item === sh || src.indexOf(r.item) >= 0; };
+      var at = rows.findIndex(inG);
       if (at < 0) return;
-      var block = rows.filter(function (r) { return r.item === sh || src.indexOf(r.item) >= 0; });
-      var head = block.filter(function (r) { return r.item === sh; }), procs = [];
-      src.forEach(function (it) { block.forEach(function (r) { if (r.item === it && procs.indexOf(r.proc) < 0) procs.push(r.proc); }); });
-      /* 工程の順は1つ目の機種の並び。2つ目の機種にしかない工程は、その機種の中の1つ前の工程のあとに入れる */
-      var order = [];
-      src.forEach(function (it) { var prev = -1; block.forEach(function (r) { if (r.item !== it) return; var k = order.indexOf(r.proc); if (k < 0) { order.splice(prev + 1, 0, r.proc); k = prev + 1; } prev = k; }); });
-      var out = head.slice();
-      order.forEach(function (p) { src.forEach(function (it) { block.forEach(function (r) { if (r.item === it && r.proc === p) out.push(r); }); }); });
-      var rest = rows.filter(function (r) { return block.indexOf(r) < 0; });
-      var before = rows.slice(0, at).filter(function (r) { return block.indexOf(r) < 0; }).length;
+      var out = rows.filter(function (r) { return r.item === sh; });
+      src.forEach(function (it) { rows.forEach(function (r) { if (r.item === it) out.push(r); }); });
+      var rest = rows.filter(function (r) { return !inG(r); });
+      var before = rows.slice(0, at).filter(function (r) { return !inG(r); }).length;
       rest.splice.apply(rest, [before, 0].concat(out));
       rows.length = 0; rest.forEach(function (r) { rows.push(r); });
     });
