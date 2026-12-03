@@ -345,11 +345,14 @@ console.log('ok2');
   const g = p => K.rows.find(r => r.item === 'DX・DMトレー' && r.proc === p);
   assert.equal(g('絞り(入荷)').plan[0], 10); assert.equal(g('絞り(入荷)').act[0], 8); assert.equal(g('袖穴').plan[1], 7);
   assert.equal(K.rows[1].item, 'DX・DMトレー');                                     // DX の前に来る
-  assert.equal(K.rows.slice(1, 6).map(r => r.item + ':' + r.proc).join(','), 'DX・DMトレー:絞り(入荷),DX・DMトレー:袖穴,DX:スポット,DMトレー:スポット,DX:全周ゴム');   // 工程ごとに交互
+  assert.equal(K.rows.slice(1, 6).map(r => r.item + ':' + r.proc).join(','), 'DX・DMトレー:絞り(入荷),DX・DMトレー:袖穴,DX:スポット,DX:全周ゴム,DMトレー:スポット');   // 機種を混ぜない
   assert.equal(C.itemGroup('DMトレー'), 'DX・DMトレー'); assert.equal(C.itemGroup('SL'), 'SL・SMトレー');
   const again = C.kanriFromJson(C.kanriToJson(K, {}));
   assert.equal(again.rows.map(r => r.item + r.proc + r.plan.join()).join(), K.rows.map(r => r.item + r.proc + r.plan.join()).join());
 }
+{ const mk = (item, proc) => ({ item, proc, note: '', plan: {}, rec: {}, act: {} });
+  const K = C.kanriFromJson({ kind: 'frame_kanri', version: 1, from: '2026-12-01', to: '2026-12-01', rows: [mk('DG', 'フレーム絞り'), mk('DG8', '袖穴'), mk('DG6', '袖穴'), mk('DG8', 'スポット'), mk('DG6', 'スポット'), mk('DA', '全周ゴム')] });
+  assert.equal(K.rows.slice(0, 6).map(r => r.item + ':' + r.proc).join(','), 'DG:フレーム絞り,DG8:袖穴,DG8:スポット,DG6:袖穴,DG6:スポット,DA:全周ゴム'); }
 console.log('ok-proc');
 
 /* ok-buffer：予備10 */
