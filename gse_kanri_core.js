@@ -390,9 +390,15 @@
     if (k === 'p') return planText(r.plan[j], r.rec ? r.rec[j] : null);
     return r.act[j] == null ? '' : String(r.act[j]);
   }
+  function applyOffOv(dates, off, ov) {
+    if (!ov) return off;
+    return dates.map(function (d, j) { var k = isoDay(d); return k in ov ? !!ov[k] : !!off[j]; });
+  }
   function syncFromExcel(xl, prev, edited) {
     edited = edited || {};
     var out = { dates: xl.dates, off: xl.off, month: xl.month, anken: xl.anken, rows: [], ate: null, kept: 0, recKept: 0, dropped: 0, edited: {} };
+    /* HTML で決めた休み・出勤（offOv）は Excel から同期しても残し、Excel の休みの印より優先する */
+    if (prev && prev.offOv) { out.offOv = prev.offOv; out.off = applyOffOv(xl.dates, xl.off, prev.offOv); }
     var pIdx = {}, pIso = {};
     if (prev) {
       prev.dates.forEach(function (d, j) { pIso[isoDay(d)] = j; });
@@ -675,5 +681,5 @@
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
            baseIndex: baseIndex, rowCalc: rowCalc, delayStatus: delayStatus, autoRec: autoRec, actState: actState, staffByRow: staffByRow, fieldView: fieldView, hans: hans, clsRank: clsRank,
-           toJson: toJson, fromJson: fromJson, labelOf: labelOf, ateKey: ateKey, ateText: ateText, ateToJson: ateToJson, ateFromJson: ateFromJson, syncAte: syncAte, taskOptions: taskOptions, extendDates: extendDates, ankenSummary: ankenSummary, jpHolidays: jpHolidays, offDays: offDays, nextWorkIdx: nextWorkIdx, shiftPerson: shiftPerson, monthSummary: monthSummary, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
+           toJson: toJson, fromJson: fromJson, labelOf: labelOf, ateKey: ateKey, ateText: ateText, ateToJson: ateToJson, ateFromJson: ateFromJson, syncAte: syncAte, taskOptions: taskOptions, extendDates: extendDates, ankenSummary: ankenSummary, jpHolidays: jpHolidays, offDays: offDays, nextWorkIdx: nextWorkIdx, shiftPerson: shiftPerson, monthSummary: monthSummary, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, applyOffOv: applyOffOv, markEdited: markEdited, sample: sample };
 });
