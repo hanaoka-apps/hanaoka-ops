@@ -306,6 +306,7 @@
     var arr = function (o) { return iso.map(function (k) { return o && o[k] != null ? +o[k] : null; }); };
     var rows = (js.rows || []).map(function (r) {
       if (items.indexOf(r.item) < 0) items.push(r.item);
+      if (LIFT_MODELS[r.item] === 'lev' && r.proc === 'テーブル・入荷') r = Object.assign({}, r, { proc: 'テーブル・ロボット溶接' });   // 12/3 の名前の直し
       return { item: r.item, proc: r.proc, note: r.note || '', plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
     });
     rows = alignProcs(rows, dates.length);
@@ -578,9 +579,11 @@
      /E・/T は同じ構成として元の型式で数える。/SW・/PART は仕様が違うので数えない（あとで別の型式として足す）。v27 は FUJIN の構成が入ってから */
   var LIFT_PARTS = ['テーブル', 'シザー', '下部フレーム'];
   var LIFT_STEP = { lift: ['ロボット溶接', '塗装出し', '塗装戻り'], lev: ['入荷', '塗装出し', '塗装戻り'] };
+  /* レベラーでも、テーブルは社内でロボット溶接（入荷ではない。2026/12/3 花岡専務） */
+  function liftSteps(model, part) { return LIFT_MODELS[model] === 'lev' && part !== 'テーブル' ? LIFT_STEP.lev : LIFT_STEP.lift; }
   var LIFT_MODELS = { UDL15: 'lift', UDL25: 'lift', UDA35W: 'lift', UDA50: 'lift', UDA80: 'lift', UDS50W: 'lift', UDLV15: 'lev', UDLV25: 'lev', UDLV50: 'lev' };
   Object.keys(LIFT_MODELS).forEach(function (m) {
-    var l = []; LIFT_PARTS.forEach(function (pt) { LIFT_STEP[LIFT_MODELS[m]].forEach(function (st) { l.push(pt + '・' + st); }); });
+    var l = []; LIFT_PARTS.forEach(function (pt) { liftSteps(m, pt).forEach(function (st) { l.push(pt + '・' + st); }); });
     l.push('完組'); PROCS_OF[m] = l;
   });
   /* 工場：'3'＝第三工場（リフト・レベラー）、'1'＝第一工場（台車のフレーム） */
@@ -631,7 +634,7 @@
         var paint = Object.keys(bom[m] || {}).filter(function (c) { return R[c] && re.test(nm(c)); });
         var under = []; paint.forEach(function (c) { Object.keys(bom[c] || {}).forEach(function (k) { if (R[k]) under.push(R[k][0]); }); });
         var pi = join(paint.map(function (c) { return R[c][0]; })), ui = join(under);
-        LIFT_STEP[LIFT_MODELS[m]].forEach(function (st) { var x = /塗装/.test(st) ? pi : ui; if (x) out[pt + '・' + st] = x; });
+        liftSteps(m, pt).forEach(function (st) { var x = /塗装/.test(st) ? pi : ui; if (x) out[pt + '・' + st] = x; });
       });
       if (R[m]) out['完組'] = R[m][0];
       info[m] = out;
