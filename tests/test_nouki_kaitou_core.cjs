@@ -370,5 +370,11 @@ console.log('ok-proc');
   assert.strictEqual(a('DA', '絞り').code, '21061401001-A');
   assert.strictEqual(a('DA', 'コーナーカット'), null);
   assert.strictEqual(a('DG8', '全周ゴム'), null);
+  assert.strictEqual(a('DA', '梁絞り'), null);                     // ハリのプレスはこのテストの構成に無い
+  const info2 = NC2.buildProcInfo('品目ｺｰﾄﾞ,品目名,手順№,優先№,工程ｺｰﾄﾞ,工程名,内外区分,内外区分名\n' +
+    '21081901000,DG8,1,1,1,ﾀﾞﾝﾃﾞｨ全周ｺﾞﾑ他,0,社内\n21081901002-A,DGﾌﾚｰﾑ/ﾌﾟﾚｽ,1,1,1,外注 ﾌﾚｰﾑﾌﾟﾚｽ,1,社外\n21081901006-A,DGﾊﾘ/絞り,1,1,1,外注 ﾊﾘ絞り,1,社外\n',
+    { '21081901000': { '21081901002-A': 1, '21081901006-A': 1 } });
+  assert.strictEqual(NC2.procInfoOf(info2, 'DG', 'フレーム絞り').code, '21081901002-A');
+  assert.strictEqual(NC2.procInfoOf(info2, 'DG', '梁絞り').code, '21081901006-A');
   console.log('ok-procno');
 })();
