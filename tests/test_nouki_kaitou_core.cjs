@@ -384,7 +384,9 @@ console.log('ok-proc');
   const L = require('../nouki_kaitou_core.js'), assert = require('assert');
   assert.strictEqual(L.finalProc('UDL25'), '完組');
   assert.strictEqual(L.PROCS_OF.UDL25[0], 'テーブル・ロボット溶接');
-  assert.strictEqual(L.PROCS_OF.UDLV25[0], 'テーブル・入荷');
+  assert.strictEqual(L.PROCS_OF.UDLV25[0], 'テーブル・ロボット溶接');
+  assert.strictEqual(L.PROCS_OF.UDLV25[3], 'シザー・入荷');
+  { const d = [new Date(2026, 11, 1)]; const K = L.kanriFromJson({ kind: 'frame_kanri', from: '2026-12-01', to: '2026-12-01', rows: [{ item: 'UDLV25', proc: 'テーブル・入荷', plan: { '2026-12-01': 3 }, act: {} }] }); assert.ok(K.rows.some(r => r.item === 'UDLV25' && r.proc === 'テーブル・ロボット溶接' && r.plan[0] === 3)); assert.ok(!K.rows.some(r => r.proc === 'テーブル・入荷')); }
   assert.strictEqual(L.PROCS_OF.UDLV25.length, 10);
   assert.strictEqual(L.factoryOf('UDA50'), '3');
   assert.strictEqual(L.factoryOf('DA'), '1');
