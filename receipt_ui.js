@@ -47,6 +47,8 @@
 
     function ulog(name) { try { if (ctx.ulog) ctx.ulog(name); } catch (e) { /* 記録の失敗で止めない */ } }
     function who(u) { return String(u || '').split('@')[0]; }
+    function issuer(r) { return (r && r.issuedByName) || who(r && r.issuedBy); }   // 発行した人：記録に表示名があればそれ（なければ、アカウント名）
+    function myName() { var u = ctx.user ? ctx.user() : null; return (u && u.name) || ''; }
     function md(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s || '') ? (+s.slice(5, 7)) + '/' + (+s.slice(8, 10)) : ''; }
     function me() { var u = ctx.user ? ctx.user() : null; return (u && (u.username || u.name)) || ''; }
 
@@ -83,7 +85,7 @@
     api.badge = function (no) {
       if (state !== 'ok') return '';
       var a = api.active(no); if (!a) return '';
-      return '<span class="tag ok rc-badge" title="' + E(a.number + '（' + md(a.issueDate) + '・' + who(a.issuedBy) + '）') + '">領収証：発行済み</span>';
+      return '<span class="tag ok rc-badge" title="' + E(a.number + '（' + md(a.issueDate) + '・' + issuer(a) + '）') + '">領収証：発行済み</span>';
     };
     api.button = function (order) {
       if (state !== 'ok') return '';
@@ -95,7 +97,7 @@
     api.note = function (order) {
       if (state !== 'ok') return '';
       var o = R.orderInfo(order), a = api.active(o.no);
-      if (a) return E(a.number + '　' + R.jaDate(a.issueDate) + '　発行者 ' + who(a.issuedBy) + (a.reissueCount ? '　再発行 ' + a.reissueCount + '回' : ''));
+      if (a) return E(a.number + '　' + R.jaDate(a.issueDate) + '　発行者 ' + issuer(a) + (a.reissueCount ? '　再発行 ' + a.reissueCount + '回' : ''));
       var el = R.eligibility(o); return el.ok ? '未発行' : '<span class="muted">' + E(el.reason) + '</span>';
     };
     api.searchText = function (no) { var a = api.active(no); return a ? '領収証 発行済み ' + a.number : ''; };
@@ -192,6 +194,7 @@
     // 書類の「担当者」＝発行した人。見本と新しく出すときは、いまの人。発行済みの再印刷は、記録の発行者
     function staffName(rec) {
       var u = ctx.user ? ctx.user() : null, mine = me();
+      if (rec && rec.issuedByName) return rec.issuedByName;
       if (!rec || !rec.issuedBy || rec.issuedBy === mine) return (u && u.name) || who(mine);
       return who(rec.issuedBy);
     }
@@ -246,7 +249,7 @@
         shown.map(function (r) {
           var v = !R.isActive(r);
           return '<tr class="' + (v ? 'void' : '') + '"><td><b>' + E(r.number) + '</b></td><td>' + E(R.jaDate(r.paidDate)) + '</td><td>' + E(R.jaDate(r.issueDate)) + '</td><td>' + E(r.atena) + '</td><td>' + E(r.proviso) + '</td><td class="num">' + E(R.yen(r.amount)) + '</td>' +
-            '<td class="st"><span class="tag ' + (v ? 'info' : 'ok') + '">' + E(r.status) + '</span>' + (r.reissueCount ? ' <span class="muted">再発行 ' + r.reissueCount + '回</span>' : '') + '</td><td>' + E(who(r.issuedBy)) + '</td><td>#' + E(r.orderNo) + '</td>' +
+            '<td class="st"><span class="tag ' + (v ? 'info' : 'ok') + '">' + E(r.status) + '</span>' + (r.reissueCount ? ' <span class="muted">再発行 ' + r.reissueCount + '回</span>' : '') + '</td><td>' + E(issuer(r)) + '</td><td>#' + E(r.orderNo) + '</td>' +
             '<td class="st"><button type="button" class="btn sec sm" data-rc="viewrec" data-id="' + E(r.id) + '">書類を見る</button></td></tr>';
         }).join('') + '</tbody></table>' +
         (rows.length > shown.length ? '<div class="rc-btns"><button type="button" class="btn sec" data-rc="more">さらに表示</button></div>' : '');
@@ -264,7 +267,7 @@
         M.recs.map(function (r) {
           var v = !R.isActive(r);
           return '<tr class="' + (v ? 'void' : '') + '"><td><b>' + E(r.number) + '</b></td><td>' + E(R.jaDate(r.paidDate)) + '</td><td>' + E(R.jaDate(r.issueDate)) + '</td><td>' + E(r.atena) + '</td><td class="num">' + E(R.yen(r.amount)) + '</td>' +
-            '<td class="st"><span class="tag ' + (v ? 'info' : 'ok') + '">' + E(r.status) + '</span>' + (v ? ' <a href="#" data-rc="viewvoid" data-id="' + E(r.id) + '">控えを見る</a>' : '') + (r.reissueCount ? ' <span class="muted">再発行 ' + r.reissueCount + '回</span>' : '') + '</td><td>' + E(who(r.issuedBy)) + '</td><td>' + E(r.source === 'ec_sales' ? 'EC売上アプリ' : r.source === 'ec_viewer' ? '閲覧画面' : r.source) + '</td><td class="muted">' + E(r.note) + '</td></tr>';
+            '<td class="st"><span class="tag ' + (v ? 'info' : 'ok') + '">' + E(r.status) + '</span>' + (v ? ' <a href="#" data-rc="viewvoid" data-id="' + E(r.id) + '">控えを見る</a>' : '') + (r.reissueCount ? ' <span class="muted">再発行 ' + r.reissueCount + '回</span>' : '') + '</td><td>' + E(issuer(r)) + '</td><td>' + E(r.source === 'ec_sales' ? 'EC売上アプリ' : r.source === 'ec_viewer' ? '閲覧画面' : r.source) + '</td><td class="muted">' + E(r.note) + '</td></tr>';
         }).join('') + '</tbody></table></div>';
     }
     function listHtml() {
@@ -273,7 +276,7 @@
       h += settingsHtml();
       if (actives.length > 1) h += '<div class="rc-alert err">この注文に、有効な領収証が ' + actives.length + '枚あります（ほぼ同時に発行された可能性があります）。不要なほうを取り消してください。</div>';
       actives.forEach(function (a) {
-        h += '<div class="rc-act"><b>発行済み</b>　' + E(a.number) + '　' + E(R.jaDate(a.issueDate)) + '　' + E(a.atena) + '　' + E(R.yen(a.amount)) + '（発行者 ' + E(who(a.issuedBy)) + '）' +
+        h += '<div class="rc-act"><b>発行済み</b>　' + E(a.number) + '　' + E(R.jaDate(a.issueDate)) + '　' + E(a.atena) + '　' + E(R.yen(a.amount)) + '（発行者 ' + E(issuer(a)) + '）' +
           (needStamp(a.amount) ? '<div class="muted" style="color:var(--amber,#9a5b00)">' + E(STAMP_NOTE) + '</div>' : '') + '<div class="muted">もう一度出すときは「再発行」です（再発行の回数が記録され、書類に「再発行」と入ります）。宛名や金額を変えるときは、元を取消にして、新しく発行します。</div>';
         if (M.cancelId === a.id) {
           h += '<div class="row"><input type="text" id="rc-reason" placeholder="取り消す理由（任意）" maxlength="100" style="flex:1;min-width:200px;font:inherit;padding:6px 9px;border:1px solid var(--line-strong,#c9cde6);border-radius:7px">' +
@@ -420,7 +423,7 @@
       try { var recs = await store.loadFor(M.o.no); byOrder[M.o.no] = recs; if (!recs.length) delete byOrder[M.o.no]; M.recs = recs.slice(); } catch (e) { /* いまの記録で続ける */ }
       if (ctx.onChange) ctx.onChange();
     }
-    function existsMsg(cur) { return 'この注文には、すでに領収証が発行されています（' + cur.number + '・' + md(cur.issueDate) + '・' + who(cur.issuedBy) + '）。ほかの人が先に発行しました。内容は、下の記録で確かめてください'; }
+    function existsMsg(cur) { return 'この注文には、すでに領収証が発行されています（' + cur.number + '・' + md(cur.issueDate) + '・' + issuer(cur) + '）。ほかの人が先に発行しました。内容は、下の記録で確かめてください'; }
 
     async function doIssue() {
       var v = syncBreakdown(); showErrors(v);
@@ -431,7 +434,7 @@
       M.busy = true;
       if (!(await needWrite())) return;
       var data = { orderNo: M.o.no, atena: v.value.atena, proviso: v.value.proviso, amount: v.value.amount, tax: v.value.tax, issueDate: v.value.issueDate, paidDate: v.value.paidDate, office: (store.hasOffice && officeAt(M.form.office) ? officeAt(M.form.office).name : ''), note: v.value.note };
-      var opt = { user: me(), source: ctx.source };
+      var opt = { user: me(), userName: myName(), source: ctx.source };
       try {
         var r = rp ? await store.replace(rp, data, opt) : await store.issue(data, opt);
         M.busy = false;

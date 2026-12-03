@@ -11,8 +11,8 @@
 (function (root) {
   'use strict';
   var GRAPH = 'https://graph.microsoft.com/v1.0';
-  var COLS = ['Title', 'OrderNo', 'Atena', 'Proviso', 'Amount', 'Tax', 'IssueDate', 'PaidDate', 'Office', 'IssuedBy', 'Status', 'ReissueCount', 'Note', 'Source'];   // PaidDate＝領収日・Office＝拠点（あとから足した列。なくても動く：api.hasPaidDate／api.hasOffice）
-  var WRITABLE = COLS.slice(), OPTIONAL = ['PaidDate', 'Office'];
+  var COLS = ['Title', 'OrderNo', 'Atena', 'Proviso', 'Amount', 'Tax', 'IssueDate', 'PaidDate', 'Office', 'IssuedBy', 'IssuedByName', 'Status', 'ReissueCount', 'Note', 'Source'];   // PaidDate＝領収日・Office＝拠点・IssuedByName＝発行した人の表示名（あとから足した列。なくても動く：api.hasPaidDate／api.hasOffice）
+  var WRITABLE = COLS.slice(), OPTIONAL = ['PaidDate', 'Office', 'IssuedByName'];
   // 会社の情報は、見積アプリ（quote_store.js）と同じ場所（SharedMasters と同じサイトのリスト SD_設定、Title＝「会社」の行の Data）から、読むだけ
   var COMPANY_SITE_ID = 'hanaokacorp.sharepoint.com,57813f25-8b28-40ac-affa-1e7d06d56802,eb428e92-6c63-46a9-a144-f6a2283a2f23';
   var COMPANY_LIST = 'SD_設定', COMPANY_TITLE = '会社';
@@ -102,13 +102,13 @@
     }
 
     /* 発行：その注文に有効な記録がすでにあれば、作らない（{ result:'exists', current }）。作る直前に読み直す（同時に別の人が発行した場合に備える）。
-     * form＝{ orderNo, atena（敬称つき）, proviso, amount, tax, issueDate（発行日）, paidDate（領収日）, note }、o＝{ user, source, now, ignoreId（差し替えで取り消す予定の記録の id。これは重複とみなさない） }
+     * form＝{ orderNo, atena（敬称つき）, proviso, amount, tax, issueDate（発行日）, paidDate（領収日）, note }、o＝{ user, userName（表示名）, source, now, ignoreId（差し替えで取り消す予定の記録の id。これは重複とみなさない） }
      * 項目を作ってから、その ID で領収証番号（Title）を付ける。番号が付かなかったら、E.code='NUMBER' の例外（記録は残る。次に開いたときも、同じ番号で出る）。 */
     api.issue = async function (form, o) {
       o = o || {};
       var cur = (await api.loadFor(form.orderNo)).filter(function (r) { return R.isActive(r) && r.id !== String(o.ignoreId || ''); });
       if (cur.length) return { result: 'exists', current: cur[0] };
-      var rec = { orderNo: form.orderNo, atena: form.atena, proviso: form.proviso, amount: form.amount, tax: form.tax, issueDate: form.issueDate, paidDate: form.paidDate || '', office: form.office || '', issuedBy: o.user || '', status: R.STATUS.issued, reissueCount: 0, note: form.note || '', source: o.source || '' };
+      var rec = { orderNo: form.orderNo, atena: form.atena, proviso: form.proviso, amount: form.amount, tax: form.tax, issueDate: form.issueDate, paidDate: form.paidDate || '', office: form.office || '', issuedBy: o.user || '', issuedByName: o.userName || '', status: R.STATUS.issued, reissueCount: 0, note: form.note || '', source: o.source || '' };
       var made = await req('POST', listPath(opt.listName) + '/items', { fields: clean(R.toFields(rec)) }, true);   // Title は仮のまま作る
       var number = R.numberOf(made.id, R.yearJst(o.now));
       try { await patch(made.id, { Title: number }); }
