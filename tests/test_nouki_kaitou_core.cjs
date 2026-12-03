@@ -322,13 +322,31 @@ console.log('ok2');
     mk('DMトレー', '全周ゴム'), mk('SA', '全周ゴム', { '2026-12-03': 9 }), mk('SA', '鍍金出し', { '2026-12-02': 1 })   // DMトレーはそのまま。SA の入力ありの余分な行は残す
   ] };
   const K = C.kanriFromJson(js), by = it => K.rows.filter(r => r.item === it).map(r => r.proc).join('>');
-  assert.equal(by('SL'), '絞り>袖穴>裾切り>スポット');
-  assert.equal(by('SMトレー'), '絞り>袖穴>スポット');
+  assert.equal(by('SL'), 'スポット');
+  assert.equal(by('SMトレー'), 'スポット');
+  assert.equal(by('SL・SMトレー'), '絞り>袖穴>裾切り');
+  assert.equal(K.rows.find(r => r.item === 'SL・SMトレー' && r.proc === '裾切り').plan[1], 5);   // SL の裾切りの計画はまとめた行へ
+  assert.ok(K.rows.findIndex(r => r.item === 'SL・SMトレー') < K.rows.findIndex(r => r.item === 'SL'));
   assert.equal(by('DMトレー'), '全周ゴム');
   assert.equal(by('SA'), '絞り>袖穴>スポット>全周ゴム>鍍金出し');
-  assert.equal(K.rows.find(r => r.item === 'SL' && r.proc === '裾切り').plan[1], 5);       // 入っていた計画は消えない
   const again = C.kanriFromJson(C.kanriToJson(K, {}));                                      // 保存して読み直しても同じ
   assert.equal(again.rows.map(r => r.item + r.proc).join(), K.rows.map(r => r.item + r.proc).join());
+}
+// DL（DX）と DMトレー：絞り・袖穴をまとめ、数字は足して引き継ぐ
+{
+  const mk = (item, proc, plan, act) => ({ item, proc, note: '', plan: plan || {}, rec: {}, act: act || {} });
+  const K = C.kanriFromJson({ kind: 'frame_kanri', version: 1, from: '2026-12-01', to: '2026-12-02', rows: [
+    mk('DA', '全周ゴム'), mk('DX', '絞り(入荷)', { '2026-12-01': 10 }, { '2026-12-01': 8 }), mk('DX', '袖穴', { '2026-12-02': 4 }), mk('DX', 'スポット'), mk('DX', '全周ゴム'),
+    mk('DMトレー', '袖穴', { '2026-12-02': 3 }), mk('DMトレー', 'スポット') ] });
+  const by = it => K.rows.filter(r => r.item === it).map(r => r.proc).join('>');
+  assert.equal(by('DX・DMトレー'), '絞り(入荷)>袖穴');
+  assert.equal(by('DX'), 'スポット>全周ゴム');
+  assert.equal(by('DMトレー'), 'スポット');
+  const g = p => K.rows.find(r => r.item === 'DX・DMトレー' && r.proc === p);
+  assert.equal(g('絞り(入荷)').plan[0], 10); assert.equal(g('絞り(入荷)').act[0], 8); assert.equal(g('袖穴').plan[1], 7);
+  assert.equal(K.rows[1].item, 'DX・DMトレー');                                     // DX の前に来る
+  const again = C.kanriFromJson(C.kanriToJson(K, {}));
+  assert.equal(again.rows.map(r => r.item + r.proc + r.plan.join()).join(), K.rows.map(r => r.item + r.proc + r.plan.join()).join());
 }
 console.log('ok-proc');
 

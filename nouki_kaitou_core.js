@@ -309,6 +309,8 @@
       if (LIFT_MODELS[r.item] === 'lev' && r.proc === 'テーブル・入荷') r = Object.assign({}, r, { proc: 'テーブル・ロボット溶接' });   // 12/3 の名前の直し
       return { item: r.item, proc: r.proc, note: r.note || '', plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
     });
+    rows = mergeShared(rows, dates.length);
+    Object.keys(SHARED).forEach(function (sh) { if (items.indexOf(sh) < 0 && rows.some(function (r) { return r.item === sh; })) items.push(sh); });
     rows = alignProcs(rows, dates.length);
     return { dates: dates, rows: rows, items: items, caps: js.caps || {}, counts: js.counts || {}, countCalc: js.countCalc || {} };
   }
@@ -571,9 +573,41 @@
      この3機種にメッキは無い。コーナーカットは計画で見ない */
   var PROCS_OF = {
     SA: ['絞り', '袖穴', 'スポット', '全周ゴム'],
-    SL: ['絞り', '袖穴', '裾切り', 'スポット'],
-    'SMトレー': ['絞り', '袖穴', 'スポット']
+    SL: ['スポット'],
+    'SMトレー': ['スポット'],
+    /* 途中まで同じ部品を作る機種は、そこまでを1行にまとめる（2026/12/3 花岡専務）。
+       DL と DMトレー：絞り・袖穴が同じ（スポットから分かれる）／SL と SMトレー：絞り・袖穴・裾切りが同じ（スポットから分かれる） */
+    'DX・DMトレー': ['絞り(入荷)', '袖穴'],
+    'SL・SMトレー': ['絞り', '袖穴', '裾切り']
   };
+  var SHARED = { 'DX・DMトレー': ['DX', 'DMトレー'], 'SL・SMトレー': ['SL', 'SMトレー'] };
+  /* 前は機種ごとに別の行だった共通の工程を、まとめた行へ移す（数字は足して引き継ぐ。計画・挽回・実績とも） */
+  function mergeShared(rows, n) {
+    var same = function (a, b) { var k = function (x) { return String(x).replace(/\(.*\)/, ''); }; return k(a) === k(b); };
+    Object.keys(SHARED).forEach(function (sh) {
+      var spec = PROCS_OF[sh], src = SHARED[sh];
+      var firstAt = -1;
+      rows.forEach(function (r, i) { if (firstAt < 0 && (r.item === sh || (src.indexOf(r.item) >= 0 && spec.some(function (p) { return same(p, r.proc); })))) firstAt = i; });
+      if (firstAt < 0) return;
+      var made = spec.map(function (p) {
+        var have = rows.filter(function (r) { return r.item === sh && same(p, r.proc); })[0];
+        return have || { item: sh, proc: p, note: '', plan: new Array(n).fill(null), rec: new Array(n).fill(null), act: new Array(n).fill(null) };
+      });
+      var add = function (a, b) { for (var i = 0; i < n; i++) if (b[i] != null) a[i] = (a[i] || 0) + b[i]; };
+      var keep = [];
+      rows.forEach(function (r) {
+        var j = src.indexOf(r.item) >= 0 ? spec.findIndex(function (p) { return same(p, r.proc); }) : -1;
+        if (j >= 0) { add(made[j].plan, r.plan); add(made[j].rec, r.rec || []); add(made[j].act, r.act); if (r.note && !made[j].note) made[j].note = r.note; return; }
+        if (r.item === sh) return;
+        keep.push(r);
+      });
+      /* まとめた行は、元の機種の行の一番前に置く */
+      var at = 0; for (var i = 0; i < firstAt && i < rows.length; i++) if (keep.indexOf(rows[i]) >= 0) at++;
+      keep.splice.apply(keep, [at, 0].concat(made));
+      rows.length = 0; keep.forEach(function (r) { rows.push(r); });
+    });
+    return rows;
+  }
   /* 第三工場：ダンディリフト・ダンディレベラー（2026/12/3 花岡専務）。型式ごとに3部品（テーブル・シザー・下部フレーム）を追いかけ、そろったあとに「完組」。
      完組が最後の工程（引き当て・納期回答は完組の数で見る）。レベラーのシザーは内側・外側をまとめて1行。
      /E・/T は同じ構成として元の型式で数える。/SW・/PART は仕様が違うので数えない（あとで別の型式として足す）。v27 は FUJIN の構成が入ってから */
@@ -596,10 +630,10 @@
      ハリ（持ち手の部品）の工程は除く。見つからない工程は null（画面には出さない）。
      routeText = 品目手順マスタ.csv（品目ｺｰﾄﾞ,品目名,手順№,優先№,工程ｺｰﾄﾞ,工程名,内外区分,内外区分名 …） */
   var PROC_WORD = { '全周ゴム': /全周ゴム/, '鍍金出し': /メッキ|鍍金/, '鍍金戻り': /メッキ|鍍金/, 'スポット': /スポット/,
-                    '袖穴': /フレーム袖[孔穴]/, '絞り': /フレーム(プレス|絞り)/, 'フレーム絞り': /フレーム(プレス|絞り)/,
+                    '袖穴': /フレーム袖[孔穴]/, '絞り': /フレーム(プレス|絞り)/, '絞り(入荷)': /フレーム(プレス|絞り)/, 'フレーム絞り': /フレーム(プレス|絞り)/,
                     '梁絞り': /ハリ(プレス|絞り)/, '梁袖穴': /ハリ袖[孔穴]/, '裾切り': /裾切/ };
   /* 管理表で DG8・DG6 をまとめて「DG」と書く工程（フレーム絞り・梁絞り）は、DG8 の品目で見る（DG6 も同じ品目を使う） */
-  var PROC_ITEM_OF = { DG: 'DG8' };
+  var PROC_ITEM_OF = { DG: 'DG8', 'DX・DMトレー': 'DL', 'SL・SMトレー': 'SL' };
   function buildProcInfo(routeText, bom) {
     var rows = parseCsv(routeText), R = {}, h = rows[0] || [], iC = h.indexOf('品目ｺｰﾄﾞ'), iN = h.indexOf('品目名'), iNo = h.indexOf('手順№'),
         iP = h.indexOf('工程名'), iIO = h.indexOf('内外区分名');
