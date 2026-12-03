@@ -573,7 +573,10 @@
      ハリ（持ち手の部品）の工程は除く。見つからない工程は null（画面には出さない）。
      routeText = 品目手順マスタ.csv（品目ｺｰﾄﾞ,品目名,手順№,優先№,工程ｺｰﾄﾞ,工程名,内外区分,内外区分名 …） */
   var PROC_WORD = { '全周ゴム': /全周ゴム/, '鍍金出し': /メッキ|鍍金/, '鍍金戻り': /メッキ|鍍金/, 'スポット': /スポット/,
-                    '袖穴': /フレーム袖[孔穴]/, '絞り': /フレーム(プレス|絞り)/, '裾切り': /裾切/ };
+                    '袖穴': /フレーム袖[孔穴]/, '絞り': /フレーム(プレス|絞り)/, 'フレーム絞り': /フレーム(プレス|絞り)/,
+                    '梁絞り': /ハリ(プレス|絞り)/, '梁袖穴': /ハリ袖[孔穴]/, '裾切り': /裾切/ };
+  /* 管理表で DG8・DG6 をまとめて「DG」と書く工程（フレーム絞り・梁絞り）は、DG8 の品目で見る（DG6 も同じ品目を使う） */
+  var PROC_ITEM_OF = { DG: 'DG8' };
   function buildProcInfo(routeText, bom) {
     var rows = parseCsv(routeText), R = {}, h = rows[0] || [], iC = h.indexOf('品目ｺｰﾄﾞ'), iN = h.indexOf('品目名'), iNo = h.indexOf('手順№'),
         iP = h.indexOf('工程名'), iIO = h.indexOf('内外区分名');
@@ -594,7 +597,7 @@
       Object.keys(PROC_WORD).forEach(function (pn) {
         for (var j = 0; j < chain.length; j++) {
           var nm = String(chain[j].proc).normalize('NFKC');
-          if (PROC_WORD[pn].test(nm) && !/ハリ/.test(nm)) { out[pn] = chain[j]; return; }
+          if (PROC_WORD[pn].test(nm) && (/^梁/.test(pn) || !/ハリ/.test(nm))) { out[pn] = chain[j]; return; }
         }
       });
       info[FRAME_CODES[fc]] = out;
@@ -604,7 +607,7 @@
   /* 計画表の品目名（DX など）と工程名から { code, item, no, proc, io } を返す。無ければ null */
   function procInfoOf(info, item, proc) {
     if (!info) return null;
-    var fn = item; Object.keys(FRAME_ITEM_OF).forEach(function (k) { if (FRAME_ITEM_OF[k] === item) fn = k; });
+    var fn = PROC_ITEM_OF[item] || item; Object.keys(FRAME_ITEM_OF).forEach(function (k) { if (FRAME_ITEM_OF[k] === item) fn = k; });
     return (info[fn] && info[fn][proc]) || null;
   }
 
