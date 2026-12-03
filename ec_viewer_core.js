@@ -31,6 +31,22 @@
     var s = V.STAGES.filter(function (x) { return x.k === k; })[0]; return s ? s.label : (k === 'cancelled' ? V.CANCELLED.label : k === 'past' ? V.PAST.label : '');
   };
 
+  /* 利用者の限定。名簿（SharedMasters の設定ファイル。{ "users": ["氏名またはメール", …] }。配列だけでも可）に、サインインした人がいるか。
+   * 氏名は、空白（全角を含む）・大文字小文字・全角半角の違いを無視して、アカウントの表示名かメールと照らす。個人名は、この公開リポジトリには書かない。
+   * 戻り値＝{ ok, why }。why＝'form'（名簿の形が正しくない）／'empty'（名簿が空）／'no'（名簿にいない） */
+  V.accessNorm = function (s) {
+    s = String(s == null ? '' : s); try { s = s.normalize('NFKC'); } catch (e) { /* そのまま */ }
+    return s.replace(/[\s\u3000]+/g, '').toLowerCase();
+  };
+  V.accessCheck = function (data, acc) {
+    var list = Array.isArray(data) ? data : (data && Array.isArray(data.users) ? data.users : null);
+    if (!list) return { ok: false, why: 'form' };
+    list = list.map(V.accessNorm).filter(Boolean);
+    if (!list.length) return { ok: false, why: 'empty' };
+    acc = acc || {};
+    var me = [acc.name, acc.username].map(V.accessNorm).filter(Boolean);
+    return me.some(function (x) { return list.indexOf(x) >= 0; }) ? { ok: true, why: '' } : { ok: false, why: 'no' };
+  };
   V.todayJst = function (now) { return new Date((now || new Date()).getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10); };
   V.ymd = function (s) {   // 20261107 → 2026-11-07（すでに 2026-11-07 ならそのまま）
     var d = String(s == null ? '' : s).trim();

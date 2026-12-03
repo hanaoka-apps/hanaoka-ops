@@ -299,6 +299,31 @@ function wire() {
   };
 }
 
+/* ------------------------------------------------------------ 利用者の限定（プロフィールの accessFile があるときだけ）
+ * 名簿は SharedMasters の設定ファイルに置く（個人名はリポジトリに入れない）。ファイルがなければ、限定しない（これまでどおり）。
+ * ファイルがあるのに読めない・形が正しくないときは、安全のため、見せない。
+ * これは、この画面で見せるかどうかの限定。注文のデータ（SharedMasters の CSV）は、ほかの画面も読むので、これでは止まらない。 */
+async function checkAccess() {
+  if (!P.accessFile) return { ok: true, why: '' };
+  let text;
+  try { text = decodeText((await fetchFile(P.accessFile)).buf); }
+  catch (e) {
+    if (/Graph 404/.test(String(e && e.message))) return { ok: true, why: '' };   // 名簿がまだない＝限定しない
+    console.warn(e); return { ok: false, why: 'read' };
+  }
+  let data; try { data = JSON.parse(text); } catch (e) { return { ok: false, why: 'form' }; }
+  return V.accessCheck(data, account);
+}
+function showDenied(r) {
+  const msg = r.why === 'read' ? '利用者の名簿を読めませんでした。時間をおいて、もう一度開いてください。直らないときは、管理者に連絡してください'
+    : r.why === 'form' || r.why === 'empty' ? '利用者の名簿が正しくありません。管理者に連絡してください'
+    : 'この画面を見られる人は、決まっています。必要な方は、管理者に連絡してください';
+  setStatus('err', '限定公開の画面です');
+  const w = document.querySelector('.wrap'); if (w) w.innerHTML = '<div class="panel" style="text-align:center;padding:40px 20px"><h2>この画面は、限定公開です</h2><p class="muted">' + esc(msg) + '</p></div>';
+  const wb = $('warnBox'); if (wb) wb.hidden = true;
+  if (window.UsageLog) { UsageLog.init({ page: P.page, msal: () => msalInstance, account: () => account, max: 400 }); ulog('access_denied'); }   // 入れなかったことだけ記録する（誰が・いつ）
+}
+
 /* ------------------------------------------------------------ 起動 */
 async function initAuth() {
   if (typeof msal === 'undefined') { showLoginError('MSALライブラリを読み込めませんでした。再読み込みしてください。'); return; }
@@ -311,6 +336,7 @@ async function initAuth() {
     catch (e) { setStatus('err', '設定ファイル（ship_config.json・' + P.configUrl + '）を読めません'); return; }
     const n = account.name || account.username;
     $('sp-user').textContent = n; $('sp-avatar').textContent = (n || '?').charAt(0);
+    const access = await checkAccess(); if (!access.ok) { showDenied(access); return; }   // 名簿にない人には、注文のデータを読み込まない
     $('helpBody').innerHTML = P.help + (P.helpReceipt && CONF.receipt && CONF.receipt.enabled === true ? P.helpReceipt : '');   // 領収証の説明は、領収証が有効なときだけ
     setStatus('loading', 'SharePoint（SharedMasters）から読み込み中…');
     drawPeriods(); wire();

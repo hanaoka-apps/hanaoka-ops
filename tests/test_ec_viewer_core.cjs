@@ -172,4 +172,17 @@ t('領収証：入金日（Shopify の Paid at）と商品の行も、注文の�
   const r2 = V.build({ shopifyOrders: [sOrder({ id: '1902', name: '#1902' })], smileRows: [], shipLookup: null, custCodes: CUST, today: '2026-11-11' });
   assert.strictEqual(r2[0].shopify.paidAt, '');
 });
+t('利用者の限定：名簿（氏名・メール）にいる人だけ。空白・全角半角・大文字小文字は無視。名簿が壊れていたら見せない', () => {
+  const list = { users: ['見本 太郎', 'Sample.Hanako@Example.com', '見本　三郎'] };
+  assert.deepStrictEqual(V.accessCheck(list, { name: '見本太郎', username: 'x@example.com' }), { ok: true, why: '' });          // 空白の違いは無視
+  assert.strictEqual(V.accessCheck(list, { name: '見本 三郎', username: '' }).ok, true);                                      // 全角の空白
+  assert.strictEqual(V.accessCheck(list, { name: '', username: 'sample.hanako@example.com' }).ok, true);                     // メールは大文字小文字を無視
+  assert.strictEqual(V.accessCheck(list, { name: '別人 一郎', username: 'other@example.com' }).why, 'no');
+  assert.strictEqual(V.accessCheck(['見本 太郎'], { name: '見本 太郎' }).ok, true);                                           // 配列だけでもよい
+  assert.strictEqual(V.accessCheck({ users: [] }, { name: '見本 太郎' }).why, 'empty');                                      // 空の名簿は、誰にも見せない
+  assert.strictEqual(V.accessCheck({ users: ['', '  '] }, { name: '見本 太郎' }).why, 'empty');
+  for (const bad of [null, undefined, {}, { users: '見本 太郎' }, 'abc', 5]) assert.strictEqual(V.accessCheck(bad, { name: '見本 太郎' }).why, 'form', String(bad));
+  assert.strictEqual(V.accessCheck(list, null).ok, false); assert.strictEqual(V.accessCheck(list, {}).ok, false);               // サインインの情報がなければ、見せない
+  assert.strictEqual(V.accessCheck(['ａｂｃ＠example.com'], { username: 'abc@example.com' }).ok, true);                        // 全角の英数も、半角と同じに
+});
 console.log('ec_viewer_core: ' + n + ' tests passed' + (process.exitCode ? ' (一部NG)' : ''));

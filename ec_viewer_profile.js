@@ -10,6 +10,7 @@
     staleHours: 12,
     pastDays: 55,   // Shopify の注文は直近55日分。これより前で、Shopify にない注文は「過去の注文」（SMILE・出荷の一部だけ結べる）
     hasCancel: true, showTotal: true, noPrefix: '#',
+    accessFile: 'ec_viewer_users.json',   // 見られる人の名簿（SharedMasters の設定ファイル。ふるさと納税の画面には付けない）。ファイルがなければ、限定しない
     receipt: true,   // 領収証の発行・管理（receipt_ui.js）。EC の画面だけ。ふるさと納税には付けない。実際に出すかは、設定（ec_sales_config.json の receipt.enabled）で決める
     labels: { shopify: 'Shopify受注', wait: '受注伝票作成済（出荷待ち）', shipped: '出荷済', done: 'Shopify登録済（完了）', cancelled: 'キャンセル' },
     tileTitles: { shopify: '① Shopify受注', wait: '② 受注伝票作成済<small>（出荷待ち）</small>', shipped: '③ 出荷済', done: '④ Shopify登録済<small>（完了）</small>' },
