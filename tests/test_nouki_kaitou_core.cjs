@@ -331,3 +331,17 @@ console.log('ok2');
   assert.equal(again.rows.map(r => r.item + r.proc).join(), K.rows.map(r => r.item + r.proc).join());
 }
 console.log('ok-proc');
+
+/* ok-buffer：予備10 */
+(function () {
+  const NC3 = require('../nouki_kaitou_core.js'), assert = require('assert');
+  assert.strictEqual(NC3.BUFFER, 10);
+  const d = [new Date(2026, 11, 1), new Date(2026, 11, 2), new Date(2026, 11, 3)];
+  const FR = { dates: d, frames: { DA: { name: 'DA', stock0: 12, avail: [0, 0, 18], make: [0, 18, 0], stock: [12, 12, 30], atp: [12, 12, 30], after: { label: '以降', stock: 30, atp: 30 } } },
+    orders: [], models: { UDALS: { model: 'UDALS', frame: 'DA', per: 1 } } };
+  const a = NC3.answer(FR, null, 'UDALS', 4, d[0]);
+  assert.strictEqual(+a.ready, +d[0]);            // 実数なら今日そろう
+  assert.strictEqual(+a.buf.ready, +d[2]);        // 予備10を残すと 12/3
+  assert.strictEqual(a.buf.units, 2);             // 12-10=2台分
+  console.log('ok-buffer');
+})();
