@@ -126,9 +126,23 @@ _item_is_csv = _is_csv_path(_p_item)
 print(f"[品目マスタ] 読込: {_p_item.name} ({'CSV' if _item_is_csv else 'TSV'})")
 with open(_p_item, encoding="utf-8-sig" if _item_is_csv else "utf-8") as f:
     reader = csv.reader(f) if _item_is_csv else csv.reader(f, delimiter="\t")
-    next(reader)  # 列名行
+    _item_head = next(reader)  # 列名行
     if not _item_is_csv:
-        next(reader)  # TSV版はもう1行ヘッダがある
+        _item_head2 = next(reader)  # TSV版はもう1行ヘッダがある
+    else:
+        _item_head2 = []
+    # 単価の列は列名で探す（列の位置がずれても拾えるように。半角・全角の違いはそろえて比べる）
+    import unicodedata as _ud
+    def _find_item_col(names):
+        for _h in (_item_head, _item_head2):
+            _norm = [_ud.normalize("NFKC", (c or "").strip().strip('"')) for c in _h]
+            for _nm in names:
+                if _nm in _norm:
+                    return _norm.index(_nm)
+        return -1
+    _col_std_buy  = _find_item_col(["標準仕入単価"])   # 標準仕入単価（発注単価）
+    _col_inv_eval = _find_item_col(["在庫評価単価"])
+    print(f"[品目マスタ] 単価の列: 標準仕入単価={_col_std_buy} 在庫評価単価={_col_inv_eval}（-1は見つからず）")
     _today_ymd_for_master = TODAY.strftime("%Y%m%d")
     for r in reader:
         if len(r) < 109: continue
@@ -156,6 +170,9 @@ with open(_p_item, encoding="utf-8-sig" if _item_is_csv else "utf-8") as f:
             "warehouse": r[107].strip() if len(r) > 107 else "",   # 基準倉庫名
             "unit_arr":  r[123].strip() if len(r) > 123 else "",   # 発注単位 (0-based)
             "location":  r[125].strip() if len(r) > 125 else "",   # 基準ロケーション (0-based)
+            # 単価（品目詳細の「生産管理」に出す。2026-12-03 雅さん依頼）
+            "std_buy":  _sf(r[_col_std_buy])  if 0 <= _col_std_buy  < len(r) else 0,   # 標準仕入単価（発注単価）
+            "inv_eval": _sf(r[_col_inv_eval]) if 0 <= _col_inv_eval < len(r) else 0,   # 在庫評価単価
         }
         # name_to_code はアクティブ品目を優先 (使用禁止コードで上書きされないように)
         if name:
@@ -2090,6 +2107,8 @@ for code in relevant_codes:
     if im.get("warehouse"): pm['wh'] = im["warehouse"]
     if im.get("unit_arr"):  pm['un'] = im["unit_arr"]
     if im.get("location"):  pm['lo'] = im["location"]
+    if (im.get("std_buy") or 0) > 0:  pm['bp'] = round(im["std_buy"], 2)    # 標準仕入単価（発注単価）
+    if (im.get("inv_eval") or 0) > 0: pm['ev'] = round(im["inv_eval"], 2)   # 在庫評価単価
     if pm: info['pm'] = pm
     # 共通度（この品目が何個の親品目に使われているか）
     common = len(child_to_parents.get(code, set()))
@@ -2225,6 +2244,8 @@ for code, im in item_master.items():
     if im.get("warehouse"): pm['wh'] = im["warehouse"]
     if im.get("unit_arr"):  pm['un'] = im["unit_arr"]
     if im.get("location"):  pm['lo'] = im["location"]
+    if (im.get("std_buy") or 0) > 0:  pm['bp'] = round(im["std_buy"], 2)    # 標準仕入単価（発注単価）
+    if (im.get("inv_eval") or 0) > 0: pm['ev'] = round(im["inv_eval"], 2)   # 在庫評価単価
     if pm: info_min['pm'] = pm
     # 品目手順マスタ未登録フラグ(BOM親なら nr フラグ既に立つが、ここでは扱わない)
     # 工程情報があれば付与
@@ -4905,6 +4926,8 @@ function renderProdMgmtSection(ni){
     const v = (val === undefined || val === null || val === '') ? '<span style="color:#cbd5e1">—</span>' : escapeHtml(String(val));
     return `<div class="dv-pm-tile" title="${escapeHtml(hint||'')}"><div class="v">${v}</div><div class="l">${escapeHtml(lbl)}</div></div>`;
   };
+  // 単価は「¥1,234.5」の形で出す（未設定は —）
+  const yen = (n) => (typeof n === 'number' && n > 0) ? '¥' + n.toLocaleString('ja-JP', {maximumFractionDigits: 2}) : '';
   // 何も無ければ section ごと省略しない(SMILEの設定状況を可視化したいので空表示でも出す)
   return `
     <div class="dv-info-block dv-pm-block">
@@ -4920,6 +4943,8 @@ function renderProdMgmtSection(ni){
         ${tile(pm.lo, '基準ロケーション', 'SMILE品目マスタ「基準ロケーション」')}
         ${tile(pm.un, '発注単位', 'SMILE品目マスタ「発注単位」')}
         ${tile(pm.plt, '購買L/T(日)', 'SMILE品目マスタ「購買リードタイム」')}
+        ${tile(yen(pm.bp), '標準仕入単価(発注単価)', 'SMILE品目マスタ「標準仕入単価」。発注単位あたりの単価')}
+        ${tile(yen(pm.ev), '在庫評価単価', 'SMILE品目マスタ「在庫評価単価」')}
       </div>
     </div>
   `;
