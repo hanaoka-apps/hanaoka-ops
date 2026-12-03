@@ -110,7 +110,7 @@ t('領収証番号：ID から作る連番。取消した番号は使い回さ�
 t('リストの行との変換：項目名・日付は正午(UTC)・番号がまだ付いていない行も、ID から同じ番号を出す', () => {
   const rec = { number: 'R-2026-00012', orderNo: '#1801', atena: '山田 太郎 様', proviso: '商品代として', amount: 11000, tax: 1000, issueDate: '2026-11-16', issuedBy: 'a@example.com', status: '発行済', reissueCount: 0, note: '', source: 'ec_viewer' };
   const f = R.toFields(rec);
-  assert.deepStrictEqual(Object.keys(f).sort(), ['Amount', 'Atena', 'IssueDate', 'IssuedBy', 'Note', 'OrderNo', 'PaidDate', 'Proviso', 'ReissueCount', 'Source', 'Status', 'Tax', 'Title']);   // 領収日が空なら PaidDate は null（書かない）
+  assert.deepStrictEqual(Object.keys(f).sort(), ['Amount', 'Atena', 'IssueDate', 'IssuedBy', 'Note', 'Office', 'OrderNo', 'PaidDate', 'Proviso', 'ReissueCount', 'Source', 'Status', 'Tax', 'Title']);   // 領収日が空なら PaidDate は null（書かない）
   assert.strictEqual(f.OrderNo, '1801'); assert.strictEqual(f.IssueDate, '2026-11-16T12:00:00Z'); assert.strictEqual(f.Status, '発行済');
   assert.strictEqual(R.toFields(Object.assign({}, rec, { number: '' })).Title, R.PENDING_TITLE);
   const back = R.fromItem({ id: '12', createdDateTime: '2026-11-16T01:00:00Z', fields: Object.assign({}, f, { Amount: 11000 }) });
@@ -231,6 +231,28 @@ t('印刷用の HTML：領収日・発行日・備考の「○年○月○日 Sh
   assert.ok(!/領収日/.test(h.replace(/<style>[\s\S]*<\/style>/, '')) && !/Shopify決済分/.test(h) && h.includes('発行日<small>DATE'));
   h = R.printHtml(rec, S, { reissue: true });
   assert.ok(/<div>2026年11月10日 Shopify決済分として\n再発行/.test(h));
+});
+
+t('一覧：探す言葉（番号・宛名・但し書き・注文番号・金額・日付・発行者）で絞る。新しい順。取消は、頼んだときだけ。拠点も記録に残る', () => {
+  const mk = (id, o) => Object.assign({ id: String(id), number: R.numberOf(id, 2026), orderNo: '180' + id, atena: '見本商事株式会社 御中', proviso: 'FLAT CART 2×4（ブラック） 代として', amount: 11000, issueDate: '2026-11-17', paidDate: '2026-11-10', issuedBy: 'sample.user@example.com', status: '発行済', note: '', office: '本社' }, o);
+  const recs = [mk(1, {}), mk(2, { atena: '山田 太郎 様', amount: 5500, issueDate: '2026-12-01' }), mk(3, { status: '取消', atena: '取消済み工業 御中' }), mk(4, { atena: '別の会社 御中', proviso: 'テーブルコンテナ 代として', amount: 123456, office: '第二工場' })];
+  assert.deepStrictEqual(R.filterRecords(recs, '').map(r => r.id), ['4', '2', '1']);                    // 新しい順・取消は出さない
+  assert.deepStrictEqual(R.filterRecords(recs, '', { includeVoid: true }).map(r => r.id), ['4', '3', '2', '1']);
+  assert.deepStrictEqual(R.filterRecords(recs, '山田').map(r => r.id), ['2']);                          // 宛名
+  assert.deepStrictEqual(R.filterRecords(recs, 'r-2026-00004').map(r => r.id), ['4']);                  // 番号（大文字小文字は同じ）
+  assert.deepStrictEqual(R.filterRecords(recs, '１２３４５６').map(r => r.id), ['4']);                    // 金額（全角でも）
+  assert.deepStrictEqual(R.filterRecords(recs, '123,456').map(r => r.id), ['4']);                       // カンマつきの金額（表示と同じ形）
+  assert.deepStrictEqual(R.filterRecords(recs, '2026年12月1日').map(r => r.id), ['2']);                  // 日付（書類の書き方）
+  assert.deepStrictEqual(R.filterRecords(recs, '2026-12-01').map(r => r.id), ['2']);
+  assert.deepStrictEqual(R.filterRecords(recs, '#1801').map(r => r.id), ['1']);                         // 注文番号
+  assert.deepStrictEqual(R.filterRecords(recs, 'テーブル 別の').map(r => r.id), ['4']);                  // 空白で区切った言葉は、すべて含むもの
+  assert.deepStrictEqual(R.filterRecords(recs, 'テーブル 山田').map(r => r.id), []);
+  assert.deepStrictEqual(R.filterRecords(recs, '取消済み').map(r => r.id), []);                          // 取消は、頼まないと出ない
+  assert.deepStrictEqual(R.filterRecords(recs, '取消済み', { includeVoid: true }).map(r => r.id), ['3']);
+  assert.deepStrictEqual(R.filterRecords(recs, '第二工場').map(r => r.id), ['4']);                      // 拠点
+  assert.deepStrictEqual(R.filterRecords(null, 'x'), []); assert.deepStrictEqual(R.filterRecords([], ''), []);
+  const f = R.toFields(mk(5, {})); assert.strictEqual(f.Office, '本社'); assert.strictEqual(R.fromItem({ id: '5', fields: Object.assign({}, f, { Title: 'R-2026-00005' }) }).office, '本社');
+  assert.strictEqual(R.toFields(mk(5, { office: '' })).Office, null); assert.strictEqual(R.fromItem({ id: '5', fields: {} }).office, '');   // 列がない・空の古い記録
 });
 
 t('但し書きの候補：Shopify の商品名から作る（同じ名前は1つ・60文字まで・最大4つ）。商品が1種類なら初期値にする', () => {

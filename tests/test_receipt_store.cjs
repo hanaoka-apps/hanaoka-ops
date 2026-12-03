@@ -31,9 +31,10 @@ function fakeGraph(mode) {
     const [p, q] = path.split('?'); const qs = new URLSearchParams(q || '');
     if (/^\/sites\/[^/]+:\/sites\/[^/]+:$/.test(p)) return resp(200, { id: 'SITE' });
     if (p === '/sites/SITE/lists/EC_Receipt/columns') {     // 列の一覧。mode.noPaidCol＝領収日の列がまだないリスト
-      return resp(200, { value: ReceiptStore.COLS.filter(c => !(mode.noPaidCol && c === 'PaidDate')).map(name => ({ name })) });
+      return resp(200, { value: ReceiptStore.COLS.filter(c => !(mode.noPaidCol && c === 'PaidDate') && !(mode.noOfficeCol && c === 'Office')).map(name => ({ name })) });
     }
     if (mode.noPaidCol && /PaidDate/.test(decodeURIComponent(q || ''))) return resp(400, { error: 'Field not found' });
+    if (mode.noOfficeCol && /Office/.test(decodeURIComponent(q || ''))) return resp(400, { error: 'Field not found' });
     let m = p.match(/^\/sites\/SITE\/lists\/(EC_Receipt|EC_Log)$/);
     if (m) return mode.noList === m[1] ? resp(404, {}) : resp(200, { id: m[1] });
     m = p.match(/^\/sites\/SITE\/lists\/(EC_Receipt|EC_Log)\/items(?:\/(\d+))?(\/fields)?$/);
@@ -43,6 +44,7 @@ function fakeGraph(mode) {
     if (method === 'POST' && !id) {
       const f = JSON.parse(o.body).fields;
       if (mode.noPaidCol && name === 'EC_Receipt' && 'PaidDate' in f) return resp(400, { error: 'Field not found' });
+      if (mode.noOfficeCol && name === 'EC_Receipt' && 'Office' in f) return resp(400, { error: 'Field not found' });
       if (mode.beforePost) { const f0 = mode.beforePost; mode.beforePost = null; f0(lists, seq); }
       if (name === 'EC_Log' && (mode.rejectActions || []).includes(f.Action)) return resp(400, { error: 'invalid choice' });
       if (mode.readOnly) return resp(403, {});
@@ -251,6 +253,18 @@ const NOW = new Date('2026-11-16T01:00:00Z');
     assert.strictEqual((await s.loadAll())['1801'][0].paidDate, '2026-11-10');
     const x = await s.replace(r.rec, form({ paidDate: '2026-11-11' }), { now: NOW });                // 出し直しでも、新しい領収日が残る
     assert.strictEqual(x.rec.paidDate, '2026-11-11');
+  });
+  await t('拠点：記録に残る。拠点の列がまだないリストでも止まらずに動く（hasOffice は false）', async () => {
+    const g = fakeGraph(), s = mk(g); await s.connect();
+    assert.strictEqual(s.hasOffice, true);
+    const r = await s.issue(form({ office: '第二工場' }), { now: NOW });
+    assert.strictEqual(g.lists.EC_Receipt[0].fields.Office, '第二工場'); assert.strictEqual(r.rec.office, '第二工場');
+    assert.strictEqual((await s.loadFor('1801'))[0].office, '第二工場'); assert.strictEqual((await s.loadAll())['1801'][0].office, '第二工場');
+    const g2 = fakeGraph({ noOfficeCol: true }), s2 = mk(g2); await s2.connect();                    // 列がない：領収日は残り、拠点は残さない
+    assert.strictEqual(s2.hasOffice, false); assert.strictEqual(s2.hasPaidDate, true);
+    const r2 = await s2.issue(form({ office: '第二工場' }), { now: NOW });
+    assert.strictEqual(r2.result, 'created'); assert.ok(!('Office' in g2.lists.EC_Receipt[0].fields)); assert.ok('PaidDate' in g2.lists.EC_Receipt[0].fields);
+    assert.strictEqual((await s2.loadFor('1801'))[0].office, '');
   });
   await t('領収日の列がまだないリスト：止まらずに動く（列を使わずに読み書き。hasPaidDate は false）', async () => {
     const g = fakeGraph({ noPaidCol: true }), s = mk(g); await s.connect();

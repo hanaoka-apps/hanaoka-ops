@@ -25,6 +25,7 @@
     '.rc-alert.warn{background:var(--amber-soft,#fff4e0);color:var(--amber,#9a5b00);border-color:#f3d6a8}.rc-alert.err{background:var(--red-soft,#fdecee);color:var(--red,#b3261e);border-color:#f0b4bd}' +
     '.rc-alert.ok{background:var(--green-soft,#e8f6ed);color:var(--green,#1a7a45);border-color:#9bd2b1}.rc-alert.info{background:var(--bg,#f4f5fb);color:var(--sub,#5d6591);border-color:var(--line,#e3e5f0)}' +
     '.rc-tbl{width:100%;border-collapse:collapse;font-size:12.5px;margin:4px 0}.rc-tbl th,.rc-tbl td{padding:5px 8px;border-bottom:1px solid var(--line,#e3e5f0);text-align:left;vertical-align:top}.rc-tbl th{color:var(--sub,#5d6591);font-weight:600;font-size:11.5px}.rc-tbl td.num{text-align:right;white-space:nowrap}' +
+    '.rc-nw td:nth-child(1),.rc-nw td:nth-child(2),.rc-nw td:nth-child(3),.rc-nw td:nth-child(6),.rc-nw td:nth-child(7),.rc-nw td:nth-child(9),.rc-nw td:nth-child(10){white-space:nowrap}' +
     '.rc-tbl tr.void td{color:var(--mute,#9aa0b8);text-decoration:line-through}.rc-tbl tr.void td.st{text-decoration:none}' +
     '.rc-act{border:1px solid var(--line-strong,#c9cde6);background:var(--bg,#f4f5fb);border-radius:10px;padding:10px 12px;margin:10px 0}.rc-act .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}' +
     '.rc-form{display:grid;grid-template-columns:130px 1fr;gap:8px 12px;align-items:center;margin:8px 0}.rc-form label{font-weight:600}' +
@@ -72,6 +73,7 @@
     api.records = function (no) { return byOrder[R.orderNo(no)] || []; };
     api.active = function (no) { return R.activeOf(api.records(no)); };
     api.activeMap = function () { var m = {}; Object.keys(byOrder).forEach(function (k) { var a = R.activeOf(byOrder[k]); if (a) m[k] = a; }); return m; };
+    function allRecs() { var all = []; Object.keys(byOrder).forEach(function (k) { all = all.concat(byOrder[k]); }); return all; }
     api.reload = async function () {
       if (state !== 'ok') return;
       try { byOrder = await store.loadAll(); if (ctx.onChange) ctx.onChange(); } catch (e) { console.warn('領収証の記録を読み直せません', e); }
@@ -203,17 +205,56 @@
       return h;
     }
     function infoHtml() {
-      var o = M.o;
+      var o = M.o; if (!o) return '';
       return '<div class="rc-info">注文 <b>#' + E(o.no) + '</b>　支払済み <b>' + E(R.yen(o.total)) + '</b>' + (o.refunded ? '　返金 <b>' + E(R.yen(o.refunded)) + '</b>' : '') + '　（税込）</div>';
     }
     function draw() {
       var el = root$(); if (!el || !M) return;
-      var title = M.mode === 'form' ? (M.replaceOf ? '領収証を出し直す' : '領収証を発行') : M.mode === 'doc' ? '領収証' : '領収証';
+      var title = M.mode === 'form' ? (M.replaceOf ? '領収証を出し直す' : '領収証を発行') : M.mode === 'all' ? '領収証の一覧' : '領収証';
       var h = '<div class="rc-head"><h2>' + title + '</h2><span class="grow"></span><button type="button" class="btn sec sm" data-rc="close">閉じる ✕</button></div>' + infoHtml() + msgHtml();
-      h += M.mode === 'form' ? formHtml() : M.mode === 'doc' ? docHtml() : listHtml();
+      h += M.mode === 'form' ? formHtml() : M.mode === 'doc' ? docHtml() : M.mode === 'all' ? allHtml() : listHtml();
       el.innerHTML = h;
+      if (M.mode === 'all') drawAllTable();
       if (M.mode === 'form') { syncBreakdown(); if (M.prev) drawPreview(); }
       fitDoc();
+    }
+
+    // ---- 全部の領収証の一覧（探す・書類を見る・印刷）。Shopify のデータがなくても、記録から書類を出せる
+    api.openAll = function () {
+      if (state !== 'ok') return;
+      M = { o: null, mode: 'all', all: allRecs(), q: '', showVoid: false, limit: 200, busy: false, msg: null, doc: null, fromAll: true };
+      mount(); draw(); ulog('receipt_list');
+      store.loadAll().then(function (map) {
+        byOrder = map;
+        if (M && M.fromAll) { M.all = allRecs(); if (M.mode === 'all') drawAllTable(); }
+        if (ctx.onChange) ctx.onChange();
+      }).catch(function () { /* 読み直せなくても、いま持っている記録で続ける */ });
+      loadSettings().then(function () { if (M && M.fromAll && M.mode === 'all') draw(); });
+    };
+    function allHtml() {
+      return settingsHtml() +
+        '<div class="rc-row"><input type="search" id="rc-q" placeholder="番号・宛名・金額・日付・注文番号などで探す" value="' + E(M.q) + '" style="flex:1;min-width:220px;font:inherit;padding:6px 9px;border:1px solid var(--line-strong,#c9cde6);border-radius:7px">' +
+        '<label class="muted"><input type="checkbox" id="rc-void"' + (M.showVoid ? ' checked' : '') + '> 取消も表示</label></div>' +
+        '<div id="rc-all-sum" class="muted" style="margin:6px 0"></div><div id="rc-all-tbl" style="overflow:auto"></div>';
+    }
+    function drawAllTable() {
+      var sum = document.getElementById('rc-all-sum'), tbl = document.getElementById('rc-all-tbl'); if (!sum || !tbl || !M) return;
+      var rows = R.filterRecords(M.all, M.q, { includeVoid: M.showVoid }), shown = rows.slice(0, M.limit), voidN = M.all.filter(function (r) { return !R.isActive(r); }).length;
+      sum.textContent = rows.length + ' 件' + (M.showVoid ? '' : (voidN ? '（取消 ' + voidN + ' 件は、表示していません）' : '')) + (rows.length > shown.length ? '　新しい順に ' + shown.length + ' 件を表示しています' : '');
+      if (!rows.length) { tbl.innerHTML = '<div class="muted" style="padding:14px 0">' + (M.q || M.all.length ? '該当する領収証がありません' : 'まだ、発行した領収証はありません') + '</div>'; return; }
+      tbl.innerHTML = '<table class="rc-tbl rc-nw"><thead><tr><th>番号</th><th>領収日</th><th>発行日</th><th>宛名</th><th>但し書き</th><th>金額（税込）</th><th>状態</th><th>発行者</th><th>注文</th><th></th></tr></thead><tbody>' +
+        shown.map(function (r) {
+          var v = !R.isActive(r);
+          return '<tr class="' + (v ? 'void' : '') + '"><td><b>' + E(r.number) + '</b></td><td>' + E(R.jaDate(r.paidDate)) + '</td><td>' + E(R.jaDate(r.issueDate)) + '</td><td>' + E(r.atena) + '</td><td>' + E(r.proviso) + '</td><td class="num">' + E(R.yen(r.amount)) + '</td>' +
+            '<td class="st"><span class="tag ' + (v ? 'info' : 'ok') + '">' + E(r.status) + '</span>' + (r.reissueCount ? ' <span class="muted">再発行 ' + r.reissueCount + '回</span>' : '') + '</td><td>' + E(who(r.issuedBy)) + '</td><td>#' + E(r.orderNo) + '</td>' +
+            '<td class="st"><button type="button" class="btn sec sm" data-rc="viewrec" data-id="' + E(r.id) + '">書類を見る</button></td></tr>';
+        }).join('') + '</tbody></table>' +
+        (rows.length > shown.length ? '<div class="rc-btns"><button type="button" class="btn sec" data-rc="more">さらに表示</button></div>' : '');
+    }
+    // 記録の拠点（名前）が、いまの拠点の何番目か。なければ先頭
+    function officeIdxOf(rec) {
+      var l = offices(), n = rec && rec.office, i = n ? l.map(function (o) { return o.name; }).indexOf(n) : -1;
+      return String(i >= 0 ? i : 0);
     }
 
     // ---- 一覧（この注文の発行の記録と、できる操作）
@@ -259,7 +300,7 @@
     function openForm(replaceRec) {
       var d = R.defaults(M.o, { proviso: rcConf.proviso });
       if (replaceRec) { var sp = R.splitTitle(replaceRec.atena); d.atena = sp.name; d.title = sp.title; d.proviso = replaceRec.proviso; d.paidDate = replaceRec.paidDate || d.paidDate; d.amount = Math.min(replaceRec.amount, M.elig.max); }
-      M.form = { atena: d.atena, title: d.title, proviso: d.proviso, amount: String(d.amount), issueDate: d.issueDate, paidDate: d.paidDate, note: '', office: '0' };
+      M.form = { atena: d.atena, title: d.title, proviso: d.proviso, amount: String(d.amount), issueDate: d.issueDate, paidDate: d.paidDate, note: '', office: replaceRec ? officeIdxOf(replaceRec) : '0' };
       M.cands = d.candidates; M.provs = d.provisos || []; M.paidGuess = !!d.paidFromOrderDate && !(replaceRec && replaceRec.paidDate); M.replaceOf = replaceRec || null; M.mode = 'form'; M.prev = false; M.msg = null; draw();
     }
     function formHtml() {
@@ -300,6 +341,9 @@
       el.innerHTML = (v.errors.length ? '<div class="rc-alert err">' + v.errors.map(E).join('<br>') + '</div>' : '') + (v.warnings.length ? '<div class="rc-alert warn">' + v.warnings.map(E).join('<br>') + '</div>' : '');
     }
     function onInput(e) {
+      if (M && M.mode === 'all' && e.target && (e.target.id === 'rc-q' || e.target.id === 'rc-void')) {
+        M.q = (document.getElementById('rc-q') || {}).value || ''; M.showVoid = !!(document.getElementById('rc-void') || {}).checked; M.limit = 200; drawAllTable(); return;
+      }
       if (M && M.mode === 'doc' && e.target && e.target.id === 'rc-paper') { M.doc.paper = e.target.checked; draw(); return; }
       if (M && M.mode === 'doc' && e.target && e.target.id === 'rc-office-doc') { M.doc.office = e.target.value; draw(); return; }
       if (!M || M.mode !== 'form') return;
@@ -386,7 +430,7 @@
       if (!confirm((rp ? rp.number + ' を取り消して、新しい領収証を発行します。\n' : '領収証を発行します。\n') + '\n宛名：' + v.value.atena + '\n但し書き：' + v.value.proviso + '\n金額：' + R.yen(v.value.amount) + '（税込）\n' + (v.value.paidDate ? '領収日：' + R.jaDate(v.value.paidDate) + '\n' : '') + '発行日：' + R.jaDate(v.value.issueDate) + '\n\nよろしいですか？')) return;
       M.busy = true;
       if (!(await needWrite())) return;
-      var data = { orderNo: M.o.no, atena: v.value.atena, proviso: v.value.proviso, amount: v.value.amount, tax: v.value.tax, issueDate: v.value.issueDate, paidDate: v.value.paidDate, note: v.value.note };
+      var data = { orderNo: M.o.no, atena: v.value.atena, proviso: v.value.proviso, amount: v.value.amount, tax: v.value.tax, issueDate: v.value.issueDate, paidDate: v.value.paidDate, office: (store.hasOffice && officeAt(M.form.office) ? officeAt(M.form.office).name : ''), note: v.value.note };
       var opt = { user: me(), source: ctx.source };
       try {
         var r = rp ? await store.replace(rp, data, opt) : await store.issue(data, opt);
@@ -423,7 +467,7 @@
         await afterWrite();
         var cur = M.recs.filter(function (x) { return x.id === id; })[0] || r;
         setMsg('ok', '再発行として記録しました（' + cur.number + '・再発行 ' + cur.reissueCount + '回目）');
-        showDoc(cur, { reissue: true });
+        showDoc(cur, { reissue: true, office: officeIdxOf(cur) });
       } catch (e) {
         M.busy = false;
         setMsg('err', e && e.code === 'VOID' ? '取り消された領収証は、再発行できません' : errText(e, '再発行'));
@@ -455,7 +499,9 @@
       if (k === 'close') close();
       else if (k === 'new') { setMsg(); openForm(null); }
       else if (k === 'replace') openForm(M.recs.filter(function (x) { return x.id === id; })[0]);
-      else if (k === 'back') { M.mode = 'list'; M.msg = null; M.replaceOf = null; draw(); refreshRecs(); }
+      else if (k === 'back') { if (M.fromAll) { M.mode = 'all'; M.msg = null; draw(); return; } M.mode = 'list'; M.msg = null; M.replaceOf = null; draw(); refreshRecs(); }
+      else if (k === 'viewrec') { var vr = (M.all || []).filter(function (x) { return x.id === id; })[0]; if (vr) { ulog('receipt_view'); showDoc(vr, { view: true, office: officeIdxOf(vr) }); } }
+      else if (k === 'more') { M.limit += 200; drawAllTable(); }
       else if (k === 'cand') { var c = (M.cands || [])[+b.getAttribute('data-i')]; if (c) { document.getElementById('rc-atena').value = c.text; document.getElementById('rc-title').value = c.title; onInput({ target: document.getElementById('rc-atena') }); } }
       else if (k === 'prov') { var pv = (M.provs || [])[+b.getAttribute('data-i')]; if (pv) { document.getElementById('rc-proviso').value = pv; onInput({ target: document.getElementById('rc-proviso') }); } }
       else if (k === 'preview') drawPreview();
@@ -465,7 +511,7 @@
       else if (k === 'cancel-no') { M.cancelId = null; draw(); }
       else if (k === 'cancel-ok') doCancel(id);
       else if (k === 'print') doPrint();
-      else if (k === 'viewvoid') { var v = M.recs.filter(function (x) { return x.id === id; })[0]; if (v) showDoc(v, { view: true }); }
+      else if (k === 'viewvoid') { var v = M.recs.filter(function (x) { return x.id === id; })[0]; if (v) showDoc(v, { view: true, office: officeIdxOf(v) }); }
     }
     return api;
   }

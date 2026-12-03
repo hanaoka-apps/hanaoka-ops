@@ -11,8 +11,8 @@
 (function (root) {
   'use strict';
   var GRAPH = 'https://graph.microsoft.com/v1.0';
-  var COLS = ['Title', 'OrderNo', 'Atena', 'Proviso', 'Amount', 'Tax', 'IssueDate', 'PaidDate', 'IssuedBy', 'Status', 'ReissueCount', 'Note', 'Source'];   // PaidDate＝領収日（あとから足した列。なくても動く：api.hasPaidDate）
-  var WRITABLE = COLS.slice();
+  var COLS = ['Title', 'OrderNo', 'Atena', 'Proviso', 'Amount', 'Tax', 'IssueDate', 'PaidDate', 'Office', 'IssuedBy', 'Status', 'ReissueCount', 'Note', 'Source'];   // PaidDate＝領収日・Office＝拠点（あとから足した列。なくても動く：api.hasPaidDate／api.hasOffice）
+  var WRITABLE = COLS.slice(), OPTIONAL = ['PaidDate', 'Office'];
   // 会社の情報は、見積アプリ（quote_store.js）と同じ場所（SharedMasters と同じサイトのリスト SD_設定、Title＝「会社」の行の Data）から、読むだけ
   var COMPANY_SITE_ID = 'hanaokacorp.sharepoint.com,57813f25-8b28-40ac-affa-1e7d06d56802,eb428e92-6c63-46a9-a144-f6a2283a2f23';
   var COMPANY_LIST = 'SD_設定', COMPANY_TITLE = '会社';
@@ -57,7 +57,7 @@
       // 領収日の列（PaidDate）があるか。なければ、その列を使わずに動く（管理者が scripts/create_ec_lists.ps1 を実行すると、列が足される）
       try {
         var have = ((await req('GET', listPath(opt.listName) + '/columns?$select=name')).value || []).map(function (c) { return c.name; });
-        if (have.length && have.indexOf('PaidDate') < 0) cols = cols.filter(function (c) { return c !== 'PaidDate'; });
+        if (have.length) cols = cols.filter(function (c) { return OPTIONAL.indexOf(c) < 0 || have.indexOf(c) >= 0; });   // あとから足した列は、リストになければ使わない
       } catch (e) { /* 列の一覧を読めないときは、列があるものとして進む */ }
       return true;
     };
@@ -108,7 +108,7 @@
       o = o || {};
       var cur = (await api.loadFor(form.orderNo)).filter(function (r) { return R.isActive(r) && r.id !== String(o.ignoreId || ''); });
       if (cur.length) return { result: 'exists', current: cur[0] };
-      var rec = { orderNo: form.orderNo, atena: form.atena, proviso: form.proviso, amount: form.amount, tax: form.tax, issueDate: form.issueDate, paidDate: form.paidDate || '', issuedBy: o.user || '', status: R.STATUS.issued, reissueCount: 0, note: form.note || '', source: o.source || '' };
+      var rec = { orderNo: form.orderNo, atena: form.atena, proviso: form.proviso, amount: form.amount, tax: form.tax, issueDate: form.issueDate, paidDate: form.paidDate || '', office: form.office || '', issuedBy: o.user || '', status: R.STATUS.issued, reissueCount: 0, note: form.note || '', source: o.source || '' };
       var made = await req('POST', listPath(opt.listName) + '/items', { fields: clean(R.toFields(rec)) }, true);   // Title は仮のまま作る
       var number = R.numberOf(made.id, R.yearJst(o.now));
       try { await patch(made.id, { Title: number }); }
@@ -174,6 +174,7 @@
 
     Object.defineProperty(api, 'siteId', { get: function () { return siteId; } });
     Object.defineProperty(api, 'hasPaidDate', { get: function () { return cols.indexOf('PaidDate') >= 0; } });
+    Object.defineProperty(api, 'hasOffice', { get: function () { return cols.indexOf('Office') >= 0; } });
     return api;
   }
 
