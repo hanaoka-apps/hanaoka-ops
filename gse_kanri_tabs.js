@@ -345,7 +345,7 @@ function renderHelp() {
 <li>「当て込み」で、人 × 日のマスをなぞって選び、右の候補から仕事を押す。自分の班の工程が先、ほかの班（応援）はあと。</li>
 <li>1 人 1 日に 2 つの仕事は「└ 2つ目」の行に入れる。外作の工程は出ません。</li>
 <li>管理表のマスにマウスを乗せると、その日の担当が出ます。</li>
-<li><b>管理表の中でも当て込みできます</b>：計画のマスを右クリック（または選んで「👷 担当」）→ その日その工程に入る人に ☑。</li>
+<li><b>管理表の中で当て込み</b>：計画のマスを右クリック（または選んで「👷 担当」）→ 右に担当パネルが出る。☑ を付けるとすぐ入る。パネルは × で閉じるまで出たままで、ほかの計画のマスを押すとその日・その工程に切り替わる。「前日と同じ人」「計画が続く日も同じ人」で毎回選ばなくてよい。</li>
 <li><b>遅れて翌日も同じ作業になったら</b>「翌日も同じ担当で続ける」：☑ の人を翌稼働日もこの工程にして、その人の後の予定を稼働日 1 日ずつ後ろへずらします（入れ直し不要）。</li>
 <li>「担当・工程で探す」に名前を入れると、その人が入っている計画のマスがオレンジになり、近い日の一覧が出ます。</li>
 </ul>
@@ -529,7 +529,12 @@ function openAsg(ri, j, anchor) {
   const lb = G.labelOf(r), past = K.dates[j].getTime() < G.day0(S.today).getTime();
   const ppl = ate.people.map((p, pi) => ({ p, pi, own: G.norm(p.han) === G.norm(r.han) })).sort((a, b) => (b.own - a.own) || (G.hanRank(a.p.han) - G.hanRank(b.p.han)));
   let last = null;
-  box.innerHTML = `<div class="pkHead"><b>${mdS(K.dates[j])}（${WD[K.dates[j].getDay()]}）</b> ${esc(r.model)} ${esc(r.proc)}（${esc(r.co)}）　計画 ${r.plan[j] == null ? '—' : fmt(r.plan[j])}台<button class="x" data-asgclose>×</button></div>
+  const nowP = ppl.filter(x => [x.p.t1[aj], x.p.t2[aj]].some(l => l && l.xlRow === r.xlRow)).map(x => x.p.name);
+  box.innerHTML = `<div class="pkHead"><button class="x" data-asgclose title="閉じる">×</button><b style="font-size:15px;color:var(--navy)">👷 担当</b><br>
+    <b>${mdS(K.dates[j])}（${WD[K.dates[j].getDay()]}）</b>　${esc(r.model)} ${esc(r.proc)}（${esc(r.co)}）<br>計画 ${r.plan[j] == null ? '—' : fmt(r.plan[j])}台</div>
+    <div class="asgNow">今の担当：<b>${nowP.length ? esc(nowP.join('、')) : 'なし'}</b></div>
+    ${S.asgMsg ? `<div class="asgMsg">${esc(S.asgMsg)}</div>` : ''}
+    <div class="sub">☑ を付けると、すぐこの日のこの工程に入ります（右下の「保存する」で確定）。ほかの計画のマスを押すと、その日・その工程に切り替わります。</div>
     ${past ? '<div class="sub">過ぎた日なので見るだけです</div>' : ''}
     <div class="pkList">${ppl.map(x => {
       const p = x.p, on = [p.t1[aj], p.t2[aj]].some(l => l && l.xlRow === r.xlRow);
@@ -539,12 +544,12 @@ function openAsg(ri, j, anchor) {
     }).join('')}</div>
     ${past ? '' : `<div style="display:flex;gap:6px;margin-top:8px"><button class="btn ghost" data-asgprev style="flex:1" title="前の稼働日にこの工程に入っていた人を、この日も入れる">前日と同じ人</button><button class="btn ghost" data-asgcont style="flex:1" title="☑ の人を、この工程の計画が続く日（次に計画が空く日の前まで）に続けて入れる">計画が続く日も同じ人</button></div>
     <button class="btn" data-asgnext style="width:100%;margin-top:6px" title="遅れて翌日も同じ作業になったとき">翌日も同じ担当で続ける（後の予定を 1 日ずらす）</button>`}
-    <div class="sub" style="margin-top:6px">☑ を付けた人に、この日のこの工程が入ります（空いていれば 1 つ目、ふさがっていれば 2 つ目）。</div>`;
-  const rc = anchor.getBoundingClientRect();
-  box.style.left = Math.min(window.innerWidth - 340, rc.left) + 'px';
-  box.style.top = Math.min(window.innerHeight - 420, rc.bottom + 4) + 'px';
-  box.hidden = false;
+    <div class="sub" style="margin-top:6px">1 人 1 日に 2 つまで（空いていれば 1 つ目、ふさがっていれば 2 つ目）。</div>`;
+  box.hidden = false; document.body.classList.add('asgOpen'); S.asgMsg = '';
+  document.querySelectorAll('#kgBody td.asgCur').forEach(x => x.classList.remove('asgCur'));
+  const cur = document.getElementById(`c-${ri}-p-${j}`); if (cur) cur.classList.add('asgCur');
 }
+function closeAsg() { $('asgPop').hidden = true; document.body.classList.remove('asgOpen'); document.querySelectorAll('#kgBody td.asgCur').forEach(x => x.classList.remove('asgCur')); }
 function asgToggle(pi, on) {
   const K = S.K, a = S.asg, r = K.rows[a.ri], p = K.ate.people[pi], lb = G.parseLabel(G.labelOf(r));
   const has = s => { const l = (s === 1 ? p.t1 : p.t2)[a.aj]; return l && l.xlRow === r.xlRow; };
@@ -553,7 +558,9 @@ function asgToggle(pi, on) {
     const slot = !p.t1[a.aj] ? 1 : !p.t2[a.aj] ? 2 : (confirm(`${p.name} さんは この日 2 つ仕事が入っています。2 つ目と入れ替えますか？`) ? 2 : 0);
     if (!slot) { openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`)); return; }
     const arr = slot === 1 ? p.t1 : p.t2, before = G.ateText(arr[a.aj]); arr[a.aj] = lb; recAte(p, a.aj, slot, before);
+    S.asgMsgNext = `${p.name} さんを入れました`;
   } else {
+    S.asgMsgNext = `${p.name} さんを外しました`;
     [1, 2].forEach(s => { if (has(s)) { const arr = s === 1 ? p.t1 : p.t2, before = G.ateText(arr[a.aj]); arr[a.aj] = null; recAte(p, a.aj, s, before); } });
   }
   afterAsg();
@@ -575,11 +582,13 @@ function asgNext() {
     names.push(p.name);
   });
   flash(`${names.join('・')} さんを ${mdS(K.dates[nj])} も「${r.proc}」にして、後の予定を 1 日ずらしました（保存で確定）`);
-  afterAsg(); $('asgPop').hidden = true;
+  S.asgMsgNext = `${names.join('・')} さんを ${mdS(K.dates[nj])} も入れ、後の予定を 1 日ずらしました`;
+  afterAsg();
 }
 function afterAsg() {
   S.staff = G.staffByRow(ateData());
-  const a = S.asg; if (a) { redrawRow(a.ri); openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`) || document.body); }
+  const a = S.asg, msg = S.asgMsgNext; S.asgMsgNext = '';
+  if (a) { redrawRow(a.ri); openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`) || document.body); if (msg) { S.asgMsg = msg; const b = $('asgPop').querySelector('.asgNow'); if (b) b.insertAdjacentHTML('afterend', `<div class="asgMsg">${esc(msg)}（保存で確定）</div>`); } }
   updTrial(); paintSel(); markHits();
 }
 document.addEventListener('change', e => { const c = e.target.closest('#asgPop [data-asgp]'); if (c) asgToggle(+c.dataset.asgp, c.checked); });
@@ -590,7 +599,7 @@ function asgPrev() {
   const paj = pj >= 0 ? ateIdxOfK(K, pj) : null; if (paj == null) { flash('前の稼働日が表の外です'); return; }
   let n = 0;
   ate.people.forEach((p, pi) => { if ([p.t1[paj], p.t2[paj]].some(l => l && l.xlRow === r.xlRow) && ![p.t1[a.aj], p.t2[a.aj]].some(l => l && l.xlRow === r.xlRow)) { asgSet(p, a.aj, r); n++; } });
-  flash(n ? `前日（${mdS(K.dates[pj])}）と同じ ${n} 人を入れました` : '前日にこの工程に入っていた人はいません（または、もう入っています）');
+  S.asgMsgNext = n ? `前日（${mdS(K.dates[pj])}）と同じ ${n} 人を入れました` : '前日にこの工程に入っていた人はいません（または、もう入っています）';
   afterAsg();
 }
 /* 計画が続く日も同じ人：☑ の人を、この日から後ろの「この工程の計画がある稼働日」に続けて入れる（計画が空いた日で止める） */
@@ -606,7 +615,7 @@ function asgCont() {
     pis.forEach(pi => { const p = ate.people[pi]; if ([p.t1[aj], p.t2[aj]].some(l => l && l.xlRow === r.xlRow)) return; if (!asgSet(p, aj, r, true)) full++; });
     days++;
   }
-  flash(`${days} 日分に同じ人を入れました${full ? `（2 つともふさがっていた ${full} マスは入れていません）` : ''}`);
+  S.asgMsgNext = `${days} 日分に同じ人を入れました${full ? `（2 つともふさがっていた ${full} マスは入れていません）` : ''}`;
   afterAsg();
 }
 /* 人の 1 日に、この工程を入れる（空いていれば 1 つ目、だめなら 2 つ目）。noAsk のときはふさがっていたら入れない */
@@ -621,7 +630,7 @@ document.addEventListener('click', e => {
   if (e.target.closest('#asgPop [data-asgprev]')) asgPrev();
   else if (e.target.closest('#asgPop [data-asgcont]')) asgCont();
   else if (e.target.closest('#asgPop [data-asgnext]')) asgNext();
-  else if (e.target.closest('#asgPop [data-asgclose]')) $('asgPop').hidden = true;
+  else if (e.target.closest('#asgPop [data-asgclose]')) closeAsg();
 });
 document.addEventListener('contextmenu', e => {
   const td = e.target.closest('#kgBody tr.pl td.d'); if (!td) return;
