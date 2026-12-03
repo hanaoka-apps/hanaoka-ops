@@ -496,6 +496,8 @@
     qty = Math.max(1, Math.floor(qty || 1));
     var key = norm(input), plKey = null;
     if (PL) Object.keys(PL.models).some(function (k) { if (norm(k) === key) { plKey = k; return true; } return false; });
+    /* オプション（例 PB）は「OP/」を付けなくても見つける：DAPB → OP/DAPB */
+    if (PL && !plKey) Object.keys(PL.models).some(function (k) { if (norm(k) === 'OP/' + key) { plKey = k; return true; } return false; });
     var M = plKey ? PL.models[plKey] : null, frM = FR ? FR.models[key] : null;
     if (!M && !frM) return null;
     var cache = {}, parts = [], notes = [];
