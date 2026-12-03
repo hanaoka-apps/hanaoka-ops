@@ -418,9 +418,11 @@ def main():
     # 生産計画が期間に無くても入れる（2026-12-03 尚さん指示：キャリエース・シャリエワゴン）
     ANSWER_PRODUCTS = ["CA1", "CA2", "CW-T2", "CW-T3", "CWH-T2", "CWH-T3"]
     # 完成品の在庫が先、足りない分は本体（中の在庫部品）で組む型式（2026-12-04 尚さん指示：PC90。本体の多くは輸入品で、入荷日が大事）
-    #   OP/XAPB：UXA シリーズのペダルブレーキ（2026-12-04 尚さん指示。ダンディX の UX*-LSC-PB 型式は見ない）。
-    #   旧コード OP/XA-PB は 2026/1/17 で使用禁止なので、今のコード OP/XAPB・OP/XAPB/T で見る
-    ALT_PRODUCTS = ["PC-90", "PC-90B", "PC-90/T", "PC-90B/T", "OP/XAPB", "OP/XAPB/T"]
+    #   ペダルブレーキ（PB）のオプション：OP/DAPB・OP/DGPB・OP/XAPB など、OP/ 機種 PB で始まるコードすべて（v27・/T・PB2 も）。
+    #   使用禁止のコード（例 OP/XA-PB）は入れない。ダンディX の UX*-LSC-PB 型式は見ない（2026-12-04 尚さん指示）
+    ALT_PRODUCTS = ["PC-90", "PC-90B", "PC-90/T", "PC-90B/T"]
+    ALT_PRODUCTS += sorted(c for c, m in master.items()
+                           if c.startswith("OP/") and "PB" in c[3:9] and c[3:].split("PB")[0].isalpha() and not m["banned"])
     CONSUMABLE_WORDS = ("梱包", "シール", "スプレ", "アロンアルフ", "チュ-ブ", "チューブ", "ビニ", "ビ二")
 
     def alt_parts(c):
