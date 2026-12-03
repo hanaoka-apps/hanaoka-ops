@@ -506,7 +506,7 @@
   if (frM && FR) (frM.frames || [{ frame: frM.frame, per: frM.per }]).slice().reverse().forEach(function (x) {
     if (!covered[x.frame] && FR.frames[x.frame]) { parts.unshift(framePart(FR, x.frame, x.per, qty, today, null)); covered[x.frame] = true; }
   });
-    if (!parts.some(function (p) { return p.kind === 'frame'; })) notes.push('この型式のフレームが分かりません（注残にも FUJIN の型式の部品にも出てきません）');
+    if (!parts.some(function (p) { return p.kind === 'frame' || p.kind === 'product'; })) notes.push('この型式のフレームが分かりません（注残にも FUJIN の型式の部品にも出てきません）');
     var liftOnly = parts.length && parts.every(function (p) { return p.frame && LIFT_MODELS[p.frame]; });
     if (!M && !liftOnly) notes.push('FUJIN の型式の部品に無いので、ハンドル・キャスターは出せません（フレームだけで判断しています）');
 
