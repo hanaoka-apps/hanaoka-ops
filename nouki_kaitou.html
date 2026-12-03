@@ -51,6 +51,7 @@
   .pt-0{background:#1d5fb4;color:#fff} .pt-1{background:#c25a1c;color:#fff} .pt-2{background:#1f7a45;color:#fff} .pt-k{background:var(--navy);color:#fff}
   .ptlegend{display:flex;gap:14px;align-items:center;font-size:12px;color:var(--sub);margin:6px 0 0} .ptlegend .pt{margin-right:4px}
   .kg .f2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .zh{font-size:15px;margin:16px 0 2px;color:var(--navy)} .zh .zn{font-size:12px;color:var(--sub);font-weight:600} .zempty{padding:4px 0}
   .pibox{display:grid;gap:4px;background:var(--bg);border-radius:10px;padding:10px 12px} .mono{font-family:ui-monospace,Menlo,Consolas,monospace}
   .tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:14px 18px 6px}
   .tabs button{position:relative;display:flex;align-items:center;gap:12px;text-align:left;padding:12px 16px;border-radius:12px;background:var(--bg);border:2px solid #d6daf7;color:var(--txt);cursor:pointer;font-family:inherit;transition:all .15s}
@@ -793,55 +794,79 @@ function procInfoIcon(r) {
     if (S.procInfo === undefined) S.procInfo = NC.buildProcInfo(S.auto.routeText, NC.parseBom(S.auto.bomText, S.today));
     const x = NC.procInfoOf(S.procInfo, r.item, r.proc);
     if (!x) return '';
-    return ` <button type="button" class="pi" data-pi="${esc(r.item + '|' + r.proc)}" title="押すと FUJIN の品目コードと手配・発注の一覧">ⓘ</button>`;
+    return ` <button type="button" class="pi" data-pi="${esc(r.item + '|' + r.proc)}" title="押すと FUJIN の品目コードと、発注残・製造指示残・支給残">ⓘ</button>`;
   } catch (e) { return ''; }
 }
-/* ⓘ を押したとき：FUJIN の品目コード・手順と、その品目の手配・発注（残っているもの）の一覧。
-   FUJIN で受入・製造実績を入れるときに、手配番号・発注番号を見るため。
-   元：SharedMasters の 確定済_工程手配一覧.csv（工程の手配。外注は発注番号つき）と 確定済_購買発注一覧.csv（購買の発注）。押したときに1回だけ読む */
+/* ⓘ を押したとき：FUJIN の品目コード・手順と、その品目の「発注残・製造指示残・支給残」。
+   FUJIN で受入・製造実績を入れるときに、手配番号・発注番号を見るため。元はすべて SharedMasters の FUJIN 出力で、ⓘ を初めて押したときに1回だけ読む。
+   ・発注残   ：確定済_工程手配一覧.csv の外注の工程（発注番号つき）＋ 確定済_購買発注一覧.csv（購買）
+   ・製造指示残：確定済_工程手配一覧.csv の社内の工程（発注番号なし）
+   ・支給残   ：支給出庫明細出力.csv の、まだ完納していない発注で外注先へ出した支給品（その発注の受入済みを引いた数＝外注先にある数） */
 async function loadTehai() {
   if (S.tehai) return S.tehai;
   const d = await smDrive();
   const read = async f => { try { return NC.parseCsv(decodeText(await gget(`/drives/${d}/root:/${encodeURIComponent(f)}:/content`, 'buf'))); } catch (e) { return null; } };
-  const [a, b] = await Promise.all([read('確定済_工程手配一覧.csv'), read('確定済_購買発注一覧.csv')]);
   const at = async f => { try { return (await gget(`/drives/${d}/root:/${encodeURIComponent(f)}?$select=lastModifiedDateTime`)).lastModifiedDateTime; } catch (e) { return null; } };
+  const F1 = '確定済_工程手配一覧.csv', F2 = '確定済_購買発注一覧.csv', F3 = '支給出庫明細出力.csv';
+  const [a, b, c, ta, tb, tc] = await Promise.all([read(F1), read(F2), read(F3), at(F1), at(F2), at(F3)]);
   const col = (h, ...ns) => { for (const n of ns) { const i = h.indexOf(n); if (i >= 0) return i; } return -1; };
   const num = v => { const x = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return isNaN(x) ? 0 : x; };
-  const list = [];
+  const ymd = v => { const m = /^(\d{4})\/?(\d{1,2})\/?(\d{1,2})/.exec(String(v || '').trim()); return m ? `${m[1]}/${m[2].padStart(2, '0')}/${m[3].padStart(2, '0')}` : String(v || ''); };
+  const list = [], ship = [];
   if (a && a.length) {
-    const h = a[0], c = k => col(h, ...k);
-    const iC = c(['品目コード']), iT = c(['手配番号']), iH = c(['発注番号']), iQ = c(['手配数量(在庫単位)', '手配数量']), iD = c(['報告済数量(在庫単位)', '報告済数量']),
-      iN = c(['手配納期(年月日）', '手配納期(年月日)']), iW = c(['手配先略称']), iP = c(['工程略称']), iS = c(['製　番', '製番']), iF = c(['手配強制完納区分']);
+    const h = a[0], c2 = k => col(h, ...k);
+    const iC = c2(['品目コード']), iT = c2(['手配番号']), iH = c2(['発注番号']), iQ = c2(['手配数量(在庫単位)', '手配数量']), iD = c2(['報告済数量(在庫単位)', '報告済数量']),
+      iN = c2(['手配納期(年月日）', '手配納期(年月日)']), iW = c2(['手配先略称']), iP = c2(['工程略称']), iS = c2(['製　番', '製番']), iF = c2(['手配強制完納区分']);
     a.slice(1).forEach(r => { if (!r[iC] || /完納/.test(r[iF] || '') && !/未完/.test(r[iF] || '')) return;
-      list.push({ kind: '工程手配', code: r[iC], tehai: r[iT] || '', hachu: r[iH] && r[iH] !== '0' ? r[iH] : '', qty: num(r[iQ]), done: num(r[iD]), due: r[iN] || '', who: r[iW] || '', proc: r[iP] || '', sb: r[iS] || '' }); });
+      const hachu = r[iH] && r[iH] !== '0' ? r[iH] : '';
+      list.push({ kind: hachu ? '発注' : '製造指示', code: r[iC], tehai: r[iT] || '', hachu, qty: num(r[iQ]), done: num(r[iD]), due: ymd(r[iN]), who: r[iW] || '', proc: r[iP] || '', sb: r[iS] || '' }); });
   }
   if (b && b.length) {
-    const h = b[0], c = k => col(h, ...k);
-    const iC = c(['商品コード', '品目コード']), iT = c(['手配番号']), iH = c(['発注番号']), iQ = c(['発注数量']), iR = c(['受入数量(発注単位)', '受入数量']),
-      iN = c(['納期日']), iW = c(['仕入先略称']), iP = c(['工程略称']), iS = c(['製　番', '製番']);
+    const h = b[0], c2 = k => col(h, ...k);
+    const iC = c2(['商品コード', '品目コード']), iT = c2(['手配番号']), iH = c2(['発注番号']), iQ = c2(['発注数量']), iR = c2(['受入数量(発注単位)', '受入数量']),
+      iN = c2(['納期日']), iW = c2(['仕入先略称']), iP = c2(['工程略称']), iS = c2(['製　番', '製番']);
     b.slice(1).forEach(r => { if (!r[iC] || !r[iH]) return;
-      if (list.some(x => x.hachu && x.hachu === r[iH] && x.code === r[iC])) return;   // 工程の手配と同じ発注は1行に
-      list.push({ kind: '購買発注', code: r[iC], tehai: r[iT] && r[iT] !== '0' ? r[iT] : '', hachu: r[iH], qty: num(r[iQ]), done: iR >= 0 ? num(r[iR]) : 0, due: r[iN] || '', who: r[iW] || '', proc: r[iP] || '', sb: r[iS] || '' }); });
+      if (list.some(x => x.hachu && x.hachu === r[iH] && x.code === r[iC])) return;   // 外注の工程と同じ発注は1行に
+      list.push({ kind: '発注', code: r[iC], tehai: r[iT] && r[iT] !== '0' ? r[iT] : '', hachu: r[iH], qty: num(r[iQ]), done: iR >= 0 ? num(r[iR]) : 0, due: ymd(r[iN]), who: r[iW] || '', proc: r[iP] || '', sb: r[iS] || '' }); });
   }
-  const [ta, tb] = await Promise.all([at('確定済_工程手配一覧.csv'), at('確定済_購買発注一覧.csv')]);
-  return (S.tehai = { list, at: ta || tb, ok: !!(a || b) });
+  if (c && c.length) {
+    const h = c[0], c2 = k => col(h, ...k);
+    const iDt = c2(['伝票日付']), iH = c2(['発注№']), iW = c2(['仕入先名略称', '仕入先名１']), iPa = c2(['親品目ｺｰﾄﾞ']), iPn = c2(['工程名']), iOq = c2(['発注数量']),
+      iK = c2(['完納区分']), iCh = c2(['子品目ｺｰﾄﾞ']), iCn = c2(['子品目名']), iQ = c2(['数量']), iN = c2(['発注納期']);
+    c.slice(1).forEach(r => { if (!r[iH] || /完納|強制/.test(r[iK] || '')) return;
+      ship.push({ date: ymd(r[iDt]), hachu: r[iH], who: r[iW] || '', parent: r[iPa] || '', proc: r[iPn] || '', oq: num(r[iOq]), child: r[iCh] || '', childName: r[iCn] || '', qty: num(r[iQ]), due: ymd(r[iN]) }); });
+  }
+  const ats = [ta, tb, tc].filter(Boolean).sort();
+  return (S.tehai = { list, ship, ok: !!(a || b || c), at: { tehai: ta, buy: tb, ship: tc }, oldest: ats[0] || null });
 }
 async function showProcInfo(item, proc) {
   const x = NC.procInfoOf(S.procInfo, item, proc); if (!x) return;
   const codes = String(x.code).split('／'), names = String(x.item).split('／');
   const head = `<div class="pibox">${codes.map((c, i) => `<div><span class="sub">品目コード</span> <b class="mono">${esc(c)}</b>　${esc(names[i] || '')}</div>`).join('')}
     <div><span class="sub">手順№</span> <b>${esc(x.no)}</b>（${esc(x.proc)}／${esc(x.io)}）</div></div>`;
-  openSheet(`FUJIN の番号：${dnLong(item)}　${proc}`, head + '<div class="sub" style="margin-top:10px">手配・発注の一覧を読んでいます…</div>');
-  let t; try { t = await loadTehai(); } catch (e) { t = { list: [], ok: false }; }
-  const T0 = iso(S.today).replace(/-/g, '/');
-  const rows = t.list.filter(r => codes.includes(r.code) && r.qty - r.done > 0).sort((p, q) => String(p.due).localeCompare(String(q.due)));
-  const body = !t.ok ? '<div class="warn">手配・発注の一覧（SharedMasters）を読めませんでした。</div>'
-    : !rows.length ? '<div class="sub" style="margin-top:10px">残っている手配・発注はありません。</div>'
-    : `<div class="sub" style="margin:10px 0 4px">残っている手配・発注（FUJIN ${t.at ? esc(stamp(t.at)) + ' 時点' : ''}）。FUJIN で受入・製造実績を入れるときの番号です。納期を過ぎたものは赤。</div>
-      <div class="scroll"><table><thead><tr><th>納期</th><th>手配番号</th><th>発注番号</th><th>手配先</th><th>工程</th><th class="n">手配数</th><th class="n">済み</th><th class="n">残り</th><th>製番</th>${codes.length > 1 ? '<th>品目コード</th>' : ''}</tr></thead><tbody>
-      ${rows.map(r => { const late = String(r.due).replace(/-/g, '/') < T0; return `<tr><td${late ? ' class="act"' : ''}>${esc(r.due)}</td><td class="mono"><b>${esc(r.tehai)}</b></td><td class="mono"><b>${esc(r.hachu)}</b></td><td>${esc(r.who)}</td><td>${esc(r.proc)}</td>
-        <td class="n">${fmt(r.qty)}</td><td class="n">${fmt(r.done)}</td><td class="n"><b>${fmt(r.qty - r.done)}</b></td><td>${esc(r.sb)}</td>${codes.length > 1 ? `<td class="mono">${esc(r.code)}</td>` : ''}</tr>`; }).join('')}
-      </tbody></table></div>`;
+  openSheet(`FUJIN の番号：${dnLong(item)}　${proc}`, head + '<div class="sub" style="margin-top:10px">発注残・製造指示残・支給残を読んでいます…</div>');
+  let t; try { t = await loadTehai(); } catch (e) { t = { list: [], ship: [], ok: false, at: {} }; }
+  const T0 = iso(S.today).replace(/-/g, '/'), many = codes.length > 1;
+  const at = v => v ? `（${esc(stamp(v))} 時点）` : '';
+  const due = d => `<td${d && d < T0 ? ' class="act"' : ''}>${esc(d)}</td>`;
+  const tbl = (title, note, cols, rows, line) => `<h3 class="zh">${title} <span class="zn">${rows.length}件</span></h3><div class="sub">${note}</div>` +
+    (rows.length ? `<div class="scroll"><table><thead><tr>${cols}</tr></thead><tbody>${rows.map(line).join('')}</tbody></table></div>` : '<div class="sub zempty">ありません</div>');
+  const open = t.list.filter(r => codes.includes(r.code) && r.qty - r.done > 0).sort((p, q) => String(p.due).localeCompare(String(q.due)));
+  const po = open.filter(r => r.kind === '発注'), mo = open.filter(r => r.kind === '製造指示');
+  /* 支給残：この品目を作る発注（親）か、この品目を外注先へ出した支給（子）。外注先にある数＝支給数−その発注の受入済み */
+  const recv = h => { const o = t.list.find(r => r.hachu === h); return o ? o.done : 0; };
+  const sp = t.ship.filter(r => codes.includes(r.parent) || codes.includes(r.child)).sort((p, q) => String(p.date).localeCompare(String(q.date)));
+  const cc = r => many ? `<td class="mono">${esc(r.code)}</td>` : '';
+  const body = !t.ok ? '<div class="warn">発注・製造指示・支給の一覧（SharedMasters）を読めませんでした。</div>' :
+    tbl('発注残', `外注・購買の発注で、まだ受け入れていない数。FUJIN の受入に使う番号${at(t.at.tehai || t.at.buy)}。納期を過ぎたものは赤。`,
+      `<th>納期</th><th>発注番号</th><th>手配番号</th><th>発注先</th><th>工程</th><th class="n">発注数</th><th class="n">受入済</th><th class="n">残り</th><th>製番</th>${many ? '<th>品目コード</th>' : ''}`, po,
+      r => `<tr>${due(r.due)}<td class="mono"><b>${esc(r.hachu)}</b></td><td class="mono">${esc(r.tehai)}</td><td>${esc(r.who)}</td><td>${esc(r.proc)}</td><td class="n">${fmt(r.qty)}</td><td class="n">${fmt(r.done)}</td><td class="n"><b>${fmt(r.qty - r.done)}</b></td><td>${esc(r.sb)}</td>${cc(r)}</tr>`) +
+    tbl('製造指示残', `社内の工程の製造指示で、まだ実績を入れていない数。FUJIN の製造実績に使う番号${at(t.at.tehai)}。`,
+      `<th>納期</th><th>手配番号</th><th>作業場所</th><th>工程</th><th class="n">指示数</th><th class="n">実績済</th><th class="n">残り</th><th>製番</th>${many ? '<th>品目コード</th>' : ''}`, mo,
+      r => `<tr>${due(r.due)}<td class="mono"><b>${esc(r.tehai)}</b></td><td>${esc(r.who)}</td><td>${esc(r.proc)}</td><td class="n">${fmt(r.qty)}</td><td class="n">${fmt(r.done)}</td><td class="n"><b>${fmt(r.qty - r.done)}</b></td><td>${esc(r.sb)}</td>${cc(r)}</tr>`) +
+    tbl('支給残', `外注先へ支給して、まだ戻っていないもの（完納していない発注）${at(t.at.ship)}。外注先にある数＝支給数−その発注の受入済。`,
+      `<th>支給日</th><th>発注番号</th><th>支給先</th><th>工程</th><th>支給した品目</th><th class="n">支給数</th><th class="n">受入済</th><th class="n">外注先にある数</th><th>発注納期</th>`, sp,
+      r => { const rv = recv(r.hachu), left = Math.max(0, r.qty - rv); return `<tr><td>${esc(r.date)}</td><td class="mono"><b>${esc(r.hachu)}</b></td><td>${esc(r.who)}</td><td>${esc(r.proc)}</td><td><span class="mono">${esc(r.child)}</span> ${esc(r.childName)}</td><td class="n">${fmt(r.qty)}</td><td class="n">${fmt(rv)}</td><td class="n"><b>${fmt(left)}</b></td>${due(r.due)}</tr>`; });
   if ($('sheet').classList.contains('on') && $('sTitle').textContent.startsWith('FUJIN の番号')) $('sBody').innerHTML = head + body;
 }
 function allProcs(K) { const out = []; (K ? K.rows : []).forEach(r => { if (inGrp(r.item) && !out.includes(r.proc)) out.push(r.proc); }); return out; }
