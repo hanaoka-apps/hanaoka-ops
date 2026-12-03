@@ -378,3 +378,20 @@ console.log('ok-proc');
   assert.strictEqual(NC2.procInfoOf(info2, 'DG', '梁絞り').code, '21081901006-A');
   console.log('ok-procno');
 })();
+
+/* ok-lift：第三工場（リフト・レベラー） */
+(function () {
+  const L = require('../nouki_kaitou_core.js'), assert = require('assert');
+  assert.strictEqual(L.finalProc('UDL25'), '完組');
+  assert.strictEqual(L.PROCS_OF.UDL25[0], 'テーブル・ロボット溶接');
+  assert.strictEqual(L.PROCS_OF.UDLV25[0], 'テーブル・入荷');
+  assert.strictEqual(L.PROCS_OF.UDLV25.length, 10);
+  assert.strictEqual(L.factoryOf('UDA50'), '3');
+  assert.strictEqual(L.factoryOf('DA'), '1');
+  assert.deepStrictEqual(L.framesOf('UDL25/E', {}), { UDL25: 1 });
+  assert.deepStrictEqual(L.framesOf('UDLV15/T', {}), { UDLV15: 1 });
+  assert.deepStrictEqual(L.framesOf('UDL25/SW', {}), {});
+  assert.deepStrictEqual(L.framesOf('UDA50/PART', {}), {});
+  assert.strictEqual(L.itemGroup('UDA35W'), 'UDA35W');
+  console.log('ok-lift');
+})();
