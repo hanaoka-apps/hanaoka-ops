@@ -436,3 +436,18 @@ console.log('ok-proc');
   assert.strictEqual(L.itemGroup('UDA35W'), 'UDA35W');
   console.log('ok-lift');
 })();
+
+/* ok-prep：AB・GB・AST は2週間 */
+(function () {
+  const P = require('../nouki_kaitou_core.js'), assert = require('assert');
+  assert.ok(P.isPrep('DALS-GB') && P.isPrep('DALSC-AB') && P.isPrep('UDALS-AST') && P.isPrep('DABWABv27') && P.isPrep('DGBW6-AB/T'));
+  assert.ok(!P.isPrep('DABW') && !P.isPrep('DGBW8') && !P.isPrep('DABW-GS') && !P.isPrep('UDALS'));
+  const d = []; for (let i = 0; i < 30; i++) d.push(new Date(2026, 11, 1 + i));
+  const K = { dates: d, rows: [{ item: 'DA', proc: '全周ゴム', plan: new Array(30).fill(null), rec: [], act: new Array(30).fill(null) }] };
+  const ship = new Date(2026, 11, 25);
+  const data = { orders: [{ frame: 'DA', ship, use: new Date(2026, 11, 11), need: 5, model: 'DALS-GB' }], ships: [] };
+  const A = P.buildAlloc(K, [{ name: 'DA', start: d[0], stock: 10 }], data, d[0]);
+  assert.strictEqual(A.frames.DA.order[10], 5);          // 12/11（出荷の2週間前）に使う
+  assert.strictEqual(A.frames.DA.order[24], 0);
+  console.log('ok-prep');
+})();
