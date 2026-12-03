@@ -338,7 +338,7 @@ def main():
     #   ・キャリエースなど、完成品そのものに在庫が無い完成品：中の部品（例 CA フレーム）で見る
     #   在庫の無い組立品（ブレーキ FullASSY など）は下へたどり、在庫の行がある部品を取数を掛けて部品にする。
     #   ねじ・ワッシャ類（品目コードが N・W・B で始まる／名前がナット・ワッシャ・ボルト・ねじ・座金・ビスなど）は見ない
-    SCREW_WORDS = ("ナット", "ワッシャ", "ボルト", "ネジ", "ねじ", "座金", "ビス", "平W", "割ピン", "ばね座金")
+    SCREW_WORDS = ("ナット", "ワッシャ", "ボルト", "ネジ", "ねじ", "座金", "ビス", "平W", "割ピン", "ばね座金", "止め輪", "止輪")
 
     def is_screw(c):
         nm = master.get(c, {}).get("name", "")
@@ -417,6 +417,19 @@ def main():
     # 納期回答に出す完成品（フレーム・台車の構成ではなく、FUJIN の完成品の在庫・計画・注残だけで答える型式）。
     # 生産計画が期間に無くても入れる（2026-12-03 尚さん指示：キャリエース・シャリエワゴン）
     ANSWER_PRODUCTS = ["CA1", "CA2", "CW-T2", "CW-T3", "CWH-T2", "CWH-T3"]
+    # 完成品の在庫が先、足りない分は本体（中の在庫部品）で組む型式（2026-12-04 尚さん指示：PC90。本体の多くは輸入品で、入荷日が大事）
+    ALT_PRODUCTS = ["PC-90", "PC-90B", "PC-90/T", "PC-90B/T"]
+    CONSUMABLE_WORDS = ("梱包", "シール", "スプレ", "アロンアルフ", "チュ-ブ", "チューブ", "ビニ", "ビ二")
+
+    def alt_parts(c):
+        out = {}
+        for k, (per, _) in stocked_parts(c).items():
+            nm = master.get(k, {}).get("name", "")
+            if not any(w in nm for w in CONSUMABLE_WORDS):
+                out[k] = per
+        return out
+
+    ANSWER_PRODUCTS = ANSWER_PRODUCTS + ALT_PRODUCTS
     products |= {c for c in ANSWER_PRODUCTS if c in master and not master[c]["banned"]}
 
     kind_of = {}
@@ -427,7 +440,10 @@ def main():
             kind_of.setdefault(ch, k)
     for c in products:
         kind_of.setdefault(c, "product")
-        if c in ANSWER_PRODUCTS and not stocked(c):
+        if c in ALT_PRODUCTS:
+            for k in alt_parts(c):
+                kind_of.setdefault(k, "part")
+        elif c in ANSWER_PRODUCTS and not stocked(c):
             for k, (per, pth) in stocked_parts(c).items():
                 kind_of.setdefault(k, "part")
 
@@ -561,12 +577,30 @@ def main():
                                                              "proc": r.get("process_name", "")}])
         return ev, late
 
+    # 同じ名前の別コード（例 CW-T2 と CW-T2/G）。在庫は名前でまとまるので、完成品は計画・注残・受注もまとめて見る
+    #（2026-12-04 尚さん指示：工場からの発注の納期が入庫予定）
+    codes_of_name = defaultdict(list)
+    for c0, m0 in master.items():
+        if not m0.get("banned"):
+            codes_of_name[m0["name"]].append(c0)
+
     out_items = {}
     for c, kind in kind_of.items():
         m = master.get(c)
         if not m:
             continue
         ev, late = item_events(c, kind)
+        if kind == "product":
+            als = [al for al in codes_of_name.get(m["name"], []) if al != c and al not in kind_of]
+            for al in als:
+                aev, alate = item_events(al, kind)
+                for e in aev:
+                    e[3] = dict(e[3], alias=al)
+                ev += aev
+                for k in late:
+                    late[k] += alate.get(k, 0)
+            if als:
+                ev.sort(key=lambda e: e[0])
         nm = m["name"]
         upcoming = [p for p in plans.get(c, []) if today <= p["d"] <= today + timedelta(days=14)]
         rec = {
@@ -604,12 +638,18 @@ def main():
         if c in out_items:
             m = master[c]
             parts = [[c, 1, "product"]]
-            if c in ANSWER_PRODUCTS and not stocked(c):
+            alt = None
+            if c in ALT_PRODUCTS:
+                alt = [[k, round(per, 4), "part"] for k, per in alt_parts(c).items() if k in out_items] or None
+            elif c in ANSWER_PRODUCTS and not stocked(c):
                 sp = [[k, round(per, 4), "part"] for k, (per, _) in stocked_parts(c).items() if k in out_items]
                 if sp:
                     parts = sp                            # 完成品に在庫が無い（組んで出す）ものは中の部品で見る（例 CA1 → CA フレーム）
             out_models[c] = {"name": m["name"], "grp": m["big"], "lt": 0, "stock": stock.get(m["name"]),
                              "parts": parts, "self": True}
+            if alt:
+                out_models[c]["alt"] = alt                # 完成品で足りない分は、この部品（本体など）で組む
+                out_models[c]["altLt"] = m["lt"] or 0     # 組む日数（品目マスタのリードタイム）
 
     payload = {"asOf": today.isoformat(), "stockAsOf": stock_mtime, "dates": [d.isoformat() for d in DATES],
                "today": T, "items": out_items, "models": out_models}
