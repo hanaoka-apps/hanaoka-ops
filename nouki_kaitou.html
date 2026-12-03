@@ -39,6 +39,7 @@
   .tag{font-size:11px;font-weight:700;border-radius:6px;padding:2px 7px;background:var(--amber-soft);color:var(--amber)}
   .src{font-size:12px;color:var(--sub);display:flex;gap:14px;flex-wrap:wrap;margin-left:auto;align-items:center}
   .src b{color:var(--txt);font-weight:600}
+  .pi{display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;background:#e4e7fa;color:var(--navy);font-size:10px;font-weight:800;cursor:help;vertical-align:1px;margin-left:3px}
   .tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:14px 18px 6px}
   .tabs button{position:relative;display:flex;align-items:center;gap:12px;text-align:left;padding:12px 16px;border-radius:12px;background:var(--bg);border:2px solid transparent;color:var(--txt);cursor:pointer;font-family:inherit;transition:all .15s}
   .tabs button:hover{background:#eef0ff;border-color:#d6daf7;transform:translateY(-1px)}
@@ -63,7 +64,7 @@
   .chip:hover,.chip[aria-pressed=true]{background:var(--navy-soft);border-color:var(--navy);color:var(--navy)}
   .chip small{color:var(--sub);margin-left:4px}
   .big{font-size:20px;font-weight:800;margin:2px 0 6px}
-  .big.ok{color:var(--green-ink)} .big.ng{color:var(--red-ink)}
+  .big.ok{color:var(--green-ink)} .big.ng{color:var(--red-ink)} .big.wn{color:var(--amber)}
   .sub{color:var(--sub);font-size:12.5px}
   .kpis{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
   .kpi{background:var(--bg);border-radius:10px;padding:10px 14px;min-width:170px}
@@ -283,7 +284,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261202j"></script>
+<script src="nouki_kaitou_core.js?v=20261203b"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -359,14 +360,15 @@ async function loadAll() {
     /* 注残・出荷実績：FUJIN が 1 日 2 回作る item_history.json。型式→フレーム枚数：構成マスタ.csv。起点在庫：frame_stock.json */
     (async () => {
       const d = await smDrive();
-      const [hm, hist, bomBuf, stock, ship] = await Promise.all([
+      const [hm, hist, bomBuf, stock, ship, routeBuf] = await Promise.all([
         gget(`/drives/${d}/root:/item_history.json?$select=lastModifiedDateTime`),
         gget(`/drives/${d}/root:/item_history.json:/content`),
         gget(`/drives/${d}/root:/${encodeURIComponent('構成マスタ.csv')}:/content`, 'buf'),
         gget(`/drives/${d}/root:/frame_stock.json:/content`).catch(() => null),
-        gget(`/drives/${d}/root:/ship_index.json:/content`).catch(() => null)]);
+        gget(`/drives/${d}/root:/ship_index.json:/content`).catch(() => null),
+        gget(`/drives/${d}/root:/${encodeURIComponent('品目手順マスタ.csv')}:/content`, 'buf').catch(() => null)]);
       await loadKj(d);
-      S.auto = { histAt: hm.lastModifiedDateTime, hist, bomText: decodeText(bomBuf), stock, ship };
+      S.auto = { histAt: hm.lastModifiedDateTime, hist, bomText: decodeText(bomBuf), stock, ship, routeText: routeBuf ? decodeText(routeBuf) : null };
     })().catch(e => { S.auto = null; S.errs.push('注残（FUJIN のデータ）を読めませんでした。工場の計画のファイルにある注残で出しています：' + e.message); })
   ];
   await Promise.all(jobs);
@@ -609,13 +611,17 @@ function ask() {
   S.last = a;
   if (!a) { $('result').innerHTML = `<div class="card"><div class="big ng">「${esc(m)}」が見つかりません</div><div class="sub">入力欄のプルダウンから選ぶか、型式を確かめてください。FUJIN の型式の部品にも、注残にも無い型式は出せません。</div></div>`; return; }
   let head;
+  const B = a.BUFFER, bf = a.buf, bnk = bf.neck ? esc(bf.neck.label) : '';
+  const soudan = '急ぎのときは業務センターに相談してください。';
   if (a.ng) head = `<div class="big ng">${a.qty}台は、表の期間内に部品がそろいません</div><div class="sub">工場に確認してください（ボトルネックの部品の計画が入っていない可能性があります）。</div>`;
   else if (a.after) head = `<div class="big ng">${a.qty}台は、表の期間の後（${esc(a.parts.find(p => p.when && p.when.after).when.label)}）になります</div><div class="sub">工場に確認してください。</div>`;
-  else if (inStock(a.ready)) head = `<div class="big ok">在庫あり：${a.qty}台なら 受注後 2〜3日で出荷できます</div><div class="sub">今ある部品でそろいます（ほかの注残の分を引いたあと）。</div>`;
-  else head = `<div class="big ok">${a.qty}台なら ${md(a.ship)} ごろ出荷できる見込み</div><div class="sub">部品がそろう日 ${md(a.ready)}${a.lt ? ` ＋ 組立 ${a.lt}営業日（FUJIN の型式の日数）` : ''}。工場の計画どおりに進んだ場合の目安です。</div>`;
+  else if (!bf.ng && !bf.after && inStock(bf.ready)) head = `<div class="big ok">在庫あり：${a.qty}台なら 受注後 2〜3日で出荷できます</div><div class="sub">今ある部品でそろいます（ほかの注残の分と、予備 ${B}個を引いたあと）。</div>`;
+  else if (inStock(a.ready)) head = `<div class="big wn">在庫はありますが、数量ギリギリです → ${bf.ship ? md(bf.ship) + ' 以降' : '予備を残すと表の期間内にそろいません'}</div><div class="sub">どの部品も予備 ${B}個を残して計算しています${bnk ? `（足りないのは ${bnk}）` : ''}。${soudan}</div>`;
+  else if (bf.ng || bf.after) head = `<div class="big wn">${a.qty}台は、予備 ${B}個を残すと表の期間内にそろいません</div><div class="sub">予備も使えば ${md(a.ship)} ごろ出荷できる見込みです。${soudan}</div>`;
+  else head = `<div class="big ok">${a.qty}台なら ${md(bf.ship)} ごろ出荷できる見込み</div><div class="sub">部品がそろう日 ${md(bf.ready)}${a.lt ? ` ＋ 組立 ${a.lt}営業日（FUJIN の型式の日数）` : ''}。どの部品も予備 ${B}個を残した日です。工場の計画どおりに進んだ場合の目安です。</div>`;
   const kp = `<div class="kpis">
-    <div class="kpi"><div class="l">今の見込みで あと</div><div class="v">${a.units == null ? '—' : fmt(a.units)}<small> 台分</small></div></div>
-    <div class="kpi"><div class="l">ボトルネック</div><div class="v" style="font-size:15px">${a.neck ? esc(a.neck.label) : '—'}</div></div>
+    <div class="kpi"><div class="l">今の見込みで あと（予備 ${B}個を除く）</div><div class="v">${bf.units == null ? '—' : fmt(bf.units)}<small> 台分</small></div></div>
+    <div class="kpi"><div class="l">ボトルネック</div><div class="v" style="font-size:15px">${bf.neck ? esc(bf.neck.label) : '—'}</div></div>
     <div class="kpi"><div class="l">型式</div><div class="v" style="font-size:15px">${esc(a.model)} <small>${esc(a.name)}</small></div></div></div>`;
   const low = a.parts.filter(p => p.units != null && p.units >= a.qty && p.units < LOW_UNITS);
   const rows = a.parts.map((p, i) => `<tr class="${p === a.neck ? 'neck' : ''}">
@@ -623,7 +629,7 @@ function ask() {
       <td><span class="pill ${p.src === 'Excel' ? 'p-x' : 'p-f'}" title="${p.src === 'Excel' ? '工場が入れた計画・実績から計算' : 'FUJIN（SMILE）の計画・手配・在庫から計算'}">${p.src === 'Excel' ? '工場の計画' : 'FUJIN'}</span></td>
       <td class="n">${fmt(p.per)}</td><td class="n">${fmt(p.need)}</td>
       <td class="n">${p.avail != null && p.avail < 0 ? `<span class="act">${fmt(p.avail)}</span><div class="sub" style="font-size:11px">${fmt(-p.avail)}枚 不足</div>` : fmt(p.avail)}</td><td class="n"><b>${p.units == null ? '—' : fmt(p.units)}</b></td>
-      <td>${p.when ? (p.when.after ? esc(p.when.label) : inStock(p.when.date) ? '<span class="pill p-ok">在庫あり</span>' : md(p.when.date)) : '<span class="pill p-ng">期間内なし</span>'}</td>
+      <td>${p.whenBuf ? (p.whenBuf.after ? esc(p.whenBuf.label) : inStock(p.whenBuf.date) ? '<span class="pill p-ok">在庫あり</span>' : md(p.whenBuf.date) + (p.when && !p.when.after && inStock(p.when.date) ? ' <span class="pill p-wn" title="今ある数でも足りますが、予備を残すとこの日">ギリギリ</span>' : '')) : '<span class="pill p-ng">期間内なし</span>'}</td>
       <td><button class="linkbtn" data-ord="${i}">${p.orders.length}件</button></td>
       <td><button class="linkbtn" data-det="${i}">日ごと</button></td></tr>`).join('');
   $('result').innerHTML = `<div class="card">${head}${kp}
@@ -634,7 +640,7 @@ function ask() {
       return x.totalShort ? `<div class="warn" style="background:var(--red-soft);color:var(--red-ink)"><b>フレーム ${esc(p.frame)}：今の計画の数では注残を全部は出せません。</b>全注残が 在庫＋全計画 より <b>${fmt(x.totalShort)}枚</b> 多い → 工場に計画（${esc(NC.finalProcOf(p.frame))}）を増やしてもらう必要があります。</div>`
         : x.short ? `<div class="warn"><b>フレーム ${esc(p.frame)}：計画の数は足りていますが、${dt}から見込み在庫がマイナスになります。</b>このままだと、いちばん多いときで ${fmt(x.short)}枚 出荷できない日があります → 納期の変更（または計画を前倒し）の相談が必要です。</div>` : ''; }).join('')}
     ${a.parts.some(p => p.noStock) ? '<div class="warn">フレームの起点在庫（月初などに数えた実在庫）が入っていません。在庫 0 として計算しています。</div>' : ''}
-    <div class="scroll"><table><thead><tr><th>部品</th><th>数字の出どころ</th><th class="n">取数</th><th class="n">必要数</th><th class="n">新規で出せる枚数</th><th class="n">あと何台分</th><th>${a.qty}台分がそろう日</th><th>注残</th><th>詳細</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="scroll"><table><thead><tr><th>部品</th><th>数字の出どころ</th><th class="n">取数</th><th class="n">必要数</th><th class="n">新規で出せる枚数</th><th class="n">あと何台分</th><th>${a.qty}台分がそろう日（予備 ${a.BUFFER}個を残す）</th><th>注残</th><th>詳細</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="sub" style="margin-top:8px">「新規で出せる枚数」＝今日から先で見込み在庫がいちばん少なくなるところ（その数までなら、ほかの注残に迷惑をかけずに出せる）。「あと何台分」＝それ ÷ 取数。マイナスは、今の計画では注残も出しきれないということ（工場に計画の追加を相談）。</div></div>`;
   enrichDates([].concat(...a.parts.map(p => p.orders.map(o => o.no))));
 }
@@ -715,6 +721,17 @@ function groups() {
   return g.sort((a, b) => rk(a) - rk(b));
 }
 function groupOfFrame(f) { return groups().find(x => NC.frameInGroup(f, x)) || ''; }
+/* 工程名の横の ⓘ：マウスを乗せると、FUJIN の品目コードと手順№（製造実績を FUJIN に入れるときの番号）が出る */
+function procInfoIcon(r) {
+  try {
+    if (!S.auto || !S.auto.routeText) return '';
+    if (S.procInfo === undefined) S.procInfo = NC.buildProcInfo(S.auto.routeText, NC.parseBom(S.auto.bomText, S.today));
+    const x = NC.procInfoOf(S.procInfo, r.item, r.proc);
+    if (!x) return '';
+    const tip = `FUJIN の番号\n品目コード：${x.code}\n品目名：${x.item}\n手順№：${x.no}（${x.proc}／${x.io}）`;
+    return ` <span class="pi" title="${esc(tip)}">ⓘ</span>`;
+  } catch (e) { return ''; }
+}
 function allProcs(K) { const out = []; (K ? K.rows : []).forEach(r => { if (inGrp(r.item) && !out.includes(r.proc)) out.push(r.proc); }); return out; }
 function renderProcChips() {
   const ps = S.FR && S.FR.kanri ? allProcs(S.FR.kanri) : [];
@@ -837,9 +854,9 @@ function gridHtml(K) {
       const lk = isLocked(k, K.dates[di]);
       return `<td class="${dayCls(K.dates[di])}${st}${rcl}${key in S.edits ? ' chg' : ''}${lk ? ' lk' : ''}"${lk ? ` title="${k === 'p' ? '今日と過ぎた日の計画は変えられません（翌日以降の計画を直す）' : '過ぎた日の実績は変えられません（実績はその日の夜まで）'}"` : tip}><input inputmode="numeric" data-k="${key}" value="${txt}"${lk ? ' readonly tabindex="-1"' : ''}></td>`;
     };
-    body += `<tr class="pl${ng}"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.note)}">${esc(r.proc)}</td><td class="fx f3">計画</td>` +
+    body += `<tr class="pl${ng}"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.note)}">${esc(r.proc)}${procInfoIcon(r)}</td><td class="fx f3">計画</td>` +
       `<td class="fx f4" id="ld-${ri}">${fmt(c.land)}</td><td class="fx f5" id="nx-${ri}">${c.next ? fmt(c.next) : ''}</td><td class="fx f6" id="rp-${ri}">${recCell(c)}</td>${ds.map((d, i) => cell('p', i)).join('')}</tr>`;
-    body += `<tr class="ac"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2">${esc(r.proc)}</td><td class="fx f3">実績</td><td class="fx f4"></td><td class="fx f5"></td>` +
+    body += `<tr class="ac"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2">${esc(r.proc)}${procInfoIcon(r)}</td><td class="fx f3">実績</td><td class="fx f4"></td><td class="fx f5"></td>` +
       `<td class="fx f6" id="dl-${ri}">${delayCell(c)}</td>${ds.map((d, i) => cell('a', i)).join('')}</tr>`;
   });
   return `<div class="card"><div class="hd"><b>計画・実績（工程ごと）</b><span class="sub">上の行が計画、下の行（黄色）が実績${byProc ? '。紺の行＝その工程の1日の合計（黄色の「なし」＝空いている日。そこに計画を入れられる）' : ''}</span></div>

@@ -331,3 +331,44 @@ console.log('ok2');
   assert.equal(again.rows.map(r => r.item + r.proc).join(), K.rows.map(r => r.item + r.proc).join());
 }
 console.log('ok-proc');
+
+/* ok-buffer：予備10 */
+(function () {
+  const NC3 = require('../nouki_kaitou_core.js'), assert = require('assert');
+  assert.strictEqual(NC3.BUFFER, 10);
+  const d = [new Date(2026, 11, 1), new Date(2026, 11, 2), new Date(2026, 11, 3)];
+  const FR = { dates: d, frames: { DA: { name: 'DA', stock0: 12, avail: [0, 0, 18], make: [0, 18, 0], stock: [12, 12, 30], atp: [12, 12, 30], after: { label: '以降', stock: 30, atp: 30 } } },
+    orders: [], models: { UDALS: { model: 'UDALS', frame: 'DA', per: 1 } } };
+  const a = NC3.answer(FR, null, 'UDALS', 4, d[0]);
+  assert.strictEqual(+a.ready, +d[0]);            // 実数なら今日そろう
+  assert.strictEqual(+a.buf.ready, +d[2]);        // 予備10を残すと 12/3
+  assert.strictEqual(a.buf.units, 2);             // 12-10=2台分
+  console.log('ok-buffer');
+})();
+
+/* ok-procno：計画の工程 → FUJIN の品目コード・手順№ */
+(function () {
+  const NC2 = require('../nouki_kaitou_core.js');
+  const csv = '品目ｺｰﾄﾞ,品目名,手順№,優先№,工程ｺｰﾄﾞ,工程名,内外区分,内外区分名\n' +
+    '21061401000,DAﾌﾚｰﾑFullASSY,1,1,000110,ﾀﾞﾝﾃﾞｨ全周ｺﾞﾑ他,0,社内\n' +
+    '21061401000,DAﾌﾚｰﾑFullASSY,2,1,000111,ﾏｯﾄ貼り,0,社内\n' +
+    '21061401004,DAﾌﾚｰﾑASSY/ ﾒｯｷ,1,1,100004,外注 ﾕﾆｸﾛﾒｯｷ,1,社外\n' +
+    '21061401002,DAﾌﾚｰﾑ/ ｽﾎﾟｯﾄ溶接,1,1,000105,Hﾅｯﾄ/Fｽﾎﾟｯﾄ,0,社内\n' +
+    '21061401001,DAﾌﾚｰﾑ/ 袖孔,1,1,000104,ﾌﾚｰﾑ袖孔,0,社内\n' +
+    '21061401001-A,DAﾌﾚｰﾑ/ ﾌﾟﾚｽ,1,1,100001,外注 ﾌﾚｰﾑﾌﾟﾚｽ,1,社外\n' +
+    '21061401006,DAﾊﾘASSY/ 袖孔,1,1,000107,ﾊﾘ袖孔,0,社内\n';
+  const bom = { '21061401000': { '21061401004': 1 }, '21061401004': { '21061401002': 1 }, '21061401002': { '21061401006': 1, '21061401001': 1 }, '21061401001': { '21061401001-A': 1 } };
+  const info = NC2.buildProcInfo(csv, bom);
+  const a = (item, proc) => NC2.procInfoOf(info, item, proc);
+  const assert = require('assert');
+  assert.strictEqual(a('DA', '全周ゴム').code, '21061401000');
+  assert.strictEqual(a('DA', '全周ゴム').no, '1');
+  assert.strictEqual(a('DA', '鍍金出し').code, '21061401004');
+  assert.strictEqual(a('DA', '鍍金戻り').code, '21061401004');
+  assert.strictEqual(a('DA', 'スポット').code, '21061401002');
+  assert.strictEqual(a('DA', '袖穴').code, '21061401001');          // ハリ袖孔（…006）ではない
+  assert.strictEqual(a('DA', '絞り').code, '21061401001-A');
+  assert.strictEqual(a('DA', 'コーナーカット'), null);
+  assert.strictEqual(a('DG8', '全周ゴム'), null);
+  console.log('ok-procno');
+})();
