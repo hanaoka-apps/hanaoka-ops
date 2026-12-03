@@ -149,6 +149,17 @@
   }
   function ymKey(y, m) { return y + '-' + String(m).padStart(2, '0'); }
   /* 案件マスタの月目標：5 行目から、A 会社名・B 機種・C 仕様、AK〜AV が月ごと（4 行目に月の日付） */
+  /* 案件マスタの一覧（会社・機種・仕様・受注数）。月次サマリの並びに使う */
+  function parseAnken(sheet) {
+    var M = sheet(MASTER_SHEET), out = [];
+    if (!M) return null;
+    for (var r = 4; r <= 103; r++) {
+      var co = str(M(r, 0)), model = str(M(r, 1));
+      if (!co && !model) continue;
+      out.push({ co: co, model: model, spec: str(M(r, 2)), order: num(M(r, 3)) });
+    }
+    return out;
+  }
   function parseTargets(sheet) {
     var M = sheet(MASTER_SHEET);
     if (!M) return null;
@@ -194,6 +205,7 @@
     var k = parseKanri(sheet);
     var tg = parseTargets(sheet);
     k.rows.forEach(function (r) { r.target = tg ? tg[targetKey(r.co, r.model, r.spec)] || {} : null; });
+    k.anken = parseAnken(sheet);
     k.ate = parseAte(sheet);
     return k;
   }
@@ -343,7 +355,7 @@
     return {
       kind: 'gse_kanri', version: 1, savedAt: meta && meta.savedAt || null, savedBy: meta && meta.savedBy || null,
       from: iso[0], to: iso[iso.length - 1],
-      off: iso.filter(function (x, i) { return K.off[i]; }), month: K.month || null,
+      off: iso.filter(function (x, i) { return K.off[i]; }), month: K.month || null, anken: K.anken || null,
       rows: K.rows.map(function (r) {
         return { xlRow: r.xlRow, co: r.co, model: r.model, han: r.han, proc: r.proc, cls: r.cls, state: r.state,
                  order: r.order, before: r.before, spec: r.spec, inout: r.inout, staff: r.staff, memo: r.memo || '', target: r.target || null,
@@ -366,7 +378,7 @@
                spec: r.spec || '', inout: r.inout || '', staff: r.staff || '', memo: r.memo || '', target: r.target || null,
                plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
     });
-    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, month: js.month || null, ate: ateFromJson(js.ate) };
+    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, month: js.month || null, anken: js.anken || null, ate: ateFromJson(js.ate) };
   }
   /* ---------- Excel から同期（Excel と HTML を同時に使う間） ----------
      ・形（行・日付・受注数など）と数字は Excel に合わせる
@@ -381,7 +393,7 @@
   }
   function syncFromExcel(xl, prev, edited) {
     edited = edited || {};
-    var out = { dates: xl.dates, off: xl.off, month: xl.month, rows: [], ate: null, kept: 0, recKept: 0, dropped: 0, edited: {} };
+    var out = { dates: xl.dates, off: xl.off, month: xl.month, anken: xl.anken, rows: [], ate: null, kept: 0, recKept: 0, dropped: 0, edited: {} };
     var pIdx = {}, pIso = {};
     if (prev) {
       prev.dates.forEach(function (d, j) { pIso[isoDay(d)] = j; });
@@ -477,11 +489,17 @@
   function monthSummary(K, month, bi) {
     var nm = month.m === 12 ? { y: month.y + 1, m: 1 } : { y: month.y, m: month.m + 1 };
     var fy = month.m >= 4 ? month.y : month.y - 1, groups = {}, order = [];
+    var mk = function (co, model, spec, ord, tgt) { return { co: co, model: model, spec: spec, order: ord, target: tgt || {}, plan: 0, act: 0, nplan: 0, done: 0, months: [0,0,0,0,0,0,0,0,0,0,0,0] }; };
+    /* 並びは案件マスタの順（Excel の月次サマリと同じ）。管理表にまだ行がない案件も出す */
+    (K.anken || []).forEach(function (a) { var key = targetKey(a.co, a.model, a.spec); if (!groups[key]) { groups[key] = mk(a.co, a.model, a.spec, a.order, null); order.push(key); } });
     K.rows.forEach(function (r) {
-      if (/終了/.test(r.state) || !/完組/.test(r.han)) return;
-      var key = [r.co, r.model, r.spec].join('|');
+      if (!/完組/.test(r.han)) return;                         // 終了した行も数える（Excel の式と同じ）
+      var key = targetKey(r.co, r.model, r.spec);
       var g = groups[key];
-      if (!g) { g = groups[key] = { co: r.co, model: r.model, spec: r.spec, order: r.order, target: r.target || {}, plan: 0, act: 0, nplan: 0, done: r.before || 0, months: [0,0,0,0,0,0,0,0,0,0,0,0] }; order.push(key); }
+      if (!g) { g = groups[key] = mk(r.co, r.model, r.spec, r.order, r.target); order.push(key); }
+      if (r.target && Object.keys(r.target).length) g.target = r.target;
+      if (g.order == null) g.order = r.order;
+      g.done += r.before || 0;
       var c = rowCalc(r, K.dates, bi, month);
       g.plan += c.mLand; g.act += c.mAct;
       K.dates.forEach(function (d, j) {
