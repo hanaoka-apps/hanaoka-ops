@@ -39,6 +39,7 @@
   .tag{font-size:11px;font-weight:700;border-radius:6px;padding:2px 7px;background:var(--amber-soft);color:var(--amber)}
   .src{font-size:12px;color:var(--sub);display:flex;gap:14px;flex-wrap:wrap;margin-left:auto;align-items:center}
   .src b{color:var(--txt);font-weight:600}
+  .pi{display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;background:#e4e7fa;color:var(--navy);font-size:10px;font-weight:800;cursor:help;vertical-align:1px;margin-left:3px}
   .tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:14px 18px 6px}
   .tabs button{position:relative;display:flex;align-items:center;gap:12px;text-align:left;padding:12px 16px;border-radius:12px;background:var(--bg);border:2px solid transparent;color:var(--txt);cursor:pointer;font-family:inherit;transition:all .15s}
   .tabs button:hover{background:#eef0ff;border-color:#d6daf7;transform:translateY(-1px)}
@@ -359,14 +360,15 @@ async function loadAll() {
     /* 注残・出荷実績：FUJIN が 1 日 2 回作る item_history.json。型式→フレーム枚数：構成マスタ.csv。起点在庫：frame_stock.json */
     (async () => {
       const d = await smDrive();
-      const [hm, hist, bomBuf, stock, ship] = await Promise.all([
+      const [hm, hist, bomBuf, stock, ship, routeBuf] = await Promise.all([
         gget(`/drives/${d}/root:/item_history.json?$select=lastModifiedDateTime`),
         gget(`/drives/${d}/root:/item_history.json:/content`),
         gget(`/drives/${d}/root:/${encodeURIComponent('構成マスタ.csv')}:/content`, 'buf'),
         gget(`/drives/${d}/root:/frame_stock.json:/content`).catch(() => null),
-        gget(`/drives/${d}/root:/ship_index.json:/content`).catch(() => null)]);
+        gget(`/drives/${d}/root:/ship_index.json:/content`).catch(() => null),
+        gget(`/drives/${d}/root:/${encodeURIComponent('品目手順マスタ.csv')}:/content`, 'buf').catch(() => null)]);
       await loadKj(d);
-      S.auto = { histAt: hm.lastModifiedDateTime, hist, bomText: decodeText(bomBuf), stock, ship };
+      S.auto = { histAt: hm.lastModifiedDateTime, hist, bomText: decodeText(bomBuf), stock, ship, routeText: routeBuf ? decodeText(routeBuf) : null };
     })().catch(e => { S.auto = null; S.errs.push('注残（FUJIN のデータ）を読めませんでした。工場の計画のファイルにある注残で出しています：' + e.message); })
   ];
   await Promise.all(jobs);
@@ -719,6 +721,17 @@ function groups() {
   return g.sort((a, b) => rk(a) - rk(b));
 }
 function groupOfFrame(f) { return groups().find(x => NC.frameInGroup(f, x)) || ''; }
+/* 工程名の横の ⓘ：マウスを乗せると、FUJIN の品目コードと手順№（製造実績を FUJIN に入れるときの番号）が出る */
+function procInfoIcon(r) {
+  try {
+    if (!S.auto || !S.auto.routeText) return '';
+    if (S.procInfo === undefined) S.procInfo = NC.buildProcInfo(S.auto.routeText, NC.parseBom(S.auto.bomText, S.today));
+    const x = NC.procInfoOf(S.procInfo, r.item, r.proc);
+    if (!x) return '';
+    const tip = `FUJIN の番号\n品目コード：${x.code}\n品目名：${x.item}\n手順№：${x.no}（${x.proc}／${x.io}）`;
+    return ` <span class="pi" title="${esc(tip)}">ⓘ</span>`;
+  } catch (e) { return ''; }
+}
 function allProcs(K) { const out = []; (K ? K.rows : []).forEach(r => { if (inGrp(r.item) && !out.includes(r.proc)) out.push(r.proc); }); return out; }
 function renderProcChips() {
   const ps = S.FR && S.FR.kanri ? allProcs(S.FR.kanri) : [];
@@ -841,9 +854,9 @@ function gridHtml(K) {
       const lk = isLocked(k, K.dates[di]);
       return `<td class="${dayCls(K.dates[di])}${st}${rcl}${key in S.edits ? ' chg' : ''}${lk ? ' lk' : ''}"${lk ? ` title="${k === 'p' ? '今日と過ぎた日の計画は変えられません（翌日以降の計画を直す）' : '過ぎた日の実績は変えられません（実績はその日の夜まで）'}"` : tip}><input inputmode="numeric" data-k="${key}" value="${txt}"${lk ? ' readonly tabindex="-1"' : ''}></td>`;
     };
-    body += `<tr class="pl${ng}"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.note)}">${esc(r.proc)}</td><td class="fx f3">計画</td>` +
+    body += `<tr class="pl${ng}"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.note)}">${esc(r.proc)}${procInfoIcon(r)}</td><td class="fx f3">計画</td>` +
       `<td class="fx f4" id="ld-${ri}">${fmt(c.land)}</td><td class="fx f5" id="nx-${ri}">${c.next ? fmt(c.next) : ''}</td><td class="fx f6" id="rp-${ri}">${recCell(c)}</td>${ds.map((d, i) => cell('p', i)).join('')}</tr>`;
-    body += `<tr class="ac"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2">${esc(r.proc)}</td><td class="fx f3">実績</td><td class="fx f4"></td><td class="fx f5"></td>` +
+    body += `<tr class="ac"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2">${esc(r.proc)}${procInfoIcon(r)}</td><td class="fx f3">実績</td><td class="fx f4"></td><td class="fx f5"></td>` +
       `<td class="fx f6" id="dl-${ri}">${delayCell(c)}</td>${ds.map((d, i) => cell('a', i)).join('')}</tr>`;
   });
   return `<div class="card"><div class="hd"><b>計画・実績（工程ごと）</b><span class="sub">上の行が計画、下の行（黄色）が実績${byProc ? '。紺の行＝その工程の1日の合計（黄色の「なし」＝空いている日。そこに計画を入れられる）' : ''}</span></div>

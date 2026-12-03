@@ -568,6 +568,46 @@
   /* 「完成」とする最後の工程。指定がなければ全周ゴム */
   function finalProc(item) { var l = PROCS_OF[item]; return l ? l[l.length - 1] : '全周ゴム'; }
   function finalProcOf(frameName) { return finalProc(FRAME_ITEM_OF[frameName] || frameName); }
+  /* 計画表の工程 → FUJIN の「品目コード・手順№」（製造実績を FUJIN に入れるときの番号）。
+     フレームの品目（構成マスタ）から下へたどり、品目手順マスタの工程名に、計画の工程名のことばが入っているものを当てる。
+     ハリ（持ち手の部品）の工程は除く。見つからない工程は null（画面には出さない）。
+     routeText = 品目手順マスタ.csv（品目ｺｰﾄﾞ,品目名,手順№,優先№,工程ｺｰﾄﾞ,工程名,内外区分,内外区分名 …） */
+  var PROC_WORD = { '全周ゴム': /全周ゴム/, '鍍金出し': /メッキ|鍍金/, '鍍金戻り': /メッキ|鍍金/, 'スポット': /スポット/,
+                    '袖穴': /フレーム袖[孔穴]/, '絞り': /フレーム(プレス|絞り)/, '裾切り': /裾切/ };
+  function buildProcInfo(routeText, bom) {
+    var rows = parseCsv(routeText), R = {}, h = rows[0] || [], iC = h.indexOf('品目ｺｰﾄﾞ'), iN = h.indexOf('品目名'), iNo = h.indexOf('手順№'),
+        iP = h.indexOf('工程名'), iIO = h.indexOf('内外区分名');
+    if (iC < 0 || iP < 0) return null;
+    for (var i = 1; i < rows.length; i++) {
+      var r = rows[i]; if (!r[iC]) continue;
+      (R[r[iC]] = R[r[iC]] || []).push({ code: r[iC], item: r[iN] || '', no: r[iNo] || '', proc: r[iP] || '', io: iIO >= 0 ? r[iIO] : '' });
+    }
+    var info = {};
+    Object.keys(FRAME_CODES).forEach(function (fc) {
+      var chain = [], seen = {}, q = [fc];
+      while (q.length && chain.length < 40) {                 // 手順のある品目だけ、上から順にたどる
+        var c = q.shift(); if (seen[c]) continue; seen[c] = 1;
+        if (R[c]) R[c].forEach(function (x) { chain.push(x); });
+        Object.keys(bom[c] || {}).forEach(function (k) { if (R[k]) q.push(k); });
+      }
+      var out = {};
+      Object.keys(PROC_WORD).forEach(function (pn) {
+        for (var j = 0; j < chain.length; j++) {
+          var nm = String(chain[j].proc).normalize('NFKC');
+          if (PROC_WORD[pn].test(nm) && !/ハリ/.test(nm)) { out[pn] = chain[j]; return; }
+        }
+      });
+      info[FRAME_CODES[fc]] = out;
+    });
+    return info;
+  }
+  /* 計画表の品目名（DX など）と工程名から { code, item, no, proc, io } を返す。無ければ null */
+  function procInfoOf(info, item, proc) {
+    if (!info) return null;
+    var fn = item; Object.keys(FRAME_ITEM_OF).forEach(function (k) { if (FRAME_ITEM_OF[k] === item) fn = k; });
+    return (info[fn] && info[fn][proc]) || null;
+  }
+
   function frameOfCode(code) {
     var c = String(code || '').trim().replace(/V$/i, '');
     return FRAME_CODES[c] || null;
@@ -880,5 +920,5 @@
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
            kanriCalc: kanriCalc, actState: actState, holidaysFromEvents: holidaysFromEvents, parsePlanCell: parsePlanCell, planText: planText, kanriToJson: kanriToJson, kanriFromJson: kanriFromJson,
            parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
-           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs };
+           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf };
 });
