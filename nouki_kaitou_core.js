@@ -238,10 +238,14 @@
     var w = d.getDay(); return w === 0 || w === 6;
   }
   /* 品目のまとまり（DG8・DG6 は DG、トレーはそのまま） */
-  function itemGroup(item) { return LIFT_MODELS[item] ? String(item) : String(item).replace(/\d+$/, ''); }
+  /* 品目のまとまり（絞り込みの札・表の区切り線）。DL と DMトレー、SL と SMトレーは、DG8・DG6 と同じく1つのまとまり（共通の工程の行も入る） */
+  var GROUP_OF = { DX: 'DX・DMトレー', DL: 'DX・DMトレー', 'DMトレー': 'DX・DMトレー', 'DX・DMトレー': 'DX・DMトレー',
+                   SL: 'SL・SMトレー', 'SMトレー': 'SL・SMトレー', 'SL・SMトレー': 'SL・SMトレー' };
+  function itemGroup(item) { return GROUP_OF[item] || (LIFT_MODELS[item] ? String(item) : String(item).replace(/\d+$/, '')); }
   /* フレーム名（引き当て）が品目のまとまりに入るか。DL は管理表では DX */
   function frameInGroup(frame, group) {
     var g = itemGroup(frame);
+    if (GROUP_OF[frame]) return g === group;
     return g === group || (g === 'DL' && group === 'DX') || (g === 'SM' && group === 'SL');
   }
 
@@ -311,7 +315,7 @@
     });
     rows = mergeShared(rows, dates.length);
     Object.keys(SHARED).forEach(function (sh) { if (items.indexOf(sh) < 0 && rows.some(function (r) { return r.item === sh; })) items.push(sh); });
-    rows = alignProcs(rows, dates.length);
+    rows = interleaveShared(alignProcs(rows, dates.length));
     return { dates: dates, rows: rows, items: items, caps: js.caps || {}, counts: js.counts || {}, countCalc: js.countCalc || {} };
   }
   /* PROCS_OF の機種：入力が1つもない余分な工程の行は外し、足りない工程の行は空で足して、FUJINの並びにする。入力のある余分な行は残す（消さない） */
@@ -580,6 +584,26 @@
     'DX・DMトレー': ['絞り(入荷)', '袖穴'],
     'SL・SMトレー': ['絞り', '袖穴', '裾切り']
   };
+  /* 共通の行のあとは、DG8・DG6 と同じく工程ごとに2機種を交互に並べる（DL スポット → DMトレー スポット → DL 鍍金出し …） */
+  function interleaveShared(rows) {
+    Object.keys(SHARED).forEach(function (sh) {
+      var src = SHARED[sh], at = rows.findIndex(function (r) { return r.item === sh || src.indexOf(r.item) >= 0; });
+      if (at < 0) return;
+      var block = rows.filter(function (r) { return r.item === sh || src.indexOf(r.item) >= 0; });
+      var head = block.filter(function (r) { return r.item === sh; }), procs = [];
+      src.forEach(function (it) { block.forEach(function (r) { if (r.item === it && procs.indexOf(r.proc) < 0) procs.push(r.proc); }); });
+      /* 工程の順は1つ目の機種の並び。2つ目の機種にしかない工程は、その機種の中の1つ前の工程のあとに入れる */
+      var order = [];
+      src.forEach(function (it) { var prev = -1; block.forEach(function (r) { if (r.item !== it) return; var k = order.indexOf(r.proc); if (k < 0) { order.splice(prev + 1, 0, r.proc); k = prev + 1; } prev = k; }); });
+      var out = head.slice();
+      order.forEach(function (p) { src.forEach(function (it) { block.forEach(function (r) { if (r.item === it && r.proc === p) out.push(r); }); }); });
+      var rest = rows.filter(function (r) { return block.indexOf(r) < 0; });
+      var before = rows.slice(0, at).filter(function (r) { return block.indexOf(r) < 0; }).length;
+      rest.splice.apply(rest, [before, 0].concat(out));
+      rows.length = 0; rest.forEach(function (r) { rows.push(r); });
+    });
+    return rows;
+  }
   var SHARED = { 'DX・DMトレー': ['DX', 'DMトレー'], 'SL・SMトレー': ['SL', 'SMトレー'] };
   /* 前は機種ごとに別の行だった共通の工程を、まとめた行へ移す（数字は足して引き継ぐ。計画・挽回・実績とも） */
   function mergeShared(rows, n) {

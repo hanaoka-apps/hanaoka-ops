@@ -190,7 +190,7 @@ const HOL = C.parseHolidays(n => (n === '休日' ? KS.H : null));
 assert.ok(C.isOff(HOL, new Date(2026, 10, 1)));
 assert.ok(!C.isOff(HOL, new Date(2026, 10, 7)));   // 土曜でも出勤日
 assert.equal(C.itemGroup('DG8'), 'DG');
-assert.ok(C.frameInGroup('DL', 'DX') && C.frameInGroup('DG6', 'DG') && !C.frameInGroup('DA', 'DG'));
+assert.ok(C.frameInGroup('DL', 'DX・DMトレー') && C.frameInGroup('DMトレー', 'DX・DMトレー') && C.frameInGroup('SMトレー', 'SL・SMトレー') && C.frameInGroup('DG6', 'DG') && !C.frameInGroup('DA', 'DG'));
 // 管理表が無くても引き当ては読める
 assert.equal(FR.kanri, null);
 
@@ -345,6 +345,8 @@ console.log('ok2');
   const g = p => K.rows.find(r => r.item === 'DX・DMトレー' && r.proc === p);
   assert.equal(g('絞り(入荷)').plan[0], 10); assert.equal(g('絞り(入荷)').act[0], 8); assert.equal(g('袖穴').plan[1], 7);
   assert.equal(K.rows[1].item, 'DX・DMトレー');                                     // DX の前に来る
+  assert.equal(K.rows.slice(1, 6).map(r => r.item + ':' + r.proc).join(','), 'DX・DMトレー:絞り(入荷),DX・DMトレー:袖穴,DX:スポット,DMトレー:スポット,DX:全周ゴム');   // 工程ごとに交互
+  assert.equal(C.itemGroup('DMトレー'), 'DX・DMトレー'); assert.equal(C.itemGroup('SL'), 'SL・SMトレー');
   const again = C.kanriFromJson(C.kanriToJson(K, {}));
   assert.equal(again.rows.map(r => r.item + r.proc + r.plan.join()).join(), K.rows.map(r => r.item + r.proc + r.plan.join()).join());
 }
