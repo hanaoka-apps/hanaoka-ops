@@ -3169,7 +3169,12 @@ function startConsult(key, firstText, file, cand) {   // file：書類（1つか
   Object.keys(st.consult.draft).forEach(k => st.consult.src[k] = 'pick');
   if (cand && cand.reply) st.consult.msgs.push({ me: true, text: firstText || '', file: [].concat(file || []).map(x => x.name).join('・') }, { me: false, text: cand.reply });
   render();
-  consultTurn(firstText ? `${firstText}（「${it.label}」をしたいです）` : file ? `この書類について「${it.label}」をしたいです。` : `「${it.label}」をしたいです。`, file || null, !!(cand && cand.reply));
+  // 入口の AI が迷っている（sure が false）ときは、ここで止めて本人の答えを待つ（置いた書類は、次に送るときに一緒に渡す）
+  if (cand && cand.reply && !cand.sure) { st.consult.pendingFile = file || null; return; }
+  // 入口の AI が選んだ候補は、本人が選んだものではない。本人の言葉（「〇〇をしたいです」）にしない
+  const pick = `入口で「${it.label}」が候補になりました（本人はまだ決めていません）`;
+  consultTurn(cand ? (firstText ? `${firstText}（${pick}）` : file ? `この書類を置きました（${pick}）` : pick)
+    : (firstText ? `${firstText}（「${it.label}」をしたいです）` : file ? `この書類について「${it.label}」をしたいです。` : `「${it.label}」をしたいです。`), file || null, !!(cand && cand.reply));
 }
 /* 申請書の項目の説明（AI に渡す：表示名・種類・必須・選択肢・出す条件） */
 function formSummary(f) {
@@ -3185,6 +3190,7 @@ function formSummary(f) {
 }
 async function consultTurn(text, file, hidden) {   // hidden：入口で見せた受け答えの続き（社員の文はもう出ているので、ここでは出さない）
   const C = st.consult; if (!C || C.busy) return;
+  if (!file && C.pendingFile) { file = C.pendingFile; C.pendingFile = null; }   // 入口で置いて、まだ AI に渡していない書類
   const fl = [].concat(file || []); file = fl.length ? fl : null;
   C.msgs.push({ me: true, text, file: fl.map(x => x.name).join('・'), hidden: !!hidden }); C.files.push(...fl);
   C.busy = true; renderConsultIfOpen();
@@ -3196,7 +3202,9 @@ async function consultTurn(text, file, hidden) {   // hidden：入口で見せ�
       missing: { type: 'array', items: { type: 'string' }, description: 'まだ足りない項目の名前（必須・必要な書類）' },
       ready: { type: 'boolean', description: '必須がそろい、書類も確かめた' }, noApply: { type: 'string', description: '申請が要らない場合に当たるとき、その理由（一覧の when）。当たらなければ空の文字' } } };
     const d = new Date(), today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const ctx = [`## したいこと：${C.it.label}`, C.it.ask ? `聞くこと・確かめること：${C.it.ask}` : '',
+    const ctx = [`## したいこと：${C.it.label}`,
+      C.confirmed ? '' : '（これは入口の AI が選んだ候補で、本人はまだ決めていません。本人が言ったことだけを本人の言葉として扱い、言っていないことを決めつけない。本人の答えがこの申請に合わないときは、画面の「別の申請にする」を案内する）',
+      C.it.ask ? `聞くこと・確かめること：${C.it.ask}` : '',
       (C.it.noApply || []).length ? `## 申請が要らない場合\n${C.it.noApply.map(n => `- ${n.when} → ${n.msg}`).join('\n')}` : '',
       `## 申請書：${C.form.Title}\n${C.form.Description || ''}`, `## 項目\n${formSummary(C.form)}`,
       `## 申請者：${app.Title || st.me.name}（${app.Dept || ''}・${app.Site || ''}）　今日：${today}`,
@@ -3269,7 +3277,7 @@ function renderConsult(main) {
   $('csBack').onclick = e => { e.preventDefault(); if (C.msgs.length > 2 && !confirm('ここまでの受け答えは消えます。よろしいですか？')) return; st.consult = null; render(); };
   if ($('csOk')) $('csOk').onclick = () => { C.confirmed = true; renderConsult(main); };
   if ($('csOther')) $('csOther').onclick = () => { if (!confirm('ほかの申請を選び直します。置いた書類は、選び直した申請でも使います。')) return;
-    st.ask = { text: (C.msgs.find(m => m.me && !m.hidden) || {}).text || '', files: C.files.slice() }; st.consult = null; render(); };
+    st.ask = { text: (C.msgs.find(m => m.me && !m.hidden) || {}).text || '', files: [...C.files, ...[].concat(C.pendingFile || [])] }; st.consult = null; render(); };
   $('csDraft').onclick = () => { C.confirmed = true; openDraft(true); };
   if (!C.busy && C.tab === 'chat' && !isPhone()) $('csText').focus();
   if (isPhone() && C.tab === 'chat') { const last = log.lastElementChild; if (last) last.scrollIntoView({ block: 'nearest' }); }
@@ -3545,6 +3553,8 @@ function applyPaste(f, text) {
   });
   return { ok, ng, keys };
 }
+/* 今日の日付（YYYY-MM-DD、このパソコンの時刻で） */
+function todayYmd() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 function fieldHtml(fd) {
   const req = fd.required ? '<span class="req">必須</span>' : '';
   const id = 'f_' + fd.key;
@@ -3553,7 +3563,7 @@ function fieldHtml(fd) {
     case 'textarea': inp = `<textarea id="${id}" placeholder="${esc(fd.placeholder || '')}"></textarea>`; break;
     case 'number': inp = `<input id="${id}" type="number" style="max-width:220px" placeholder="${esc(fd.placeholder || '')}">`; break;
     case 'currency': inp = `<div class="money"><input id="${id}" type="text" inputmode="numeric" data-money autocomplete="off" placeholder="${esc(fd.placeholder || '0')}"><span>円</span></div>`; break;
-    case 'date': inp = `<input id="${id}" type="date" style="max-width:220px">`; break;
+    case 'date': inp = `<input id="${id}" type="date" style="max-width:220px"${fd.max === 'today' ? ` max="${todayYmd()}"` : ''}>`; break;
     case 'select': { const o = opts(fd);
       if (String(fd.options || '').startsWith('@staff:') && !o.length) { inp = `<select id="${id}" disabled><option value="">${staff.denied ? '人員表を見る権限がないため選べません（部門長・総務へ）' : staff.loading || !staff.data ? '人員表を読み込んでいます…' : fd.options === '@staff:openings' ? '（この場所に募集中の枠はありません）' : '選べる場所・人がありません'}</option></select>`; break; }
       inp = o.length || !fd.optionsBy ? `<select id="${id}"><option value=""></option>${o.map(x => `<option>${esc(x)}</option>`).join('')}</select>` : `<input id="${id}" type="text" placeholder="${esc(fd.placeholder || '')}">`; break; }
@@ -3773,6 +3783,18 @@ function validate(ed, dry) {
     // 形式（例：口座番号は7桁の数字、名義はカタカナ）
     if (!empty && fd.type === 'currency' && !isFinite(v)) mark(fd, `${fd.label}：数字で入力してください`);
     if (!empty && fd.pattern && typeof v === 'string' && !new RegExp(fd.pattern).test(v.trim())) mark(fd, `${fd.label}：${fd.patternMsg || '形式が正しくありません'}`);
+    // 日付の範囲（定義: "max": "today" ＝今日まで、"minField": "項目キー" ＝その項目の日付より前は不可）
+    if (!empty && fd.type === 'date') {
+      if (fd.max === 'today' && String(v) > todayYmd()) mark(fd, `${fd.label}：今日までの日付にしてください`);
+      const mf = fd.minField && ed.form.fields.find(x => x.key === fd.minField), mv = mf && ed.data[mf.key];
+      if (mv && String(v) < String(mv)) mark(fd, `${fd.label}：${mf.label}より前の日付にはできません`);
+    }
+    // 表に要る行（定義: "needRow": [{ "when": 条件, "col": "列キー", "value": "値", "msg": "足りないときの文" }]。when が無ければいつも）
+    if (fd.type === 'table') (fd.needRow || []).forEach(n => {
+      if (n.when && !WFEngine.evalCond(n.when, condCtx(ed.data))) return;
+      const rows = Array.isArray(v) ? v : [];
+      if (!rows.some(r => n.col ? String(r[n.col] ?? '') === String(n.value) : true)) mark(fd, n.msg || `${fd.label}：${n.value || ''}の行を入れてください`);
+    });
     // 表の必須の列
     if (fd.type === 'table' && Array.isArray(v)) v.forEach((r, i) => fd.columns.filter(c => c.required).forEach(c => {
       if (r[c.key] == null || r[c.key] === '') mark(fd, `${fd.label}の${i + 1}行目「${c.label}」`);
