@@ -291,6 +291,7 @@
       rows: kanri.rows.map(function (r) { return { item: r.item, proc: r.proc, note: r.note || '', plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act) }; }),
       caps: (meta && meta.caps) || kanri.caps || {},          // 工程ごとの 1 日の能力（例 { スポット: 100 }）
       counts: (meta && meta.counts) || kanri.counts || {},    // 工場が夜に数えた実棚（例 { DA: { '2026-12-02': 90 } }）
+      countCalc: (meta && meta.countCalc) || kanri.countCalc || {},   // 実棚を入れたときの計算上の在庫（あとから違いを見るため）
       log: (meta && meta.log) || []
     };
   }
@@ -305,7 +306,7 @@
       return { item: r.item, proc: r.proc, note: r.note || '', plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
     });
     rows = alignProcs(rows, dates.length);
-    return { dates: dates, rows: rows, items: items, caps: js.caps || {}, counts: js.counts || {} };
+    return { dates: dates, rows: rows, items: items, caps: js.caps || {}, counts: js.counts || {}, countCalc: js.countCalc || {} };
   }
   /* PROCS_OF の機種：入力が1つもない余分な工程の行は外し、足りない工程の行は空で足して、FUJINの並びにする。入力のある余分な行は残す（消さない） */
   function alignProcs(rows, n) {
