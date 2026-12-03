@@ -521,6 +521,30 @@
     var liftOnly = parts.length && parts.every(function (p) { return p.frame && LIFT_MODELS[p.frame]; });
     if (!M && !liftOnly) notes.push('FUJIN の型式の部品に無いので、ハンドル・キャスターは出せません（フレームだけで判断しています）');
 
+    /* 完成品の在庫が先、足りない分は本体などで組む型式（PC90。2026-12-04 花岡専務）。早く出せるほうで答える */
+    var altLt = null;
+    if (M && M.alt && parts.length === 1 && parts[0].kind === 'product') {
+      var p0 = parts[0], have = Math.min(qty, Math.max(0, p0.units || 0));
+      var todayD = fromIso(PL.dates[PL.today]);
+      var finishedNow = p0.when && p0.when.i === PL.today;
+      if (!finishedNow) {
+        var rest = qty - have, ap = M.alt.map(function (a) { return plPart(PL, a[0], a[1], a[2], rest, cache); });
+        var aReady = null, aNg = false;
+        ap.forEach(function (p) { if (!p.when) aNg = true; else if (!aReady || p.when.date > aReady) aReady = p.when.date; });
+        var aShip = aNg || !aReady ? null : addBizDays(aReady, M.altLt || 0);
+        var fShip = p0.when ? p0.when.date : null;
+        if (aShip && (!fShip || aShip < fShip)) {
+          var stockUnits = p0.units;
+          p0 = Object.assign({}, p0, { need: have, when: { date: todayD, i: PL.today }, whenBuf: { date: todayD, i: PL.today },
+                                         units: null, unitsBuf: null, label: p0.label + '（在庫から ' + have + ' 台）' });
+          ap.forEach(function (p) { p.label = '本体・部品 ' + p.label.replace(/^部品 /, ''); });
+          parts = [p0].concat(ap);
+          altLt = M.altLt || 0;
+          notes.push('完成品の在庫 ' + (stockUnits == null ? 0 : stockUnits) + ' 台。足りない ' + rest + ' 台は本体などの部品で組む前提です（組む日数 ' + altLt + ' 日）');
+        }
+      }
+    }
+
     /* まとめ */
     var units = null, neck = null, ready = null, ng = false, after = false;
     parts.forEach(function (p) {
@@ -530,7 +554,7 @@
       else if (!ready || p.when.date > ready) ready = p.when.date;
     });
     var isLift = parts.some(function (p) { return p.frame && LIFT_MODELS[p.frame]; });
-    var lt = isLift ? 0 : M ? (M.lt || 0) : 0;            // リフト・レベラーは完組が最後（組立の日数は足さない）
+    var lt = altLt != null ? altLt : isLift ? 0 : M ? (M.lt || 0) : 0;            // リフト・レベラーは完組が最後（組立の日数は足さない）
     var prep = isPrep(plKey || input); if (prep) lt = Math.max(lt, PREP_BIZ);   // AB・GB・AST は部品がそろっても2週間
     var ship = !ng && !after && ready ? addBizDays(ready, lt) : null;
     /* 予備（BUFFER）：どの部品も BUFFER 個は無いものとして、そろう日を出す（2026/12/3 花岡専務・業務センター） */
