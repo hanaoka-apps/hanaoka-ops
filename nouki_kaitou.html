@@ -130,6 +130,10 @@
   .kg th,.kg td{padding:0;border-bottom:1px solid var(--line);border-right:1px solid var(--line);font-size:12px;text-align:right;height:24px}
   .kg th{padding:3px 4px;font-size:11px;position:sticky;top:0;z-index:2;background:var(--bg)}
   .kg td.c{padding:2px 5px}
+  .kg tr.cnt td:not(.fx){background:#eef6f1} .kg tr.cnt td.fx{background:#e6f2eb} .kg tr.cnt td.f3{color:var(--green-ink);font-weight:700} .kg tr.cnt .f1{color:var(--sub);font-weight:600}
+  .kg tr.cnt td.cntc input::placeholder{color:#a9b0c6;font-weight:400} .kg tr.cnt td.cok input{color:var(--green-ink)}
+  .kg td.cdiff:not(.fx){background:var(--amber-soft) !important} .kg td.cdiff input{color:var(--amber);font-weight:800;border-color:var(--amber)}
+  .kg .cdf{font-size:10px;font-weight:800;color:var(--amber);line-height:1.1;text-align:right}
   .kg .fx{position:sticky;background:#f3f5fb;z-index:1;text-align:left;padding:2px 6px;color:var(--txt)}
   .kg th.fx{z-index:3;background:var(--navy);color:#fff;font-weight:700}
   .kg thead th{border-bottom:2px solid var(--navy)}
@@ -284,7 +288,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261203c"></script>
+<script src="nouki_kaitou_core.js?v=20261203d"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -486,10 +490,13 @@ async function saveKanri() {
     Object.keys(S.capEdits).forEach(pr => log.push({ at, by, kind: '能力', proc: pr, from: (K.caps || {})[pr] == null ? '' : String(K.caps[pr]), to: S.capEdits[pr] == null ? '' : String(S.capEdits[pr]) }));
     const caps = Object.assign({}, K.caps || {}, S.capEdits); Object.keys(caps).forEach(k => { if (caps[k] == null) delete caps[k]; });
     const counts = JSON.parse(JSON.stringify(K.counts || {}));
+    const countCalc = JSON.parse(JSON.stringify(K.countCalc || {}));
     Object.keys(S.cntEdits).forEach(key => { const [fn, day] = key.split('|'), v = S.cntEdits[key], o = (counts[fn] || {})[day];
-      log.push({ at, by, kind: '実棚', item: fn, day, from: o == null ? '' : String(o), to: v == null ? '' : String(v) });
-      counts[fn] = counts[fn] || {}; if (v == null) delete counts[fn][day]; else counts[fn][day] = v; });
-    await putKj(NC.kanriToJson({ dates: K.dates, rows, caps, counts }, { savedAt: at, savedBy: by, log, caps, counts }), S.kj ? S.kj.etag : null);
+      const fi = S.FR.dates.findIndex(d => iso(d) === day), calc = fi >= 0 ? eodOf(fn)[fi] : null;
+      log.push({ at, by, kind: '実棚', item: fn, day, from: o == null ? '' : String(o), to: v == null ? '' : String(v), calc: calc == null ? '' : String(calc) });
+      counts[fn] = counts[fn] || {}; countCalc[fn] = countCalc[fn] || {};
+      if (v == null) { delete counts[fn][day]; delete countCalc[fn][day]; } else { counts[fn][day] = v; if (calc != null) countCalc[fn][day] = calc; } });
+    await putKj(NC.kanriToJson({ dates: K.dates, rows, caps, counts, countCalc }, { savedAt: at, savedBy: by, log, caps, counts, countCalc }), S.kj ? S.kj.etag : null);
     await loadKj(); useKanri(); applyAuto(); afterLoad();
   } catch (e) { alert('保存できませんでした：' + e.message); }
   S.saving = false; updChg();
@@ -510,7 +517,7 @@ async function importFromExcel() {
   try {
     const by = account ? (account.name || account.username || '') : '', at = new Date().toISOString();
     const log = (S.kj && S.kj.js.log ? S.kj.js.log.slice(-1500) : []).concat([{ at, by, kind: S.kj ? 'Excelから作り直し' : 'Excelから作成' }]);
-    await putKj(NC.kanriToJson(S.xlKanri, { savedAt: at, savedBy: by, log, caps: S.kj && S.kj.js.caps || {}, counts: S.kj && S.kj.js.counts || {} }), S.kj ? S.kj.etag : null);   // 能力・実棚は残す
+    await putKj(NC.kanriToJson(S.xlKanri, { savedAt: at, savedBy: by, log, caps: S.kj && S.kj.js.caps || {}, counts: S.kj && S.kj.js.counts || {}, countCalc: S.kj && S.kj.js.countCalc || {} }), S.kj ? S.kj.etag : null);   // 能力・実棚は残す
     await loadKj(); useKanri(); applyAuto(); afterLoad();
   } catch (e) { alert('作れませんでした：' + e.message); }
   S.saving = false;
@@ -833,6 +840,36 @@ function aheadHtml(K) {
   const rule = `<div class="rule"><b>入力したら必ず「保存する」</b>（実績はその日の夜まで）。増減がある場合は<b>翌日以降の計画を変更</b>（今日と過ぎた日の計画は、しま模様のマスで変えられません）</div>`;
   return rule;
 }
+/* 夜の計算上の在庫（フレームごと・F.dates の並び）＝起点在庫＋その日までの完成−その日までの出荷実績。今日まで。実棚の目安 */
+function eodOf(fn) {
+  const F = S.FR, f = F && F.frames[fn]; if (!f) return [];
+  const t0 = day0(S.today), T = Math.max(0, F.dates.findIndex(d => d.getTime() >= t0));
+  const s0 = F.dates.findIndex(d => f.start && d.getTime() === day0(f.start).getTime()), eod = new Array(F.dates.length).fill(null);
+  if (s0 >= 0 && f.stock0 != null) { let e = f.stock0; for (let i = s0; i <= T && i < F.dates.length; i++) { e += (f.make[i] || 0) - (f.used[i] || 0); eod[i] = e; } }
+  return eod;
+}
+/* 管理表の品目 → 引き当てのフレーム名（DX→DL）。在庫を数えるフレームでなければ null */
+function frameOfItem(item) { const fn = Object.keys(NC.FRAME_ITEM_OF || { DL: 'DX' }).find(k => (NC.FRAME_ITEM_OF || { DL: 'DX' })[k] === item) || item; return S.FR && S.FR.frames[fn] ? fn : null; }
+/* 製造計画・実績の表に、最後の工程の下へ「在庫（夜に数える）」の行。薄い字＝計算上の在庫（ふだんはこの数のはず）。違う数を入れると黄色で差を出し、保存すると残る */
+function countRow(r, from, ds) {
+  if (S.src !== 'html' || r.proc !== NC.finalProc(r.item)) return '';
+  const fn = frameOfItem(r.item); if (!fn) return '';
+  const F = S.FR, eod = eodOf(fn), K0 = F.kanri || {}, cc = (K0.countCalc || {})[fn] || {}, t0 = day0(S.today);
+  let ndiff = 0;
+  const cells = ds.map(d => {
+    const day = iso(d), fi = F.dates.findIndex(x => x.getTime() === d.getTime()), key = fn + '|' + day;
+    const v = key in S.cntEdits ? S.cntEdits[key] : (((K0.counts || {})[fn] || {})[day] ?? null);
+    const calc = !(key in S.cntEdits) && cc[day] != null ? cc[day] : (fi >= 0 ? eod[fi] : null);
+    const ok = fi >= 0 && eod[fi] != null && d.getTime() <= t0 && !NC.isOff(F.hol, d);
+    const df = v != null && calc != null ? v - calc : null; if (df) ndiff++;
+    const cls = `${dayCls(d)} cntc${key in S.cntEdits ? ' chg' : ''}${df ? ' cdiff' : df === 0 ? ' cok' : ''}`;
+    const tip = calc == null ? '' : df ? `数えた数 ${fmt(v)}／計算 ${fmt(calc)}（差 ${df > 0 ? '+' : ''}${fmt(df)}）` : v != null ? `計算どおり（${fmt(calc)}）` : `計算上の在庫 ${fmt(calc)}。ふだんはこの数のはず。数えて違ったら入れる`;
+    if (!ok) return `<td class="${cls}"${tip ? ` title="${esc(tip)}"` : ''}>${v == null ? '' : fmt(v)}${df ? `<div class="cdf">${df > 0 ? '+' : ''}${fmt(df)}</div>` : ''}</td>`;
+    return `<td class="${cls}" title="${esc(tip)}"><input inputmode="numeric" data-cnt="${esc(key)}" value="${v == null ? '' : v}" placeholder="${calc == null ? '' : calc}">${df ? `<div class="cdf">${df > 0 ? '+' : ''}${fmt(df)}</div>` : ''}</td>`;
+  }).join('');
+  return `<tr class="cnt"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2">在庫（夜に数える）</td><td class="fx f3">在庫</td><td class="fx f4"></td><td class="fx f5"></td>` +
+    `<td class="fx f6">${ndiff ? `<span class="cdf" title="計算と違う数を入れた日（表の期間）">違い ${ndiff}日</span>` : ''}</td>${cells}</tr>`;
+}
 function gridHtml(K) {
   const [from, to] = span(K.dates), ds = K.dates.slice(from, to), t = S.today, y = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1);
   const nm = (t.getMonth() + 1) % 12 + 1;
@@ -858,6 +895,7 @@ function gridHtml(K) {
       `<td class="fx f4" id="ld-${ri}">${fmt(c.land)}</td><td class="fx f5" id="nx-${ri}">${c.next ? fmt(c.next) : ''}</td><td class="fx f6" id="rp-${ri}">${recCell(c)}</td>${ds.map((d, i) => cell('p', i)).join('')}</tr>`;
     body += `<tr class="ac"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2">${esc(r.proc)}${procInfoIcon(r)}</td><td class="fx f3">実績</td><td class="fx f4"></td><td class="fx f5"></td>` +
       `<td class="fx f6" id="dl-${ri}">${delayCell(c)}</td>${ds.map((d, i) => cell('a', i)).join('')}</tr>`;
+    body += countRow(r, from, ds);
   });
   return `<div class="card"><div class="hd"><b>計画・実績（工程ごと）</b><span class="sub">上の行が計画、下の行（黄色）が実績${byProc ? '。紺の行＝その工程の1日の合計（黄色の「なし」＝空いている日。そこに計画を入れられる）' : ''}</span></div>
     <div class="topbar"><div id="aheadBox" style="flex:1;min-width:0">${aheadHtml(K)}</div></div>
@@ -1060,8 +1098,7 @@ function allocHtml() {
     const f = F.frames[fn], late = lateOrders(fn).length, sh = NC.frameShort(F, fn, S.today);
     const sl = a => a.slice(from, to), T = Math.max(0, F.dates.findIndex(d => d.getTime() >= t0));
     /* 夜の計算上の在庫＝起点在庫＋その日までの完成（その日の分も入る）−その日までの出荷実績。実棚と比べる */
-    const s0 = F.dates.findIndex(d => f.start && d.getTime() === day0(f.start).getTime()), eod = new Array(F.dates.length).fill(null);
-    if (s0 >= 0 && f.stock0 != null) { let e = f.stock0; for (let i = s0; i <= T && i < F.dates.length; i++) { e += (f.make[i] || 0) - (f.used[i] || 0); eod[i] = e; } }
+    const eod = eodOf(fn);
     const cnt = F.dates.map((d, i) => { const key = fn + '|' + iso(d); return key in S.cntEdits ? S.cntEdits[key] : (((K0.counts || {})[fn] || {})[iso(d)] ?? null); });
     const dif = F.dates.map((d, i) => cnt[i] != null && eod[i] != null ? cnt[i] - eod[i] : null);
     const mkSum = f.make.slice(T).reduce((a, v) => a + (v || 0), 0), shSum = sl(f.used).reduce((a, v) => a + (v || 0), 0);
@@ -1233,15 +1270,17 @@ document.addEventListener('click', e => {
   if (e.target.closest && e.target.closest('[data-save]')) saveKanri();
   if (e.target.closest && e.target.closest('[data-reset]')) { S.edits = {}; S.capEdits = {}; S.cntEdits = {}; renderPlan(); }
 });
-/* 実棚（夜に数えた数）の入力 */
-$('allocBody').addEventListener('change', e => {
+/* 実棚（夜に数えた数）の入力。引き当てと、製造計画・実績の「在庫（夜に数える）」の行の両方 */
+const onCount = e => {
   const inp = e.target.closest && e.target.closest('input[data-cnt]'); if (!inp) return;
   const raw = inp.value.normalize('NFKC').trim();
   if (raw !== '' && !/^-?\d{1,5}$/.test(raw)) { inp.value = ''; alert('数字で入れてください'); return; }
   const [fn, day] = inp.dataset.cnt.split('|'), v = raw === '' ? null : +raw, o = ((S.FR.kanri.counts || {})[fn] || {})[day];
   if (v === (o == null ? null : o)) delete S.cntEdits[inp.dataset.cnt]; else S.cntEdits[inp.dataset.cnt] = v;
   renderPlan();
-});
+};
+$('allocBody').addEventListener('change', onCount);
+$('planBody').addEventListener('change', onCount);
 $('allocBody').onclick = e => {
   const c = e.target.closest('[data-od]'), f = e.target.closest('[data-fo]');
   if (c) { const [fn, d] = c.dataset.od.split('|'); const list = S.FR.orders.filter(o => o.frame === fn && iso(o.ship) === d);
