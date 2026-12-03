@@ -60,7 +60,7 @@
   .legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:4px;border:1px solid var(--line-strong)}
 
   /* ---- 管理表（Excel と同じ見た目・操作） ---- */
-  .kgwrap{overflow:auto;max-height:calc(100vh - 250px);border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);outline:none}
+  .kgwrap{overflow:auto;resize:vertical;min-height:160px;height:calc(100vh - 260px);border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);outline:none}
   .kg{border-collapse:separate;border-spacing:0;font-size:12px;font-variant-numeric:tabular-nums}
   .kg th,.kg td{border-right:1px solid var(--line-strong);border-bottom:1px solid var(--line);height:22px;padding:0 4px;white-space:nowrap}
   .kg thead th{position:sticky;top:0;z-index:3;background:var(--bg);font-size:11px;color:var(--sub);font-weight:700;text-align:center;border-bottom:2px solid var(--navy);padding:2px 3px;line-height:1.2}
@@ -91,6 +91,20 @@
   .kg td.short{color:var(--red-ink);font-weight:700}
   .kg td.hin{color:var(--purple);font-weight:700;text-decoration:underline dotted}
   .kg td.chgd{box-shadow:inset 0 0 0 2px var(--cyan)}
+  /* 集計の列（受注数〜遅延）も左に固定（日付だけ横に動く） */
+  .kg:not(.xt) tr > :nth-child(n+7):nth-child(-n+12){position:sticky;z-index:1;width:54px;min-width:54px;max-width:54px;overflow:hidden}
+  .kg:not(.xt) thead tr > :nth-child(n+7):nth-child(-n+12){z-index:4}
+  .kg:not(.xt) tr > :nth-child(7){left:418px} .kg:not(.xt) tr > :nth-child(8){left:472px} .kg:not(.xt) tr > :nth-child(9){left:526px}
+  .kg:not(.xt) tr > :nth-child(10){left:580px} .kg:not(.xt) tr > :nth-child(11){left:634px} .kg:not(.xt) tr > :nth-child(12){left:688px;width:66px;min-width:66px;max-width:66px}
+  .kg:not(.xt) tr.ac > :nth-child(n+7):nth-child(-n+12){background:#fbf6dd}
+  .kg:not(.xt) tr.cu > :nth-child(n+7):nth-child(-n+12){background:#eef0f6}
+  .kg td.lk{background-image:repeating-linear-gradient(135deg,transparent 0 5px,rgba(35,38,143,.07) 5px 7px);cursor:not-allowed}
+  .kg td.rg{background:color-mix(in srgb,var(--navy) 12%,white)!important}
+  .kg td small.sub2{color:var(--mute);font-weight:600}
+  .wkbar{display:flex;gap:6px;align-items:center;margin:6px 0}
+  #selSum{font-weight:700;color:var(--navy);font-size:12.5px;margin-left:10px}
+  #floatSave{position:fixed;right:22px;bottom:22px;z-index:50;display:none;box-shadow:var(--shadow);padding:12px 18px;font-size:14px}
+  #floatSave.on{display:block}
   .kg td.sel{outline:2px solid var(--navy);outline-offset:-2px;background:var(--navy-soft)!important}
   .kg td.ro{cursor:default}
   .kg td.late{color:var(--red-ink);font-weight:800}
@@ -139,6 +153,7 @@
   </div>
 </div>
 
+<button class="btn" id="floatSave" title="入れた計画・実績を保存する">💾 保存する</button>
 <div id="app">
   <header>
     <h1>GSE 生産管理</h1><span class="tag">試作</span>
@@ -183,6 +198,7 @@
           <span>マスにマウスを乗せると、その日の担当（当て込み）が出ます</span>
         </div>
       </div>
+      <div class="wkbar"><button class="btn ghost" data-sc="-7">◀ 1週</button><button class="btn ghost" data-sc="0">今日へ</button><button class="btn ghost" data-sc="7">1週 ▶</button><span id="selSum"></span><span class="lbl" style="margin-left:auto">表の右下をドラッグすると縦に大きくできます</span></div>
       <div class="kgwrap" id="kgWrap" tabindex="0"><div id="kgBody"></div></div>
       <div class="legend" id="kgHelp"></div>
     </section>
@@ -210,7 +226,7 @@
   </main>
 </div>
 
-<script src="gse_kanri_core.js?v=20261201e"></script>
+<script src="gse_kanri_core.js?v=20261203a"></script>
 <script>
 const G = GseCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -232,7 +248,7 @@ let pca = null, account = null;
 let S = {
   sample: false, today: new Date(), smDrive: null, xlMeta: null, xl: null, kj: null, K: null, errs: [],
   src: srcPref(), edits: {}, saving: false, tab: 'kanri', span: 'near',
-  vis: [], cols: [], sel: null, editing: null, staff: {}, order: 'han'
+  vis: [], cols: [], sel: null, editing: null, staff: {}, order: 'han', orig: {}
 };
 function srcPref() { try { return localStorage.getItem('gse_src') === 'html' ? 'html' : 'excel'; } catch (e) { return 'excel'; } }
 function setSrc(v) {
@@ -316,7 +332,7 @@ function startSample() {
 }
 /* 表示に使うデータを選ぶ：Excel（今）か、HTML の保存ファイル（試行）。当て込みはどちらも Excel から */
 function useData() {
-  S.edits = {}; S.sel = null; S.K = null;
+  S.edits = {}; S.orig = {}; S.sel = null; S.K = null;
   if (S.src === 'html') {
     if (S.kj) { try { S.K = G.fromJson(S.kj.js); } catch (e) { S.errs.push(e.message); } }
   } else S.K = S.xl;
@@ -409,6 +425,7 @@ function updTrial() {
   $('saveBtn').hidden = !html || !S.kj; $('saveBtn').disabled = !n || S.saving;
   $('saveBtn').textContent = S.saving ? '保存中…' : '保存';
   $('undoBtn').hidden = !n;
+  const fs = $('floatSave'); fs.classList.toggle('on', html && !!S.kj && n > 0); fs.textContent = S.saving ? '保存中…' : `💾 保存する（未保存 ${n}マス）`;
   $('importBtn').hidden = !html || !S.xl;
   $('importBtn').textContent = S.kj ? 'Excel から同期' : 'Excel から作成';
   $('importBtn').title = 'Excel の今の中身を HTML の保存ファイルに取り込む（HTML で入れたマスは残す）。ふだんは開いたとき・読み直したときに自動で行うので、押さなくてよい';
@@ -443,9 +460,10 @@ function renderKanri() {
   const bi = G.baseIndex(K.dates, S.today), mo = month();
   const fCo = $('fCo').value, fHan = $('fHan').value, hideEnd = $('fEnded').checked, onlyLate = $('fLate').checked;
   S.bi = bi; S.mo = mo; S.cols = visibleCols(K); S.calc = {};
+  const tI = G.isoDay(G.day0(S.today)); S.ti = K.dates.findIndex(d => G.isoDay(d) === tI); if (S.ti < 0) S.ti = null;
   const rows = [];
   K.rows.forEach((r, ri) => {
-    const c = S.calc[ri] = G.rowCalc(r, K.dates, bi, mo);
+    const c = S.calc[ri] = G.rowCalc(r, K.dates, bi, mo, S.ti);
     if (fCo && r.co !== fCo) return;
     if (fHan && r.han !== fHan) return;
     if (hideEnd && c.ended) return;
@@ -470,15 +488,18 @@ function renderKanri() {
   if (!rows.length) h += '<div style="padding:16px;color:var(--sub)">条件に合う行がありません。</div>';
   $('kgBody').innerHTML = h;
   $('kgHelp').innerHTML = S.src === 'html' && S.kj
-    ? '<span>入れ方：マスを選んで数字を打つ → Enter（下へ）/ Tab（右へ）。矢印で移動、Delete で消す、F2 かダブルクリックで直す、Excel からコピーして貼り付けもできます。Ctrl+S で保存。</span><span>計画は今日から先だけ直せます（基準日までの計画は書き換えない）。実績は今日まで入れられます。</span>'
+    ? '<span>入れ方：マスを選んで数字を打つ → Enter（下へ）/ Tab（右へ）。矢印で移動、Delete で消す、F2 かダブルクリックで直す、Excel からコピーして貼り付けもできます。Ctrl+S で保存。</span><span>今日と過ぎた日の計画は変えられません（しま模様）。増減は明日以降の計画へ。遅れているときに増やした分は挽回、先行しているときに減らした分は調整として自動で数えます。実績は今日まで入れられます。</span>'
     : '';
   if (S.sel) paintSel();
+  if (!S.scrolled) { S.scrolled = true; const th = document.querySelector('#kgBody thead th.tod'); if (th) $('kgWrap').scrollLeft = th.offsetLeft - 754 - 35 * 3; }
 }
 function rowHtml(ri, first) {
   const K = S.K, r = K.rows[ri], c = S.calc[ri], bi = S.bi, html = S.src === 'html' && !!S.kj;
   const tIso = G.isoDay(G.day0(S.today)), st = S.staff[r.xlRow] || {};
-  const rcv = c.delay > 0 && c.short != null ? (c.short > 0 ? `<small class="rcvng" title="先の計画を足しても受注数に届かない分">未計画${fmt(c.short)}</small>` : '<small class="rcvok" title="先の計画で受注数まで届く（遅れは挽回できる計画）">挽回○</small>') : '';
-  const dl = c.delay == null ? '' : c.delay > 0 ? `<td class="s gD bR late">${fmt(c.delay)}${rcv}</td>` : c.delay < 0 ? `<td class="s gD bR ahead" title="計画より先に進んでいる">${fmt(c.delay)}</td>` : '<td class="s gD bR">0</td>';
+  const dst = c.status, tip = c.delay > 0 ? '遅れ：明日以降の計画に挽回分（増やした分）が入っているか' : '先行：明日以降の計画を減らす調整が入っているか';
+  const rcv = dst ? `<small class="${dst.ok ? 'rcvok' : 'rcvng'}" title="${tip}">${esc(dst.text)}${dst.rest ? ` あと${fmt(dst.rest)}` : ''}</small>` : '';
+  const wt = c.withToday ? '<small class="sub2">今日の実績まで</small>' : '';
+  const dl = c.delay == null ? '' : c.delay > 0 ? `<td class="s gD bR late">遅れ${fmt(c.delay)}${rcv}${wt}</td>` : c.delay < 0 ? `<td class="s gD bR ahead" title="計画より先に進んでいる">先行${fmt(-c.delay)}${rcv}${wt}</td>` : `<td class="s gD bR">0${wt}</td>`;
   const gai = c.outside ? ' <span class="gai">外作</span>' : '';
   const cls = (first ? ' first' : '') + (c.ended ? ' ended' : '');
   let p = `<tr class="pl${cls}" data-ri="${ri}"><td class="fx c0" title="${esc(r.co)}">${esc(r.co)}</td><td class="fx c1" title="${esc(r.model)}${r.spec ? '\n仕様：' + esc(r.spec) : ''}">${esc(r.model)}</td><td class="fx c2">${esc(r.han)}</td><td class="fx c3" title="${esc(r.proc)}">${esc(r.proc)}${gai}</td><td class="fx c4">計画</td><td class="fx c5">${esc(r.state)}</td>
@@ -490,9 +511,9 @@ function rowHtml(ri, first) {
     const iso = G.isoDay(K.dates[j]), off = K.off[j] ? ' off' : '', tod = iso === tIso ? ' tod' : '';
     const names = st[iso] ? '担当：' + st[iso].join('、') : '';
     const pv = r.plan[j], rc = r.rec[j], av = r.act[j];
-    const pEd = html && j > bi, aEd = html && K.dates[j].getTime() <= G.day0(S.today).getTime();
+    const pEd = html && !planLocked(j), aEd = html && K.dates[j].getTime() <= G.day0(S.today).getTime();
     const ed = S.src === 'html' && S.kj && S.kj.js.edited || {};
-    const pc = (ed[G.cellKey(r, iso, 'p')] ? ' hin' : '') + (j <= bi ? ' past' : '') + (rc ? ' rec' : '') + (S.edits[ri + ':p:' + j] ? ' chgd' : '') + (pEd ? '' : ' ro');
+    const pc = (ed[G.cellKey(r, iso, 'p')] ? ' hin' : '') + (j <= bi ? ' past' : '') + (html && !pEd ? ' lk' : '') + (rc ? ' rec' : '') + (S.edits[ri + ':p:' + j] ? ' chgd' : '') + (pEd ? '' : ' ro');
     const ac = (ed[G.cellKey(r, iso, 'a')] ? ' hin' : '') + ' ' + G.actState(j, bi, pv, av) + (S.edits[ri + ':a:' + j] ? ' chgd' : '') + (aEd ? '' : ' ro');
     p += `<td class="d${off}${tod}${pc}" id="c-${ri}-p-${j}"${names ? ` title="${esc(names)}"` : ''}>${esc(G.planText(pv, rc))}</td>`;
     a += `<td class="d${off}${tod}${ac}" id="c-${ri}-a-${j}"${names ? ` title="${esc(names)}"` : ''}>${av == null ? '' : fmt(av)}</td>`;
@@ -508,7 +529,7 @@ function rowHtml(ri, first) {
 /* 1 組（計画・実績の 2 行）だけ描き直す（入れるたびに全部描き直すと重いので） */
 function redrawRow(ri) {
   const K = S.K;
-  S.calc[ri] = G.rowCalc(K.rows[ri], K.dates, S.bi, S.mo);
+  S.calc[ri] = G.rowCalc(K.rows[ri], K.dates, S.bi, S.mo, S.ti);
   const tr = document.querySelector(`#kgBody tr.pl[data-ri="${ri}"]`); if (!tr) return;
   const first = tr.classList.contains('first');
   const tmp = document.createElement('tbody'); tmp.innerHTML = rowHtml(ri, first);
@@ -523,36 +544,48 @@ function cellAt(li, ci) {
   return v && j != null ? { ri: v[0], k: v[1], j, td: $(`c-${v[0]}-${v[1]}-${j}`) } : null;
 }
 function paintSel() {
-  document.querySelectorAll('#kgBody td.sel').forEach(x => x.classList.remove('sel'));
+  document.querySelectorAll('#kgBody td.sel,#kgBody td.rg').forEach(x => x.classList.remove('sel', 'rg'));
+  rangeCells().forEach(c => { if (c.td) c.td.classList.add('rg'); });
   const c = S.sel && cellAt(S.sel.li, S.sel.ci); if (c && c.td) c.td.classList.add('sel');
+  showSum();
 }
 function select(li, ci, scroll) {
   li = Math.max(0, Math.min(S.vis.length - 1, li)); ci = Math.max(0, Math.min(S.cols.length - 1, ci));
-  S.sel = { li, ci }; paintSel();
+  S.sel = { li, ci }; S.selEnd = null; paintSel();
   const c = cellAt(li, ci);
   if (scroll && c && c.td) scrollIntoViewGrid(c.td);
 }
 function scrollIntoViewGrid(td) {
   const w = $('kgWrap'), r = td.getBoundingClientRect(), wr = w.getBoundingClientRect();
-  const leftFix = 418 + 50 * 6, topFix = 34;
+  const leftFix = 754, topFix = 34;
   if (r.left < wr.left + leftFix) w.scrollLeft -= (wr.left + leftFix - r.left);
   else if (r.right > wr.right - 4) w.scrollLeft += r.right - wr.right + 4;
   if (r.top < wr.top + topFix) w.scrollTop -= (wr.top + topFix - r.top);
   else if (r.bottom > wr.bottom - 4) w.scrollTop += r.bottom - wr.bottom + 4;
 }
+/* 今日と過ぎた日の計画は変えられない（しま模様）。URL に ?unlock を付けたときだけ直せる（直しは管理者が）。実績は今日まで */
+const UNLOCK = /[?&]unlock\b/.test(location.search);
+function planLocked(j) { return !UNLOCK && j <= (S.ti != null ? S.ti : S.bi); }
 function editable(c) {
   if (!c || S.src !== 'html' || !S.kj) return false;
-  if (c.k === 'p') return c.j > S.bi;
+  if (c.k === 'p') return !planLocked(c.j);
   return S.K.dates[c.j].getTime() <= G.day0(S.today).getTime();
 }
 function cellText(c) { const r = S.K.rows[c.ri]; return c.k === 'p' ? G.planText(r.plan[c.j], r.rec[c.j]) : (r.act[c.j] == null ? '' : String(r.act[c.j])); }
 /* 値を入れる。入れられないときは理由を返す */
 function setCell(c, raw) {
-  if (!editable(c)) return c.k === 'p' ? '基準日までの計画は書き換えません（実績で見ます）' : 'まだ来ていない日の実績は入れられません';
+  if (!editable(c)) return c.k === 'p' ? '今日と過ぎた日の計画は変えられません（しま模様のマス）。増減は明日以降の計画に入れてください' : 'まだ来ていない日の実績は入れられません';
   const r = S.K.rows[c.ri], key = c.ri + ':' + c.k + ':' + c.j, before = cellText(c);
   if (c.k === 'p') {
     const v = G.parsePlanCell(raw); if (v === undefined) return '計画は「6」か「6+2」（+2 は挽回分）の形で入れてください';
-    r.plan[c.j] = v ? v.total : null; r.rec[c.j] = v ? v.rec : null;
+    if (!S.orig[key]) S.orig[key] = { t: r.plan[c.j], r: r.rec[c.j] };
+    if (v && /[+\-]/.test(String(raw).normalize('NFKC'))) { r.plan[c.j] = v.total; r.rec[c.j] = v.rec; }   // 「6+2」と書いたときはそのまま
+    else {
+      /* 普通の数字（または空）：遅れているときに増やした分は挽回分、先行しているときに減らした分（消した分も）は調整分として自動で付ける */
+      const o = S.orig[key], cal = S.calc[c.ri] || {};
+      r.plan[c.j] = v ? v.total : null;
+      r.rec[c.j] = G.autoRec(o.t, o.r, v ? v.total : 0, cal.delay || 0);
+    }
   } else {
     const v = G.parseActCell(raw); if (v === undefined) return '実績は 0 以上の数で入れてください';
     r.act[c.j] = v;
@@ -561,9 +594,26 @@ function setCell(c, raw) {
   if (S.edits[key].from === cellText(c)) delete S.edits[key];
   return '';
 }
+/* なぞって選んだ範囲（左上・右下） */
+function selRange() {
+  if (!S.sel) return null;
+  const a = S.sel, b = S.selEnd || S.sel;
+  return { l0: Math.min(a.li, b.li), l1: Math.max(a.li, b.li), c0: Math.min(a.ci, b.ci), c1: Math.max(a.ci, b.ci) };
+}
+function rangeCells() {
+  const R = selRange(), out = []; if (!R) return out;
+  for (let li = R.l0; li <= R.l1; li++) for (let ci = R.c0; ci <= R.c1; ci++) { const c = cellAt(li, ci); if (c) out.push(c); }
+  return out;
+}
+function showSum() {
+  const cs = rangeCells(), el = $('selSum'); if (!el) return;
+  if (cs.length < 2) { el.textContent = ''; return; }
+  let p = 0, a = 0; cs.forEach(c => { const r = S.K.rows[c.ri]; if (c.k === 'p') p += r.plan[c.j] || 0; else a += r.act[c.j] || 0; });
+  el.textContent = `選んだ範囲（${cs.length}マス）：計画 ${fmt(p)}／実績 ${fmt(a)}`;
+}
 function startEdit(init) {
   const c = S.sel && cellAt(S.sel.li, S.sel.ci); if (!c || !c.td) return;
-  if (!editable(c)) { flash(c.k === 'p' ? '基準日までの計画は書き換えません' : S.src !== 'html' ? '入れるときは「HTML（試行）」に切り替えます' : 'まだ来ていない日の実績は入れられません'); return; }
+  if (!editable(c)) { flash(c.k === 'p' ? '今日と過ぎた日の計画は変えられません（明日以降に入れてください）' : S.src !== 'html' ? '入れるときは「HTML（試行）」に切り替えます' : 'まだ来ていない日の実績は入れられません'); return; }
   const inp = document.createElement('input');
   inp.value = init != null ? init : cellText(c);
   c.td.textContent = ''; c.td.appendChild(inp); inp.focus();
@@ -583,9 +633,19 @@ $('kgBody').addEventListener('mousedown', e => {
   const m = td.id.match(/^c-(\d+)-([pa])-(\d+)$/); if (!m) return;
   const li = S.vis.findIndex(v => v[0] === +m[1] && v[1] === m[2]), ci = S.cols.indexOf(+m[3]);
   if (S.editing) commitEdit(0, 0);
-  select(li, ci, false);
+  if (e.shiftKey && S.sel) { S.selEnd = { li, ci }; paintSel(); }
+  else { select(li, ci, false); S.drag = true; }
   setTimeout(() => { if (!S.editing) $('kgWrap').focus({ preventScroll: true }); }, 0);
 });
+$('kgBody').addEventListener('mouseover', e => {
+  if (!S.drag || !S.sel) return;
+  const td = e.target.closest('td.d'); if (!td) return;
+  const m = td.id.match(/^c-(\d+)-([pa])-(\d+)$/); if (!m) return;
+  const li = S.vis.findIndex(v => v[0] === +m[1] && v[1] === m[2]), ci = S.cols.indexOf(+m[3]);
+  if (li < 0 || ci < 0) return;
+  S.selEnd = { li, ci }; paintSel();
+});
+document.addEventListener('mouseup', () => { S.drag = false; });
 $('kgBody').addEventListener('dblclick', e => { if (e.target.closest('td.d')) startEdit(null); });
 $('kgWrap').addEventListener('keydown', e => {
   if (S.tab !== 'kanri') return;
@@ -603,7 +663,16 @@ $('kgWrap').addEventListener('keydown', e => {
   if (e.key === 'Home') { e.preventDefault(); select(S.sel.li, 0, true); return; }
   if (e.key === 'F2') { e.preventDefault(); startEdit(null); return; }
   if (e.key === 'Delete' || e.key === 'Backspace') {
-    e.preventDefault(); const c = cellAt(S.sel.li, S.sel.ci), m = setCell(c, ''); if (m) flash(m); redrawRow(c.ri); updTrial(); paintSel(); return;
+    e.preventDefault();
+    const touched = new Set(); let bad = 0;
+    rangeCells().forEach(c => { if (setCell(c, '')) bad++; else touched.add(c.ri); });
+    touched.forEach(ri => redrawRow(ri)); updTrial(); paintSel();
+    if (bad && touched.size === 0) flash('消せないマスです（今日と過ぎた日の計画、先の日の実績）');
+    return;
+  }
+  if (e.shiftKey && /^Arrow/.test(e.key)) {
+    e.preventDefault(); const b = S.selEnd || S.sel, d = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
+    S.selEnd = { li: Math.max(0, Math.min(S.vis.length - 1, b.li + d[0])), ci: Math.max(0, Math.min(S.cols.length - 1, b.ci + d[1])) }; paintSel(); return;
   }
   if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9０-９+＋-]$/.test(e.key)) { e.preventDefault(); startEdit(e.key); }
 });
@@ -689,6 +758,16 @@ document.querySelectorAll('#ordSeg button').forEach(b => b.onclick = () => {
 $('xtSel').onchange = renderXlTab;
 $('fvPrint').onclick = () => window.print();
 $('saveBtn').onclick = save;
+$('floatSave').onclick = save;
+/* ◀1週・今日へ・1週▶ */
+document.querySelectorAll('[data-sc]').forEach(b => b.onclick = () => {
+  const w = $('kgWrap'), n = +b.dataset.sc;
+  if (n) { w.scrollLeft += n * 35; return; }
+  const th = document.querySelector('#kgBody thead th.tod'); if (th) w.scrollLeft = th.offsetLeft - 754 - 35 * 3;
+});
+/* 表の高さを覚える */
+try { const hh = localStorage.getItem('gse_kg_h'); if (hh) $('kgWrap').style.height = hh; } catch (e) {}
+new ResizeObserver(() => { try { const h = $('kgWrap').style.height; if (h) localStorage.setItem('gse_kg_h', h); } catch (e) {} }).observe($('kgWrap'));
 $('undoBtn').onclick = undoAll;
 $('importBtn').onclick = () => syncExcel(false);
 $('reloadBtn').onclick = () => S.sample ? startSample() : loadAll();

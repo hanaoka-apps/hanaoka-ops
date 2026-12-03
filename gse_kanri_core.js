@@ -206,8 +206,11 @@
     return i;
   }
   /* 1 行ぶんの集計。month は { y, m }（m は 1〜12） */
-  function rowCalc(r, dates, bi, month) {
+  /* ti＝今日の列。今日の実績が入っていれば、遅延は今日まで数える（フレームの製造計画と同じ） */
+  function rowCalc(r, dates, bi, month, ti) {
     var cumAct = 0, cumPlan = 0, mTarget = 0, mLand = 0, mAct = 0, due = 0, done = 0, anyPlan = false, anyAct = false;
+    var withToday = ti != null && ti > bi && r.act[ti] != null;
+    var edge = withToday ? ti : bi, recPlus = 0, recMinus = 0;
     for (var j = 0; j < dates.length; j++) {
       var p = r.plan[j], a = r.act[j], rc = r.rec ? r.rec[j] : null;
       var inM = month && dates[j].getFullYear() === month.y && dates[j].getMonth() + 1 === month.m;
@@ -215,9 +218,12 @@
       if (a != null) anyAct = true;
       if (a != null) cumAct += a;
       if (j <= bi) {
-        if (a != null) { cumPlan += a; done += a; if (inM) { mLand += a; } }
-        if (p != null) due += p - (rc || 0);
+        if (a != null) { cumPlan += a; if (inM) { mLand += a; } }
       } else if (p != null) { cumPlan += p; if (inM) mLand += p; }
+      if (j <= edge) {
+        if (a != null) done += a;
+        if (p != null || rc) due += (p || 0) - (rc || 0);
+      } else if (rc) { if (rc > 0) recPlus += rc; else recMinus -= rc; }
       if (inM) { if (p != null) mTarget += p; if (a != null) mAct += a; }
     }
     var order = r.order, before = r.before || 0;
@@ -229,12 +235,39 @@
        届いていない分（受注との差、遅れより多くは数えない）が「未計画」。Excel の遅延の列（計画の行）と同じ */
     var short = delay > 0 && diff != null ? Math.max(0, Math.min(delay, diff)) : null;
     return {
-      cumPlan: cumPlan, cumAct: cumAct, short: short,
+      cumPlan: cumPlan, cumAct: cumAct, short: short, withToday: withToday, recPlus: recPlus, recMinus: recMinus,
+      status: delayStatus(delay, recPlus, recMinus, diff),
       diff: diff,
       mTarget: mTarget, mLand: mLand, mAct: mAct,
       delay: delay,
       ended: ended, outside: isOutside(r), anyPlan: anyPlan, anyAct: anyAct
     };
+  }
+  /* 遅延の列に出す言葉（フレームの製造計画と同じ考え）
+     遅れ：明日以降の計画に足した挽回分（+）が遅れに足りているか。足していなくても受注数まで計画があれば「挽回○」
+     先行：明日以降の計画を減らした調整（−）が先行分に足りているか。受注数を超えていなければ「調整○」 */
+  function delayStatus(delay, recPlus, recMinus, diff) {
+    if (delay == null || delay === 0) return null;
+    if (delay > 0) {
+      if (recPlus >= delay) return { ok: true, text: '挽回 ' + recPlus + ' ✓' };
+      if (recPlus > 0) return { ok: false, text: '挽回 ' + recPlus, rest: delay - recPlus };
+      if (diff != null && diff <= 0) return { ok: true, text: '挽回○' };
+      return { ok: false, text: '挽回なし', rest: diff != null ? Math.min(delay, diff) : delay };
+    }
+    var ah = -delay;
+    if (recMinus >= ah) return { ok: true, text: '調整 ' + recMinus + ' ✓' };
+    if (recMinus > 0) return { ok: false, text: '調整 ' + recMinus, rest: ah - recMinus };
+    if (diff != null && diff >= 0) return { ok: true, text: '調整○' };
+    return { ok: false, text: '調整なし', rest: diff != null ? Math.min(ah, -diff) : ah };
+  }
+  /* 先の計画を直したときの挽回分・調整分（工場は普通に数字を入れるだけ）。
+     遅れているときに増やした分は挽回分（+）、先行しているときに減らした分（消した分も）は調整分（−）として残す。
+     遅れも先行もないときの付け替えは、ただの計画の変更（印は付けない） */
+  function autoRec(origTotal, origRec, newTotal, delay) {
+    var d = (newTotal || 0) - (origTotal || 0), rec = origRec || 0;
+    if (delay > 0 && d > 0) rec += d;
+    else if (delay < 0 && d < 0) rec += d;
+    return rec || null;
   }
   /* 実績のマスの状態：'miss'＝基準日までで計画があるのに空、'short'＝計画より少ない */
   function actState(j, bi, p, a) {
@@ -429,6 +462,6 @@
            norm: norm, num: num, day0: day0, addDays: addDays, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, fromSheetJS: fromSheetJS,
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
-           baseIndex: baseIndex, rowCalc: rowCalc, actState: actState, staffByRow: staffByRow, fieldView: fieldView, hans: hans, clsRank: clsRank,
+           baseIndex: baseIndex, rowCalc: rowCalc, delayStatus: delayStatus, autoRec: autoRec, actState: actState, staffByRow: staffByRow, fieldView: fieldView, hans: hans, clsRank: clsRank,
            toJson: toJson, fromJson: fromJson, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
 });
