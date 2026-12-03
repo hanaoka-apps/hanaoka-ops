@@ -40,6 +40,7 @@
   .src{font-size:12px;color:var(--sub);display:flex;gap:14px;flex-wrap:wrap;margin-left:auto;align-items:center}
   .src b{color:var(--txt);font-weight:600}
   .pi{display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;background:#e4e7fa;color:var(--navy);font-size:10px;font-weight:800;cursor:help;vertical-align:1px;margin-left:3px}
+  .facbar{margin-bottom:8px} #facSeg button{display:inline-flex;flex-direction:column;align-items:flex-start;padding:6px 14px;font-weight:800;font-size:14px;line-height:1.2} #facSeg button small{font-size:10.5px;font-weight:500;opacity:.8}
   .tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:14px 18px 6px}
   .tabs button{position:relative;display:flex;align-items:center;gap:12px;text-align:left;padding:12px 16px;border-radius:12px;background:var(--bg);border:2px solid transparent;color:var(--txt);cursor:pointer;font-family:inherit;transition:all .15s}
   .tabs button:hover{background:#eef0ff;border-color:#d6daf7;transform:translateY(-1px)}
@@ -269,6 +270,7 @@
     </section>
     <div id="planCheck"></div>
     <div id="tbHome"><div class="card noprint" id="toolbar" hidden>
+      <div class="bar facbar"><span class="lbl">工場</span><span class="seg toggle" id="facSeg"><button data-f="1" aria-pressed="true">🛒 第一工場<small>台車のフレーム</small></button><button data-f="3" aria-pressed="false">⬆ 第三工場<small>ダンディリフト・レベラー</small></button></span></div>
       <div class="bar"><span class="lbl">品目</span><span id="grpChips" class="sug" style="margin:0"></span></div>
       <div class="bar" id="procWrap" style="margin-top:6px"><span class="lbl">工程</span><span id="procChips" class="sug" style="margin:0"></span><span class="sub" style="margin-left:8px">工程を選ぶと、その工程の全部の品目と 1 日の合計が出る（能力を入れると超えた日が赤、出勤日で 0 の日は「なし」）</span></div>
       <div class="bar" style="margin-top:8px">
@@ -288,7 +290,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261203d"></script>
+<script src="nouki_kaitou_core.js?v=20261203e"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -298,6 +300,7 @@ const SITE_ID = 'hanaokacorp.sharepoint.com,57813f25-8b28-40ac-affa-1e7d06d56802
 const SCOPES = ['User.Read', 'Files.Read.All', 'Sites.Read.All'];
 const WSCOPES = ['Files.ReadWrite.All'];   // 保存するときだけ（HTML で入れた計画・実績を SharedMasters に書く）
 const KANRI_FILE = 'frame_kanri.json';
+const LIFT_FILE = 'lift_kanri.json';   // 第三工場（ダンディリフト・ダンディレベラー）の計画・実績。第一工場とは別のファイル（同時に保存してもぶつからない）
 const CAL_MAIL = 'company-calendar@hanaoka-corp.co.jp';   // 会社の共通予定表（休日・土曜出社。支払予定の画面と同じ）       // SharedMasters に置く、HTML で入れた工場の計画・実績（福田さん了承の保存先）
 const XLSX_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
@@ -309,10 +312,11 @@ const mdS = d => d ? `${d.getMonth() + 1}/${d.getDate()}` : '';
 
 let pca = null, account = null;
 let S = { jd: {}, jdState: '', smDrive: null, FR: null, PL: null, xlMeta: null, sample: false, errs: [], last: null, today: new Date(),
-          grp: '', view: 'day', span: 'near', edits: {}, capEdits: {}, cntEdits: {}, proc: '', src: srcPref(), kj: null, xlKanri: null, saving: false, wk: 0, order: 'item', sort: { key: 'ship', dir: 1 }, sheetKind: '' };
+          grp: '', view: 'day', span: 'near', edits: {}, capEdits: {}, cntEdits: {}, proc: '', src: srcPref(), kj: null, xlKanri: null, saving: false, wk: 0, order: 'item', sort: { key: 'ship', dir: 1 }, sheetKind: '', fac: facPref() };
 
 /* 工場の計画・実績をどこから読むか：'excel'（今）／'html'（試行。SharedMasters の frame_kanri.json）。見る人ごとの設定 */
 /* 2026/12/2 から本番：工場の計画・実績は HTML（frame_kanri.json）だけ。Excel は読み込みの元（最初の 1 回）と、休日・フレームの名前の予備 */
+function facPref() { try { return localStorage.getItem('nouki.fac') === '3' ? '3' : '1'; } catch (e) { return '1'; } }
 function srcPref() { return 'html'; }
 function setSrc(v) { try { localStorage.setItem('nouki_src', v); } catch (e) {} S.src = v; useKanri(); applyAuto(); afterLoad(); }
 /* ---------- サインインと読み込み ---------- */
@@ -456,13 +460,37 @@ async function loadKj(d) {
     const js = await gget(`/drives/${d}/root:/${KANRI_FILE}:/content`);
     S.kj = { etag: m.eTag, at: m.lastModifiedDateTime, js };
   } catch (e) { if (/404/.test(e.message)) S.kj = null; else throw e; }
+  try {
+    const m = await gget(`/drives/${d}/root:/${LIFT_FILE}?$select=eTag,lastModifiedDateTime`);
+    const js = await gget(`/drives/${d}/root:/${LIFT_FILE}:/content`);
+    S.kj3 = { etag: m.eTag, at: m.lastModifiedDateTime, js };
+  } catch (e) { if (/404/.test(e.message)) S.kj3 = null; else throw e; }
 }
 /* 表示に使う工場の計画・実績を選ぶ（HTML を選んでいて保存ファイルがあればそれ、なければ Excel） */
+/* 第一工場の表（frame_kanri.json）に、第三工場の行（lift_kanri.json）をつなぐ。日付は第一工場にそろえる。ファイルがまだ無ければ空の行 */
+function mergeLift(K) {
+  const n = K.dates.length, is3 = r => NC.factoryOf(r.item) === '3';
+  let rows3 = K.rows.filter(is3);                                     // 第一工場のファイルを読むと空の行が足されるので、いったん外す
+  K.rows = K.rows.filter(r => !is3(r));
+  if (S.kj3) {
+    try {
+      const L = NC.kanriFromJson(S.kj3.js), ix = {}; L.dates.forEach((d, i) => { ix[iso(d)] = i; });
+      const map = a => K.dates.map(d => { const i = ix[iso(d)]; return i == null ? null : a[i]; });
+      rows3 = L.rows.filter(is3).map(r => ({ item: r.item, proc: r.proc, note: r.note, plan: map(r.plan), rec: map(r.rec || []), act: map(r.act) }));
+      K.caps = Object.assign({}, L.caps || {}, K.caps || {});
+      ['counts', 'countCalc'].forEach(k => { K[k] = Object.assign({}, K[k] || {}); Object.keys(L[k] || {}).forEach(fn => { if (NC.factoryOf(fn) === '3') K[k][fn] = L[k][fn]; }); });
+    } catch (e) { S.errs.push('第三工場の保存ファイルを読めませんでした：' + e.message); }
+  }
+  rows3.forEach(r => { ['plan', 'rec', 'act'].forEach(k => { if (!r[k] || r[k].length !== n) r[k] = new Array(n).fill(null); }); });
+  K.rows = K.rows.concat(rows3);
+  K.items = []; K.rows.forEach(r => { if (!K.items.includes(r.item)) K.items.push(r.item); });
+  return K;
+}
 function useKanri() {
   if (!S.FR) return;
   S.edits = {}; S.capEdits = {}; S.cntEdits = {};
   if (S.src === 'html' && S.kj) {
-    try { S.FR.kanri = NC.kanriFromJson(S.kj.js); return; } catch (e) { S.errs.push('HTML の保存ファイルを読めませんでした：' + e.message); }
+    try { S.FR.kanri = mergeLift(NC.kanriFromJson(S.kj.js)); return; } catch (e) { S.errs.push('HTML の保存ファイルを読めませんでした：' + e.message); }
   }
   S.FR.kanri = S.xlKanri;
 }
@@ -475,7 +503,7 @@ async function saveKanri() {
   try {
     const by = account ? (account.name || account.username || '') : '', at = new Date().toISOString();
     const rows = K.rows.map(r => ({ item: r.item, proc: r.proc, note: r.note, plan: r.plan.slice(), rec: (r.rec || []).slice(), act: r.act.slice() }));
-    const log = (S.kj && S.kj.js.log) ? S.kj.js.log.slice(-1500) : [];
+    const log = [];
     keys.forEach(key => {
       const [ri, k, di] = key.split(':').map((x, i) => i === 1 ? x : +x), r = rows[ri], v = S.edits[key], day = NC.isoDay(K.dates[di]);
       if (k === 'p') {
@@ -496,16 +524,27 @@ async function saveKanri() {
       log.push({ at, by, kind: '実棚', item: fn, day, from: o == null ? '' : String(o), to: v == null ? '' : String(v), calc: calc == null ? '' : String(calc) });
       counts[fn] = counts[fn] || {}; countCalc[fn] = countCalc[fn] || {};
       if (v == null) { delete counts[fn][day]; delete countCalc[fn][day]; } else { counts[fn][day] = v; if (calc != null) countCalc[fn][day] = calc; } });
-    await putKj(NC.kanriToJson({ dates: K.dates, rows, caps, counts, countCalc }, { savedAt: at, savedBy: by, log, caps, counts, countCalc }), S.kj ? S.kj.etag : null);
+    /* 工場ごとに、変えたところのあるファイルだけ書く（第一＝frame_kanri.json、第三＝lift_kanri.json） */
+    const facOfLog = x => x.kind === '能力' ? (rows.some(r => r.proc === x.proc && NC.factoryOf(r.item) === '3') ? '3' : '1') : NC.factoryOf(x.item);
+    const pick = (o, f) => { const z = {}; Object.keys(o).forEach(k => { if (NC.factoryOf(k) === f) z[k] = o[k]; }); return z; };
+    const capPick = f => { const z = {}; Object.keys(caps).forEach(k => { const lift = rows.some(r => r.proc === k && NC.factoryOf(r.item) === '3'); if ((lift ? '3' : '1') === f) z[k] = caps[k]; }); return z; };
+    for (const f of ['1', '3']) {
+      const mine = log.filter(x => facOfLog(x) === f); if (!mine.length) continue;
+      const kj = f === '3' ? S.kj3 : S.kj, file = f === '3' ? LIFT_FILE : KANRI_FILE;
+      const old = kj && kj.js.log ? kj.js.log.slice(-1500) : [];
+      const rf = rows.filter(r => NC.factoryOf(r.item) === f), cf = capPick(f), co = pick(counts, f), cc = pick(countCalc, f);
+      await putKj(NC.kanriToJson({ dates: K.dates, rows: rf, caps: cf, counts: co, countCalc: cc }, { savedAt: at, savedBy: by, log: old.concat(mine), caps: cf, counts: co, countCalc: cc }), kj ? kj.etag : null, file);
+    }
     await loadKj(); useKanri(); applyAuto(); afterLoad();
   } catch (e) { alert('保存できませんでした：' + e.message); }
   S.saving = false; updChg();
 }
-async function putKj(js, etag) {
+async function putKj(js, etag, file) {
+  file = file || KANRI_FILE;
   const d = await smDrive();
   const h = { Authorization: 'Bearer ' + await wtoken(), 'Content-Type': 'application/json' };
   if (etag) h['If-Match'] = etag; else h['If-None-Match'] = '*';
-  const r = await fetch(`https://graph.microsoft.com/v1.0/drives/${d}/root:/${KANRI_FILE}:/content`, { method: 'PUT', headers: h, body: JSON.stringify(js) });
+  const r = await fetch(`https://graph.microsoft.com/v1.0/drives/${d}/root:/${file}:/content`, { method: 'PUT', headers: h, body: JSON.stringify(js) });
   if (r.status === 412 || r.status === 409) throw new Error('ほかの人が先に保存しました。画面を開き直して（F5）から、もう一度入れてください');
   if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 403 || r.status === 401 ? '（保存する権限がありません。福田さんに確認）' : ''));
 }
@@ -533,7 +572,11 @@ function applyAuto() {
     const bom = NC.parseBom(S.auto.bomText, S.today);
     const data = NC.ordersFromHistory(S.auto.hist, bom, S.auto.ship);
     const cfg = NC.parseStockCfg(S.auto.stock);
-    const list = cfg.length ? cfg : S.FR.frameOrder.map(n => ({ name: n, start: S.FR.frames[n].start, stock: S.FR.frames[n].stock0 }));
+    const list = cfg.length ? cfg.slice() : S.FR.frameOrder.map(n => ({ name: n, start: S.FR.frames[n].start, stock: S.FR.frames[n].stock0 }));
+    /* 第三工場（リフト・レベラー）：起点は今日、起点在庫は FUJIN の完成品の在庫（/E・/T も足す）。frame_stock.json に書けばそちらを使う */
+    if (S.src === 'html') Object.keys(NC.LIFT_MODELS).forEach(m => { if (list.some(x => x.name === m)) return;
+      let st = null; if (S.PL) [m, m + '/E', m + '/T'].forEach(c => { const it = S.PL.items[c]; if (it && it.stock != null) st = (st || 0) + it.stock; });
+      list.push({ name: m, start: day0(S.today), stock: st == null ? 0 : st, fujin: true }); });
     const al = NC.buildAlloc(S.FR.kanri, list, data, S.today);
     al.frameOrder.sort((a, b) => frameRank(a) - frameRank(b));
     Object.assign(S.FR, al, { autoOrders: true, stockSrc: cfg.length ? (S.auto.stock.updated || '') : 'file' });
@@ -722,8 +765,8 @@ function lateOrders(frame) { const t = day0(S.today); return S.FR ? S.FR.orders.
 function groups() {
   const g = [];
   const K = S.FR && S.FR.kanri && S.FR.kanri.rows ? S.FR.kanri : null;
-  if (K) K.items.forEach(i => { const x = NC.itemGroup(i); if (!g.includes(x)) g.push(x); });
-  if (S.FR) S.FR.frameOrder.forEach(f => { if (!g.some(x => NC.frameInGroup(f, x))) g.push(NC.itemGroup(f)); });
+  if (K) K.items.forEach(i => { const x = NC.itemGroup(i); if (inFac(i) && !g.includes(x)) g.push(x); });
+  if (S.FR) S.FR.frameOrder.forEach(f => { if (inFac(f) && !g.some(x => NC.frameInGroup(f, x))) g.push(NC.itemGroup(f)); });
   const rk = x => { const i = ['DG', 'DA', 'DH', 'DX', 'DL', 'SA', 'SL', 'DMトレー', 'SMトレー'].indexOf(x); return i < 0 ? 99 : i; };
   return g.sort((a, b) => rk(a) - rk(b));
 }
@@ -746,6 +789,8 @@ function renderProcChips() {
   $('procChips').innerHTML = ['', ...ps].map(p => `<button class="chip" data-p="${esc(p)}" aria-pressed="${S.proc === p}">${p ? esc(p) : '全部'}</button>`).join('');
 }
 function inSel(r) { return inGrp(r.item) && (!S.proc || r.proc === S.proc); }
+/* 工場の切り替え（第一工場＝台車のフレーム／第三工場＝リフト・レベラー）。前に選んだ工場を覚える */
+function inFac(item) { return NC.factoryOf(item) === S.fac; }
 function capOf(proc) { if (proc in S.capEdits) return S.capEdits[proc]; const c = S.FR.kanri.caps || {}; return c[proc] != null ? c[proc] : null; }
 function renderGrpChips() {
   const gs = groups();
@@ -790,7 +835,7 @@ const recCell = c => {
 /* 表示の名前：管理表の品目 DX は DL と書く（フレームの名前に合わせる） */
 const dn = s => String(s == null ? '' : s).replace(/^DX$/, 'DL');
 /* フレームを並べる順 */
-const FRAME_ORDER = ['DG8', 'DG6', 'DA', 'DH', 'DL', 'SA', 'SL', 'DMトレー', 'SMトレー'];
+const FRAME_ORDER = ['DG8', 'DG6', 'DA', 'DH', 'DL', 'SA', 'SL', 'DMトレー', 'SMトレー', 'UDL15', 'UDL25', 'UDA35W', 'UDA50', 'UDA80', 'UDS50W', 'UDLV15', 'UDLV25', 'UDLV50'];
 const frameRank = f => { const i = FRAME_ORDER.indexOf(f); return i < 0 ? 99 : i; };
 const sgn = v => v > 0 ? `<span class="pos">+${fmt(v)}</span>` : v < 0 ? `<span class="neg2">${fmt(v)}</span>` : '0';
 function dayCls(d) { const T0 = day0(S.today); return (NC.isOff(S.FR.hol, d) ? 'off ' : '') + (d.getTime() === T0.getTime() ? 'tod ' : ''); }
@@ -804,6 +849,7 @@ function renderPlan() {
   document.querySelectorAll('#viewSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === S.view));
   document.querySelectorAll('#spanSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === S.span));
   document.querySelectorAll('#grpChips .chip').forEach(b => b.setAttribute('aria-pressed', b.dataset.g === S.grp));
+  document.querySelectorAll('#facSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === S.fac));
   $('spanWrap').style.display = tab === 'alloc' || S.view === 'day' || S.view === 'load' ? '' : 'none';
   $('orderWrap').style.display = tab === 'plan' && S.view === 'day' ? '' : 'none';
   $('procWrap').style.display = tab === 'plan' && S.view === 'day' ? '' : 'none'; renderProcChips();
@@ -814,7 +860,7 @@ function renderPlan() {
   const K = S.FR.kanri;
   if (!K || K.error) $('planBody').innerHTML = `<div class="card"><div class="warn">工場の計画・実績を読めませんでした${K && K.error ? '：' + esc(K.error) : ''}</div></div>`;
   else {
-    const fr = S.FR.frameOrder ? S.FR.frameOrder.filter(f => !S.grp || NC.frameInGroup(f, S.grp)) : [];
+    const fr = S.FR.frameOrder ? S.FR.frameOrder.filter(f => inFac(f) && (!S.grp || NC.frameInGroup(f, S.grp))) : [];
     const chk = S.view !== 'work' && fr.length && S.FR.autoOrders ? factoryCheckHtml(fr) : '';
     $('planCheck').innerHTML = tab === 'plan' && chk ? salesCheckHtml(fr) + chk : '';
     $('planBody').innerHTML = (S.view === 'month' ? monthHtml(K) : S.view === 'load' ? loadHtml(K) : S.view === 'work' ? workHtml(K) : gridHtml(K));
@@ -831,7 +877,7 @@ function placeToolbar(tab) {
   if (sb) sb.before(tb); else if (hd) hd.after(tb); else card.prepend(tb);   // 表のすぐ上（移動バーの上）に置く
   syncRange();
 }
-function inGrp(item) { return !S.grp || NC.itemGroup(item) === S.grp; }
+function inGrp(item) { return inFac(item) && (!S.grp || NC.itemGroup(item) === S.grp); }
 /* 遅れ・先行のある工程の知らせと、毎日の手順 */
 function aheadHtml(K) {
   const list = K.rows.map((r, ri) => ({ r, ri })).filter(x => inGrp(x.r.item)).map(x => {
@@ -1089,7 +1135,7 @@ function allocHtml() {
   if (!S.FR) return '';
   const K0 = S.FR.kanri || {};
   const F = S.FR, [from, to] = span(F.dates), ds = F.dates.slice(from, to), t0 = day0(S.today);
-  const frames = F.frameOrder.filter(f => !S.grp || NC.frameInGroup(f, S.grp));
+  const frames = F.frameOrder.filter(f => inFac(f) && (!S.grp || NC.frameInGroup(f, S.grp)));
   if (!frames.length) return '<div class="card sub">この品目のフレームはありません</div>';
   const showAfter = S.span === 'all' && frames.some(f => F.frames[f].after);
   const head = `<tr><th class="fx f1">フレーム</th><th class="fx f2w">項目</th><th class="fx fsum" title="完成＝今日から先の最後の工程（全周ゴム／SL・SMトレーはスポット）の計画・実績。注残＝全部（期限切れ・表の後も含む）。出荷実績＝表の期間">合計</th>${ds.map(d => `<th class="${dayCls(d)}">${mdS(d)}<br>${WD[d.getDay()]}</th>`).join('')}${showAfter ? `<th>${esc(F.frames[frames[0]].after ? F.frames[frames[0]].after.label : '')}</th>` : ''}</tr>`;
@@ -1231,6 +1277,9 @@ $('result').onclick = e => {
   if (o) showOrders(S.last.parts[+o.dataset.ord]);
   if (d) showPartDays(S.last.parts[+d.dataset.det]);
 };
+$('facSeg').onclick = e => { const b = e.target.closest('[data-f]'); if (!b || b.dataset.f === S.fac) return;
+  S.fac = b.dataset.f; S.grp = ''; S.proc = ''; try { localStorage.setItem('nouki.fac', S.fac); } catch (x) {}
+  renderGrpChips(); renderPlan(); };
 $('grpChips').onclick = e => { const b = e.target.closest('[data-g]'); if (b) { S.grp = b.dataset.g; renderPlan(); } };
 $('procChips').onclick = e => { const b = e.target.closest('[data-p]'); if (b) { S.proc = b.dataset.p; renderPlan(); } };
 $('orderSeg').onclick = e => { const b = e.target.closest('[data-o]'); if (b) { S.order = b.dataset.o; renderPlan(); } };

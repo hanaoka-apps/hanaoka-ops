@@ -30,10 +30,13 @@
     '21061401000': 'DA', '21081901000': 'DG8', '21082001000': 'DG6', '21091801000': 'DH',
     '21062001000': 'DL', '21124001000': 'SA', '21125001000': 'SL',
     /* トレーも構成マスタの品目で数える（DMBT2 は 1 枚、DMBT3 は 2 枚、と構成マスタの取数に入っている） */
-    '21062002000': 'DMトレー', '21114502000': 'SMトレー'
+    '21062002000': 'DMトレー', '21114502000': 'SMトレー',
+    /* 第三工場：リフト・レベラーは完成品（型式）そのものを数える */
+    UDL15: 'UDL15', UDL25: 'UDL25', UDA35W: 'UDA35W', UDA50: 'UDA50', UDA80: 'UDA80', UDS50W: 'UDS50W', UDLV15: 'UDLV15', UDLV25: 'UDLV25', UDLV50: 'UDLV50'
   };
   /* 納期回答で、どの部品（フレーム・キャスター・ハンドル）も残しておく予備の数。引き当て表の数字は実数のまま */
   var BUFFER = 10;
+  var LIFT_BUFFER = 0;     // リフト・レベラーの完組の予備（未決のため 0）
   var KLAB = { frame: 'フレーム', handle: 'ハンドル', caster: 'キャスター', product: '完成品' };
 
   /* ---------- 小さな道具 ---------- */
@@ -235,7 +238,7 @@
     var w = d.getDay(); return w === 0 || w === 6;
   }
   /* 品目のまとまり（DG8・DG6 は DG、トレーはそのまま） */
-  function itemGroup(item) { return String(item).replace(/\d+$/, ''); }
+  function itemGroup(item) { return LIFT_MODELS[item] ? String(item) : String(item).replace(/\d+$/, ''); }
   /* フレーム名（引き当て）が品目のまとまりに入るか。DL は管理表では DX */
   function frameInGroup(frame, group) {
     var g = itemGroup(frame);
@@ -488,6 +491,8 @@
     var frameDone = false;
     if (M) M.parts.forEach(function (p) {
       var code = p[0], per = p[1], kind = p[2];
+      var lf = frameOfCode(code);
+      if (lf && LIFT_MODELS[lf] && FR && FR.frames[lf]) { parts.push(framePart(FR, lf, per, qty, today, code)); frameDone = true; return; }   // リフト・レベラーは完組の数で見る
       if (kind === 'frame') {
         var fn = frameNameOf(PL, code, FR);
         if (fn && FR && FR.frames[fn]) { parts.push(framePart(FR, fn, per, qty, today, code)); frameDone = true; return; }
@@ -512,7 +517,8 @@
       else if (p.when.after) after = true;
       else if (!ready || p.when.date > ready) ready = p.when.date;
     });
-    var lt = M ? (M.lt || 0) : 0;
+    var isLift = parts.some(function (p) { return p.frame && LIFT_MODELS[p.frame]; });
+    var lt = isLift ? 0 : M ? (M.lt || 0) : 0;            // リフト・レベラーは完組が最後（組立の日数は足さない）
     var ship = !ng && !after && ready ? addBizDays(ready, lt) : null;
     /* 予備（BUFFER）：どの部品も BUFFER 個は無いものとして、そろう日を出す（2026/12/3 花岡専務・業務センター） */
     var b = { units: null, neck: null, ready: null, ng: false, after: false };
@@ -527,11 +533,11 @@
              ready: ready, ship: ship, lt: lt, ng: ng, after: after, notes: notes, buf: b, BUFFER: BUFFER };
   }
   function framePart(FR, fn, per, qty, today, code) {
-    var x = frameInfo(FR, fn, today), need = qty * per;
+    var x = frameInfo(FR, fn, today), need = qty * per, B = LIFT_MODELS[fn] ? LIFT_BUFFER : BUFFER;
     return { kind: 'frame', label: 'フレーム ' + fn, frame: fn, code: code, per: per, need: need,
              avail: x.avail, units: x.avail == null ? null : Math.floor(Math.max(0, x.avail) / per),
-             when: frameEarliest(FR, fn, need, today), whenBuf: frameEarliest(FR, fn, need + BUFFER, today),
-             unitsBuf: x.avail == null ? null : Math.floor(Math.max(0, x.avail - BUFFER) / per), noStock: x.noStock, src: 'Excel', nextIn: frameNextIn(FR, fn, today),
+             when: frameEarliest(FR, fn, need, today), whenBuf: frameEarliest(FR, fn, need + B, today),
+             unitsBuf: x.avail == null ? null : Math.floor(Math.max(0, x.avail - B) / per), noStock: x.noStock, src: 'Excel', nextIn: frameNextIn(FR, fn, today),
              orders: FR.orders.filter(function (o) { return o.frame === fn; }) };
   }
   function plPart(PL, code, per, kind, qty, cache) {
@@ -566,6 +572,18 @@
     SL: ['絞り', '袖穴', '裾切り', 'スポット'],
     'SMトレー': ['絞り', '袖穴', 'スポット']
   };
+  /* 第三工場：ダンディリフト・ダンディレベラー（2026/12/3 花岡専務）。型式ごとに3部品（テーブル・シザー・下部フレーム）を追いかけ、そろったあとに「完組」。
+     完組が最後の工程（引き当て・納期回答は完組の数で見る）。レベラーのシザーは内側・外側をまとめて1行。
+     /E・/T は同じ構成として元の型式で数える。/SW・/PART は仕様が違うので数えない（あとで別の型式として足す）。v27 は FUJIN の構成が入ってから */
+  var LIFT_PARTS = ['テーブル', 'シザー', '下部フレーム'];
+  var LIFT_STEP = { lift: ['ロボット溶接', '塗装出し', '塗装戻り'], lev: ['入荷', '塗装出し', '塗装戻り'] };
+  var LIFT_MODELS = { UDL15: 'lift', UDL25: 'lift', UDA35W: 'lift', UDA50: 'lift', UDA80: 'lift', UDS50W: 'lift', UDLV15: 'lev', UDLV25: 'lev', UDLV50: 'lev' };
+  Object.keys(LIFT_MODELS).forEach(function (m) {
+    var l = []; LIFT_PARTS.forEach(function (pt) { LIFT_STEP[LIFT_MODELS[m]].forEach(function (st) { l.push(pt + '・' + st); }); });
+    l.push('完組'); PROCS_OF[m] = l;
+  });
+  /* 工場：'3'＝第三工場（リフト・レベラー）、'1'＝第一工場（台車のフレーム） */
+  function factoryOf(item) { return LIFT_MODELS[item] ? '3' : '1'; }
   /* 「完成」とする最後の工程。指定がなければ全周ゴム */
   function finalProc(item) { var l = PROCS_OF[item]; return l ? l[l.length - 1] : '全周ゴム'; }
   function finalProcOf(frameName) { return finalProc(FRAME_ITEM_OF[frameName] || frameName); }
@@ -603,6 +621,20 @@
       });
       info[FRAME_CODES[fc]] = out;
     });
+    /* リフト・レベラー：型式の下の塗装品（テーブル・シザー・下部）と、その下の溶接・入荷の品目。シザーが2つ（内側・外側）なら両方 */
+    Object.keys(LIFT_MODELS).forEach(function (m) {
+      var out = {}, nm = function (c) { return R[c] && R[c][0] ? String(R[c][0].item).normalize('NFKC') : ''; };
+      var join = function (list) { return list.length ? { code: list.map(function (x) { return x.code; }).join('／'), item: list.map(function (x) { return x.item; }).join('／'), no: list[0].no, proc: list[0].proc, io: list[0].io } : null; };
+      LIFT_PARTS.forEach(function (pt) {
+        var re = pt === '下部フレーム' ? /下部/ : new RegExp(pt);
+        var paint = Object.keys(bom[m] || {}).filter(function (c) { return R[c] && re.test(nm(c)); });
+        var under = []; paint.forEach(function (c) { Object.keys(bom[c] || {}).forEach(function (k) { if (R[k]) under.push(R[k][0]); }); });
+        var pi = join(paint.map(function (c) { return R[c][0]; })), ui = join(under);
+        LIFT_STEP[LIFT_MODELS[m]].forEach(function (st) { var x = /塗装/.test(st) ? pi : ui; if (x) out[pt + '・' + st] = x; });
+      });
+      if (R[m]) out['完組'] = R[m][0];
+      info[m] = out;
+    });
     return info;
   }
   /* 計画表の品目名（DX など）と工程名から { code, item, no, proc, io } を返す。無ければ null */
@@ -614,7 +646,10 @@
 
   function frameOfCode(code) {
     var c = String(code || '').trim().replace(/V$/i, '');
-    return FRAME_CODES[c] || null;
+    if (FRAME_CODES[c]) return FRAME_CODES[c];
+    var m = /^(.+)\/(E|T|TEL)$/.exec(String(code || '').trim());          // リフト・レベラーの /E（輸出）・/T（特）は元の型式
+    if (m && LIFT_MODELS[m[1]]) return m[1];
+    return null;
   }
   /* CSV の文字列 → 行（配列）の配列。タブ区切りかカンマ区切りかは見出しで決める。"" で囲んだ値も読む */
   function parseCsv(text) {
@@ -668,7 +703,7 @@
     if (depth > 12) return out;
     memo[code] = out;                                    // 構成が輪になっていても止まるように
     var ch = bom[code];
-    if (!ch && code.indexOf('/') > 0) { ch = {}; ch[code.split('/')[0]] = 1; }   // 末尾の /T などは元の型式で数える
+    if (!ch && code.indexOf('/') > 0 && !LIFT_MODELS[code.split('/')[0]]) { ch = {}; ch[code.split('/')[0]] = 1; }   // リフトの /SW・/PART は元の型式で数えない   // 末尾の /T などは元の型式で数える
     if (ch) Object.keys(ch).forEach(function (c) {
       var sub = framesOf(c, bom, memo, depth + 1);
       Object.keys(sub).forEach(function (k) { out[k] = (out[k] || 0) + sub[k] * ch[c]; });
@@ -924,5 +959,5 @@
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
            kanriCalc: kanriCalc, actState: actState, holidaysFromEvents: holidaysFromEvents, parsePlanCell: parsePlanCell, planText: planText, kanriToJson: kanriToJson, kanriFromJson: kanriFromJson,
            parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
-           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf };
+           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, LIFT_MODELS: LIFT_MODELS, factoryOf: factoryOf, FRAME_ITEM_OF: FRAME_ITEM_OF, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf };
 });
