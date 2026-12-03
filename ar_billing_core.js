@@ -211,7 +211,9 @@
         date: fromSmile(r["伝票日付"]), slip: r["伝票№"], row: r["行"], cust: r["得意先ｺｰﾄﾞ"], custName: r["得意先略称"],
         dest: r["納品先名称"], kind: r["取引区分名"], item: r["品目ｺｰﾄﾞ"], itemName: r["品目名"], qty: num(r["売上数量"]), unit: r["単位"],
         price: num(r["売上単価"]), net: num(r["税抜売上金額"]), tax: num(r["消費税等"]), taxKind: r["課税区分名"],
-        drawing: r["図番"], model: r["型番"], po: r["客先注番"], seiban: r["製番"], memo1: r["摘要１"], memo2: r["摘要２"]
+        drawing: r["図番"], model: r["型番"], po: r["客先注番"], seiban: r["製番"], memo1: r["摘要１"], memo2: r["摘要２"],
+        // 来月勘定（SMILE の台帳用請求区分＝1）：売上はこの日に計上し、請求は翌月の締めに回す
+        nextMonth: String(r["台帳用請求区分"] || "").trim() === "1"
       };
       line.key = lineKey(line);
       if (line.cust && line.cust !== code) c.children[line.cust] = line.custName;
@@ -479,6 +481,7 @@
       // 次の回（回収予定日がまだ来ていない最初の回）
       c.next = periods.find(p => !p.judged && p.bound >= asof) || null;
       c.unbilledAmount = c.unbilled.reduce((s, l) => s + l.net + l.tax, 0);
+      c.unbilledNext = c.unbilled.filter(l => l.nextMonth).reduce((s, l) => s + l.net + l.tax, 0);   // うち来月勘定
       c.billedTotal = invs.reduce((s, x) => s + x.amount, 0);
       c.paidTotal = c.payments.reduce((s, p) => s + p.amount, 0);
     });
