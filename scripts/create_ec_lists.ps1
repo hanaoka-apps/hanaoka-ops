@@ -123,6 +123,7 @@ $Definitions = @(
       (Col-Date 'PaidDate' '領収日' $false),
       (Col-Text 'Office' '拠点'),
       (Col-Text 'IssuedBy' '発行した人'),
+      (Col-Text 'IssuedByName' '発行者名'),
       (Col-Choice 'Status' '状態' $ReceiptStatusChoices $true),
       (Col-Number 'ReissueCount' '再発行回数'),
       (Col-Text 'Note' 'メモ' $true),

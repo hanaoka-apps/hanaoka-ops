@@ -254,6 +254,14 @@ const NOW = new Date('2026-11-16T01:00:00Z');
     const x = await s.replace(r.rec, form({ paidDate: '2026-11-11' }), { now: NOW });                // 出し直しでも、新しい領収日が残る
     assert.strictEqual(x.rec.paidDate, '2026-11-11');
   });
+  await t('発行者の表示名：記録に残る（列がなければ残さない）。表示名がなくても発行できる', async () => {
+    const g = fakeGraph(), s = mk(g); await s.connect();
+    const r = await s.issue(form(), { user: 'sample.user@example.com', userName: '見本 花子', now: NOW });
+    assert.strictEqual(g.lists.EC_Receipt[0].fields.IssuedByName, '見本 花子'); assert.strictEqual(r.rec.issuedByName, '見本 花子');
+    assert.strictEqual((await s.loadFor('1801'))[0].issuedByName, '見本 花子');
+    const g2 = fakeGraph(), s2 = mk(g2); await s2.connect(); await s2.issue(form(), { user: 'sample.user@example.com', now: NOW });   // 表示名なし：その列は書かない
+    assert.ok(!('IssuedByName' in g2.lists.EC_Receipt[0].fields)); assert.strictEqual((await s2.loadFor('1801'))[0].issuedByName, '');
+  });
   await t('拠点：記録に残る。拠点の列がまだないリストでも止まらずに動く（hasOffice は false）', async () => {
     const g = fakeGraph(), s = mk(g); await s.connect();
     assert.strictEqual(s.hasOffice, true);

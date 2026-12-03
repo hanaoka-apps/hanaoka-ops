@@ -110,7 +110,7 @@ t('領収証番号：ID から作る連番。取消した番号は使い回さ�
 t('リストの行との変換：項目名・日付は正午(UTC)・番号がまだ付いていない行も、ID から同じ番号を出す', () => {
   const rec = { number: 'R-2026-00012', orderNo: '#1801', atena: '山田 太郎 様', proviso: '商品代として', amount: 11000, tax: 1000, issueDate: '2026-11-16', issuedBy: 'a@example.com', status: '発行済', reissueCount: 0, note: '', source: 'ec_viewer' };
   const f = R.toFields(rec);
-  assert.deepStrictEqual(Object.keys(f).sort(), ['Amount', 'Atena', 'IssueDate', 'IssuedBy', 'Note', 'Office', 'OrderNo', 'PaidDate', 'Proviso', 'ReissueCount', 'Source', 'Status', 'Tax', 'Title']);   // 領収日が空なら PaidDate は null（書かない）
+  assert.deepStrictEqual(Object.keys(f).sort(), ['Amount', 'Atena', 'IssueDate', 'IssuedBy', 'IssuedByName', 'Note', 'Office', 'OrderNo', 'PaidDate', 'Proviso', 'ReissueCount', 'Source', 'Status', 'Tax', 'Title']);   // 領収日が空なら PaidDate は null（書かない）
   assert.strictEqual(f.OrderNo, '1801'); assert.strictEqual(f.IssueDate, '2026-11-16T12:00:00Z'); assert.strictEqual(f.Status, '発行済');
   assert.strictEqual(R.toFields(Object.assign({}, rec, { number: '' })).Title, R.PENDING_TITLE);
   const back = R.fromItem({ id: '12', createdDateTime: '2026-11-16T01:00:00Z', fields: Object.assign({}, f, { Amount: 11000 }) });
@@ -251,6 +251,7 @@ t('一覧：探す言葉（番号・宛名・但し書き・注文番号・金�
   assert.deepStrictEqual(R.filterRecords(recs, '取消済み', { includeVoid: true }).map(r => r.id), ['3']);
   assert.deepStrictEqual(R.filterRecords(recs, '第二工場').map(r => r.id), ['4']);                      // 拠点
   assert.deepStrictEqual(R.filterRecords(null, 'x'), []); assert.deepStrictEqual(R.filterRecords([], ''), []);
+  assert.ok(R.filterRecords([mk(6, { issuedByName: '見本 花子' })], '花子').length === 1);                         // 発行者の表示名でも探せる
   const f = R.toFields(mk(5, {})); assert.strictEqual(f.Office, '本社'); assert.strictEqual(R.fromItem({ id: '5', fields: Object.assign({}, f, { Title: 'R-2026-00005' }) }).office, '本社');
   assert.strictEqual(R.toFields(mk(5, { office: '' })).Office, null); assert.strictEqual(R.fromItem({ id: '5', fields: {} }).office, '');   // 列がない・空の古い記録
 });
