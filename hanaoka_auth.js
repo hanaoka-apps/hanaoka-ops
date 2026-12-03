@@ -239,6 +239,20 @@
   /* ボタンを押したとき。PCはポップアップ、iPhone/iPad/Safari はページ移動。
      ページ移動のときは戻ってこない（Promiseは解決しない）。 */
   async function login(pca, scopes) {
+    /* FUJIN などの中（iframe）で開いているときは、ページ移動のサインインが使えない（MSAL の redirect_in_iframe）。
+       iPad・iPhone でもポップアップでサインインする。ポップアップが止められたら、この画面を外に出して開き直す（2026-12-04） */
+    if (window.top !== window.self) {
+      try {
+        var rp = await pca.loginPopup({ scopes: scopes, redirectUri: authUrl() });
+        if (pca.setActiveAccount) pca.setActiveAccount(rp.account);
+        startUsageLog(pca, rp.account);
+        return rp.account;
+      } catch (e) {
+        if (e && /user_cancelled/.test(String(e.errorCode || e.message || ''))) throw e;
+        try { window.top.location.href = window.location.href; } catch (x) { window.open(window.location.href, '_blank'); }
+        return new Promise(function () {});
+      }
+    }
     if (useRedirect()) {
       await pca.loginRedirect({ scopes: scopes, redirectUri: authUrl(), redirectStartPage: window.location.href });
       return new Promise(function () {});
