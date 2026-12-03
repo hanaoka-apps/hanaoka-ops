@@ -230,4 +230,8 @@ assert.equal(AS2[1].total, 0);
 const WE = C.parseWorkbook(makeBook()); const nAdd = C.extendDates(WE, new Date(2026, 11, 10));
 assert.equal(nAdd, 4); assert.equal(WE.rows[0].plan.length, 10); assert.equal(WE.ate.people[0].t1.length, 10);
 
+// 同じ会社・機種・班・工程の行が 2 つあっても、別の行として扱う
+const WD2 = C.parseWorkbook(makeBook()); const twin = Object.assign({}, WD2.rows[0], { xlRow: 40, plan: WD2.rows[0].plan.map(() => 9) });
+assert.notEqual(C.rowKey(WD2.rows[0]), C.rowKey(twin));
+
 console.log('ok gse_kanri_core');

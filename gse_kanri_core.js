@@ -101,7 +101,8 @@
     var n = num(raw);
     return n == null || n < 0 ? undefined : n;
   }
-  function rowKey(r) { return [norm(r.co), norm(r.model), norm(r.han), norm(r.proc)].join('|'); }
+  /* 行を見分けるキー：会社・機種・仕様・班・工程と、Excel の行番号（同じ会社・機種・班・工程の行が 2 つある機種があるため） */
+  function rowKey(r) { return [norm(r.co), norm(r.model), norm(r.spec), norm(r.han), norm(r.proc), r.xlRow].join('|'); }
   function isOutside(r) { return /外作/.test(str(r.inout)) || /外作/.test(str(r.staff)); }
 
   /* ---------- Excel の管理表を読む ---------- */
