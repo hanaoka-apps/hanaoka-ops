@@ -165,7 +165,12 @@ function sheetSnap(ws) {
     const a = XLSX.utils.encode_cell({ r, c }), x = ws[a]; if (!x) continue;
     const t = x.w != null ? String(x.w) : (x.v == null ? '' : String(x.v));
     if (t === '' && !x.f) continue;
-    cells[a] = x.f ? { t, f: 1 } : { t };
+    /* t＝見えている文字、v＝値（計算に使う）、f＝式（HTML で計算し直す）、z＝数字の書式 */
+    const o = { t };
+    if (x.v != null && x.v !== '' && x.v !== t) o.v = x.v;
+    if (x.f) o.f = '=' + x.f.replace(/_xlfn\.|_xlws\./g, '');
+    if (x.z && x.z !== 'General') o.z = x.z;
+    cells[a] = o;
   }
   return { ref: ws['!ref'], cells, hc, hr };
 }
@@ -196,7 +201,7 @@ function syncTabs(prevJs) {
       const e = edited[k], cur = s.cells[a] ? s.cells[a].t : '';
       if (cur !== e.xl || !ps) return;
       const pv = ps.cells[a] ? ps.cells[a].t : '';
-      if (pv === '') delete s.cells[a]; else s.cells[a] = { t: pv };
+      if (pv === '') delete s.cells[a]; else s.cells[a] = Object.assign({}, ps.cells[a]);
       outE[k] = e;
     });
     sheets[n] = s;
@@ -212,6 +217,14 @@ function renderTabs() {
   $('tbSync').textContent = S.tj ? 'Excel から同期' : 'Excel から作成';
   $('tbSave').hidden = !edit; $('tbSave').disabled = !Object.keys(S.tbEdits).length;
   $('tbInfo').textContent = S.src !== 'html' ? 'Excel の中身を表示しています（見るだけ）。' : !S.tj ? '「Excel から作成」で始めます（保存先 SharedMasters の gse_tabs.json）。' : `保存先 SharedMasters の ${TFILE}${S.tj.at ? '（最後の保存 ' + new Date(S.tj.at).toLocaleString('ja-JP') + '）' : ''}。灰色の欄は Excel の計算結果（ここでは変えられない）。`;
+  /* 工程一覧は管理表から作る（Excel では管理表の行を並べた一覧。HTML では今の管理表から出す） */
+  if (name === '工程一覧' && S.src === 'html' && S.K) {
+    const rows = G.sortByHan(S.K.rows, S.K.rows.map((r, i) => i)).map(i => S.K.rows[i]).filter(r => r.proc);
+    box.innerHTML = '<table class="kg xt tb"><thead><tr><th>会社名</th><th>機種</th><th>仕様</th><th>班</th><th>工程</th><th>状態</th><th>ID（当て込み用）</th></tr></thead><tbody>' +
+      rows.map(r => `<tr><td>${esc(r.co)}</td><td>${esc(r.model)}</td><td>${esc(r.spec)}</td><td>${esc(r.han)}</td><td>${esc(r.proc)}</td><td>${esc(r.state)}</td><td class="fm">${esc(G.labelOf(r))}</td></tr>`).join('') + '</tbody></table>';
+    $('tbInfo').textContent = '工程一覧は管理表から自動で作ります（工程を足す・直すのは管理表で）。';
+    return;
+  }
   const sh = js && js.sheets && js.sheets[name];
   if (!sh) { box.innerHTML = '<div class="sub" style="padding:14px">表がありません。</div>'; return; }
   const R = XLSX.utils.decode_range(sh.ref), hc = new Set(sh.hc), hr = new Set(sh.hr);
@@ -226,7 +239,9 @@ function renderTabs() {
     cols.forEach(c => {
       const a = XLSX.utils.encode_cell({ r, c }), x = sh.cells[a], f = x && x.f;
       const chg = S.tbEdits[name + '!' + a] ? ' chgd' : '', hin = js.edited && js.edited[name + '!' + a] ? ' hin' : '';
-      h += `<td class="${f ? 'fm' : (edit ? 'ed' : '')}${chg}${hin}" data-a="${a}">${x ? esc(x.t) : ''}</td>`;
+      let txt = x ? x.t : '', st = '';
+      if (f && S.src === 'html' && typeof f === 'string') { const r2 = tabCellValue(name, a, x); txt = r2.t; st = r2.stale ? ' stale' : ''; }
+      h += `<td class="${f ? 'fm' : (edit ? 'ed' : '')}${chg}${hin}${st}" data-a="${a}"${st ? ' title="この式は HTML では計算できないので、Excel の最後の値を出しています"' : ''}>${esc(txt)}</td>`;
     });
     h += '</tr>';
   }
@@ -242,7 +257,8 @@ document.addEventListener('dblclick', e => {
     if (ok && v !== cur) {
       const key = name + '!' + a;
       if (!(key in S.tbOrig)) S.tbOrig[key] = cur;
-      if (v === '') delete sh.cells[a]; else sh.cells[a] = { t: v };
+      if (v === '') delete sh.cells[a]; else { const n = Number(v.replace(/,/g, '')); sh.cells[a] = v.trim() !== '' && isFinite(n) ? { t: v, v: n } : { t: v }; }
+      S.tcalc = null;
       if (v === S.tbOrig[key]) delete S.tbEdits[key]; else S.tbEdits[key] = { from: S.tbOrig[key], to: v };
     }
     renderTabs();
@@ -330,3 +346,271 @@ function renderHelp() {
 <li>本番では Excel をやめて、HTML に直接入れます。</li>
 </ul>`;
 }
+
+
+/* ---------- マスタ・営業の数式を HTML で計算する ---------- */
+const XL_EPOCH = new Date(1899, 11, 30).getTime();
+const toSerial = d => Math.round((G.day0(d).getTime() - XL_EPOCH) / 864e5);
+/* 計算に使う「管理表」：HTML のデータ（計画・実績）から、Excel の管理表と同じ列の値を出す */
+function virtualKanri(K) {
+  const bi = G.baseIndex(K.dates, S.today), byR = {};
+  K.rows.forEach(r => { byR[r.xlRow - 1] = { r, plan: true }; byR[r.xlRow] = { r, plan: false }; });
+  const calc = {}, mo = K.month || { y: S.today.getFullYear(), m: S.today.getMonth() + 1 };
+  return (ri, c) => {
+    if (ri === 1 && c === 1) return toSerial(G.addDays(G.day0(S.today), -1));          // B2 基準日
+    if (ri === 2 && c === 1) return toSerial(new Date(mo.y, mo.m - 1, 1));               // B3 表示月
+    const x = byR[ri]; if (!x) return null;
+    const r = x.r, cc = calc[r.xlRow] || (calc[r.xlRow] = G.rowCalc(r, K.dates, bi, mo));
+    switch (c) {
+      case 0: return r.co; case 1: return r.model; case 2: return r.han;
+      case 3: return x.plan ? r.proc : r.staff; case 4: return x.plan ? '計画' : '実績'; case 5: return r.state;
+      case 7: return x.plan ? r.order : null;
+      case 8: return x.plan ? cc.cumPlan : cc.cumAct;
+      case 13: return x.plan ? r.before : null; case 14: return r.spec; case 15: return r.inout;
+    }
+    return null;
+  };
+}
+function tabsBook(js, K) {
+  const book = { sheets: {}, virtual: {} };
+  Object.keys(js.sheets || {}).forEach(n => {
+    const cells = {};
+    Object.entries(js.sheets[n].cells).forEach(([a, x]) => { cells[a] = x.f && typeof x.f === 'string' ? { f: x.f } : { v: x.v != null ? x.v : x.t }; });
+    book.sheets[n] = { cells };
+  });
+  if (K) book.virtual['管理表'] = virtualKanri(K);
+  return book;
+}
+function getTcalc() {
+  const js = S.tj && S.tj.js, K = S.K || S.xl;
+  if (!js || !window.GseCalc) return null;
+  if (!S.tcalc) S.tcalc = GseCalc.makeCalc(tabsBook(js, K));
+  return S.tcalc;
+}
+function fmtCell(v, z) {
+  if (v == null || v === '') return '';
+  if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+  if (typeof v === 'number') { if (z) { try { return XLSX.SSF.format(z, v); } catch (e) {} } return (Math.round(v * 100) / 100).toLocaleString('ja-JP'); }
+  return String(v);
+}
+function tabCellValue(name, a, x) {
+  const tc = getTcalc(); if (!tc) return { t: x.t, stale: true };
+  const p = GseCalc.cellRC(a), v = tc.value(name, p.r, p.c);
+  if (GseCalc.isErr(v)) return v.keep ? { t: x.t, stale: true } : { t: v.err };
+  return { t: fmtCell(v, x.z) };
+}
+/* 本番：案件マスタから、受注数・月目標・案件の並びを出す（Excel の管理表の H 列・K 列と同じ） */
+function ankenFromTabs() {
+  const tc = getTcalc(); if (!tc) return null;
+  const v = (r, c) => { const x = tc.value('案件マスタ', r, c); return GseCalc.isErr(x) ? null : x; };
+  const months = []; for (let c = 36; c <= 47; c++) { const d = v(3, c); if (typeof d === 'number') { const dt = new Date(XL_EPOCH + d * 864e5); months.push({ c, ym: dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') }); } }
+  const list = [];
+  for (let r = 4; r <= 103; r++) {
+    const co = String(v(r, 0) ?? '').trim(), model = String(v(r, 1) ?? '').trim(); if (!co && !model) continue;
+    const target = {}; months.forEach(m => { const x = v(r, m.c); if (typeof x === 'number' && x) target[m.ym] = (target[m.ym] || 0) + x; });
+    list.push({ co, model, spec: String(v(r, 2) ?? '').trim(), order: typeof v(r, 3) === 'number' ? v(r, 3) : null, target });
+  }
+  return list;
+}
+/* 本番：人員タブから、当て込みの人（在籍中だけ） */
+function peopleFromTabs() {
+  const sh = S.tj && S.tj.js.sheets['人員']; if (!sh) return null;
+  const today = toSerial(S.today), out = [];
+  for (let r = 2; r <= 51; r++) {
+    const g = c => { const x = sh.cells[GseCalc.addr(r - 1, c)]; return x ? (x.v != null ? x.v : x.t) : ''; };
+    const name = String(g(0) || '').trim(); if (!name) continue;
+    const end = g(3); if (typeof end === 'number' && end < today) continue;
+    out.push({ name, han: String(g(1) || '').trim() });
+  }
+  return out;
+}
+function applyHonban(K) {
+  if (!K) return;
+  const list = ankenFromTabs();
+  if (list) {
+    const key = (a, b, c) => [G.norm(a), G.norm(b), G.norm(c)].join('|'), m = {};
+    list.forEach(a => { m[key(a.co, a.model, a.spec)] = a; });
+    K.rows.forEach(r => { const a = m[key(r.co, r.model, r.spec)]; if (a) { r.order = a.order; r.target = a.target; } });
+    K.anken = list.map(a => ({ co: a.co, model: a.model, spec: a.spec, order: a.order }));
+  }
+  const ppl = peopleFromTabs();
+  if (ppl && K.ate) {
+    const old = {}; K.ate.people.forEach(p => { old[p.name] = p; });
+    const n = K.ate.dates.length;
+    K.ate.people = ppl.map(p => old[p.name] ? Object.assign(old[p.name], { han: p.han }) : { name: p.name, han: p.han, t1: Array(n).fill(null), t2: Array(n).fill(null) });
+  }
+}
+
+/* ---------- 休日：会社の予定表（会社予定表と同じ）から ----------
+   土日と「休日」「祝」の予定を休みにする（灰色）。休みの日でも計画・実績は入れられる（土曜出勤など） */
+const COMPANY_CALENDAR_MAIL = 'company-calendar@hanaoka-corp.co.jp';
+const CAL_SCOPES = ['Calendars.Read', 'Calendars.Read.Shared'];
+async function loadHolidays(from, to) {
+  let tk;
+  try { tk = (await pca.acquireTokenSilent({ scopes: CAL_SCOPES, account })).accessToken; }
+  catch (e) { tk = (await pca.acquireTokenPopup({ scopes: CAL_SCOPES })).accessToken; }
+  const iso = d => G.isoDay(d) + 'T00:00:00';
+  let url = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(COMPANY_CALENDAR_MAIL)}/calendarView?startDateTime=${iso(from)}&endDateTime=${iso(G.addDays(to, 1))}&$select=subject,start,end,isAllDay&$top=200`;
+  const off = new Set();
+  while (url) {
+    const r = await fetch(url, { headers: { Authorization: 'Bearer ' + tk, Prefer: 'outlook.timezone="Tokyo Standard Time"' } });
+    if (!r.ok) throw new Error('会社の予定表を読めませんでした（HTTP ' + r.status + '）');
+    const j = await r.json();
+    (j.value || []).forEach(ev => {
+      if (!/休日|祝/.test(ev.subject || '')) return;
+      let d = G.fromIso(ev.start.dateTime.slice(0, 10)); const e = G.fromIso(ev.end.dateTime.slice(0, 10));
+      do { off.add(G.isoDay(d)); d = G.addDays(d, 1); } while (d.getTime() < e.getTime());
+    });
+    url = j['@odata.nextLink'] || null;
+  }
+  return off;
+}
+function applyHolidays(K, set) {
+  if (!K || !set) return;
+  K.off = K.dates.map(d => d.getDay() === 0 || d.getDay() === 6 || set.has(G.isoDay(d)));
+}
+
+/* ---------- 管理表の中で当て込み（計画のマスから担当を選ぶ） ----------
+   計画のマスを右クリック（または選んで「👷 担当」）→ その日のその工程に入る人に ☑。
+   「翌日も同じ担当で続ける」：遅れて翌日も同じ作業になったとき、選んだ人を翌稼働日もこの工程にし、
+   その人の後の予定を稼働日 1 日ずつ後ろへずらす（毎回入れ直さなくてよいように） */
+function ateIdxOfK(K, j) { const ate = S.K && S.K.ate; if (!ate) return null; const iso = G.isoDay(K.dates[j]); const x = ate.dates.findIndex(d => G.isoDay(d) === iso); return x < 0 ? null : x; }
+function recAte(p, aj, slot, before) {
+  const key = G.ateKey(p.name, G.isoDay(S.K.ate.dates[aj]), slot);
+  if (!(key in S.ateOrig)) S.ateOrig[key] = before;
+  const now = G.ateText((slot === 1 ? p.t1 : p.t2)[aj]);
+  if (now === S.ateOrig[key]) delete S.ateEdits[key]; else S.ateEdits[key] = { from: S.ateOrig[key] };
+}
+function openAsg(ri, j, anchor) {
+  const K = S.K, r = K.rows[ri], ate = K && K.ate, box = $('asgPop');
+  if (!ate || S.src !== 'html' || !S.kj) { flash('担当を入れるときは「HTML で入れる」に切り替えます'); return; }
+  const aj = ateIdxOfK(K, j); if (aj == null) { flash('この日は当て込みの表の外です'); return; }
+  S.asg = { ri, j, aj };
+  const lb = G.labelOf(r), past = K.dates[j].getTime() < G.day0(S.today).getTime();
+  const ppl = ate.people.map((p, pi) => ({ p, pi, own: G.norm(p.han) === G.norm(r.han) })).sort((a, b) => (b.own - a.own) || (G.hanRank(a.p.han) - G.hanRank(b.p.han)));
+  let last = null;
+  box.innerHTML = `<div class="pkHead"><b>${mdS(K.dates[j])}（${WD[K.dates[j].getDay()]}）</b> ${esc(r.model)} ${esc(r.proc)}（${esc(r.co)}）　計画 ${r.plan[j] == null ? '—' : fmt(r.plan[j])}台<button class="x" data-asgclose>×</button></div>
+    ${past ? '<div class="sub">過ぎた日なので見るだけです</div>' : ''}
+    <div class="pkList">${ppl.map(x => {
+      const p = x.p, on = [p.t1[aj], p.t2[aj]].some(l => l && l.xlRow === r.xlRow);
+      const other = [p.t1[aj], p.t2[aj]].filter(l => l && l.xlRow !== r.xlRow).map(l => l.text).join('／');
+      let sep = ''; if (last !== x.own) { sep = `<div class="pkSep">${x.own ? 'この班の人' : 'ほかの班（応援）'}</div>`; last = x.own; }
+      return sep + `<label class="asgP"><input type="checkbox" data-asgp="${x.pi}"${on ? ' checked' : ''}${past ? ' disabled' : ''}> <b>${esc(p.name)}</b> <small>${esc(p.han)}</small>${other ? `<small class="oth">ほかの仕事：${esc(other)}</small>` : ''}</label>`;
+    }).join('')}</div>
+    ${past ? '' : '<button class="btn" data-asgnext style="width:100%;margin-top:8px" title="遅れて翌日も同じ作業になったとき">翌日も同じ担当で続ける（後の予定を 1 日ずらす）</button>'}
+    <div class="sub" style="margin-top:6px">☑ を付けた人に、この日のこの工程が入ります（空いていれば 1 つ目、ふさがっていれば 2 つ目）。</div>`;
+  const rc = anchor.getBoundingClientRect();
+  box.style.left = Math.min(window.innerWidth - 340, rc.left) + 'px';
+  box.style.top = Math.min(window.innerHeight - 420, rc.bottom + 4) + 'px';
+  box.hidden = false;
+}
+function asgToggle(pi, on) {
+  const K = S.K, a = S.asg, r = K.rows[a.ri], p = K.ate.people[pi], lb = G.parseLabel(G.labelOf(r));
+  const has = s => { const l = (s === 1 ? p.t1 : p.t2)[a.aj]; return l && l.xlRow === r.xlRow; };
+  if (on) {
+    if (has(1) || has(2)) return;
+    const slot = !p.t1[a.aj] ? 1 : !p.t2[a.aj] ? 2 : (confirm(`${p.name} さんは この日 2 つ仕事が入っています。2 つ目と入れ替えますか？`) ? 2 : 0);
+    if (!slot) { openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`)); return; }
+    const arr = slot === 1 ? p.t1 : p.t2, before = G.ateText(arr[a.aj]); arr[a.aj] = lb; recAte(p, a.aj, slot, before);
+  } else {
+    [1, 2].forEach(s => { if (has(s)) { const arr = s === 1 ? p.t1 : p.t2, before = G.ateText(arr[a.aj]); arr[a.aj] = null; recAte(p, a.aj, s, before); } });
+  }
+  afterAsg();
+}
+function asgNext() {
+  const K = S.K, a = S.asg, r = K.rows[a.ri], ate = K.ate, lb = G.parseLabel(G.labelOf(r));
+  const pis = [...document.querySelectorAll('#asgPop [data-asgp]:checked')].map(x => +x.dataset.asgp);
+  if (!pis.length) { flash('先に ☑ で担当を選んでください'); return; }
+  const nj = G.nextWorkIdx(K, a.j); if (nj == null) { flash('次の稼働日が表の外です'); return; }
+  const naj = ateIdxOfK(K, nj); if (naj == null) { flash('次の稼働日が当て込みの表の外です'); return; }
+  const offA = x => { const kj = K.dates.findIndex(d => G.isoDay(d) === G.isoDay(ate.dates[x])); return kj >= 0 ? K.off[kj] : (ate.dates[x].getDay() === 0 || ate.dates[x].getDay() === 6); };
+  const names = [];
+  pis.forEach(pi => {
+    const p = ate.people[pi];
+    const before = { 1: p.t1.map(G.ateText), 2: p.t2.map(G.ateText) };
+    G.shiftPerson(ate, pi, naj, offA);
+    p.t1[naj] = lb;
+    for (let x = naj; x < ate.dates.length; x++) [1, 2].forEach(s => { const now = G.ateText((s === 1 ? p.t1 : p.t2)[x]); if (now !== before[s][x]) recAte(p, x, s, before[s][x]); });
+    names.push(p.name);
+  });
+  flash(`${names.join('・')} さんを ${mdS(K.dates[nj])} も「${r.proc}」にして、後の予定を 1 日ずらしました（保存で確定）`);
+  afterAsg(); $('asgPop').hidden = true;
+}
+function afterAsg() {
+  S.staff = G.staffByRow(ateData());
+  const a = S.asg; if (a) { redrawRow(a.ri); openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`) || document.body); }
+  updTrial(); paintSel(); markHits();
+}
+document.addEventListener('change', e => { const c = e.target.closest('#asgPop [data-asgp]'); if (c) asgToggle(+c.dataset.asgp, c.checked); });
+document.addEventListener('click', e => {
+  if (e.target.closest('#asgPop [data-asgnext]')) asgNext();
+  else if (e.target.closest('#asgPop [data-asgclose]')) $('asgPop').hidden = true;
+});
+document.addEventListener('contextmenu', e => {
+  const td = e.target.closest('#kgBody tr.pl td.d'); if (!td) return;
+  const m = td.id.match(/^c-(\d+)-p-(\d+)$/); if (!m) return;
+  e.preventDefault(); openAsg(+m[1], +m[2], td);
+});
+/* 担当・工程で探す：名前（または工程・機種）を入れると、その人が入っている計画のマスに印 */
+function markHits() {
+  document.querySelectorAll('#kgBody td.hit').forEach(x => x.classList.remove('hit'));
+  const q = ($('asgQ') && $('asgQ').value || '').trim(), out = $('asgHits'); if (!out) return;
+  if (!q || !S.K) { out.textContent = ''; return; }
+  const K = S.K, byX = {}; K.rows.forEach((r, ri) => { byX[r.xlRow] = ri; });
+  const kIdx = {}; K.dates.forEach((d, j) => { kIdx[G.isoDay(d)] = j; });
+  let n = 0; const list = [];
+  Object.keys(S.staff).forEach(xr => {
+    const ri = byX[xr]; if (ri == null) return; const r = K.rows[ri];
+    Object.keys(S.staff[xr]).forEach(iso => {
+      const names = S.staff[xr][iso].join('、');
+      if (!names.includes(q) && !(r.proc + r.model + r.co).includes(q)) return;
+      const j = kIdx[iso]; if (j == null) return;
+      const td = document.getElementById(`c-${ri}-p-${j}`); if (td) td.classList.add('hit');
+      n++; if (list.length < 6 && K.dates[j].getTime() >= G.day0(S.today).getTime()) list.push(`${mdS(K.dates[j])} ${r.model} ${r.proc}：${names}`);
+    });
+  });
+  out.textContent = n ? `${n} マス　${list.join('　')}` : '見つかりません';
+}
+
+/* ---------- 管理表の行を足す・直す（Excel をやめたあとも、機種・工程を足して「終了」にできる） ---------- */
+function openRowEdit(ri) {
+  const K = S.K, r = ri == null ? null : K.rows[ri], box = $('rowDlg');
+  if (S.src !== 'html' || !S.kj) { flash('行を直すときは「HTML で入れる」に切り替えます'); return; }
+  const ank = [];
+  (K.anken || []).forEach(a => ank.push(a));
+  K.rows.forEach(x => { if (!ank.some(a => a.co === x.co && a.model === x.model && a.spec === x.spec)) ank.push({ co: x.co, model: x.model, spec: x.spec, order: x.order }); });
+  const v = r || {}, opt = (arr, cur) => arr.map(x => `<option${x === cur ? ' selected' : ''}>${esc(x)}</option>`).join('');
+  box.innerHTML = `<div class="dlg"><h3>${r ? '行を直す' : '工程を足す'}</h3>
+    ${r ? '' : `<label>案件（案件マスタ）<select id="rdAnken">${ank.map((a, i) => `<option value="${i}">${esc(a.co)} ／ ${esc(a.model)} ／ ${esc(a.spec || '')}</option>`).join('')}</select></label>`}
+    ${r ? `<label>会社名<input id="rdCo" value="${esc(v.co)}"></label><label>機種<input id="rdModel" value="${esc(v.model)}"></label><label>仕様<input id="rdSpec" value="${esc(v.spec)}"></label>` : ''}
+    <label>班<select id="rdHan">${opt(G.HAN_ORDER, v.han || G.HAN_ORDER[0])}</select></label>
+    <label>工程<input id="rdProc" value="${esc(v.proc || '')}" placeholder="例：刻み、総組"></label>
+    <label>状態<select id="rdState">${opt(['進行中', '終了'], v.state || '進行中')}</select></label>
+    <label>内外<select id="rdInout">${opt(['内作', '外作'], v.inout || '内作')}</select></label>
+    <div class="sub">「終了」にすると、管理表・印刷・当て込みの候補から外れます（行は消えません）。</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px"><button class="btn ghost" data-rd="cancel">やめる</button><button class="btn" data-rd="ok">${r ? '直す' : '足す'}</button></div></div>`;
+  box.hidden = false; S.rdRi = ri; S.rdAnk = ank;
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('#rowDlg [data-rd]'); if (!b) return;
+  if (b.dataset.rd === 'ok') {
+    const K = S.K, g = id => ($(id) ? $(id).value.trim() : '');
+    if (!g('rdProc')) { alert('工程名を入れてください'); return; }
+    let r;
+    if (S.rdRi == null) {
+      const a = S.rdAnk[+g('rdAnken')], n = K.dates.length;
+      const maxX = Math.max(5, ...K.rows.map(x => x.xlRow));
+      r = { xlRow: maxX + 2, co: a.co, model: a.model, spec: a.spec, order: a.order, before: null, staff: '', memo: '', cls: '', target: (K.rows.find(x => x.co === a.co && x.model === a.model) || {}).target || null,
+            plan: Array(n).fill(null), rec: Array(n).fill(null), act: Array(n).fill(null), added: true };
+      K.rows.push(r);
+    } else { r = K.rows[S.rdRi]; r.co = g('rdCo'); r.model = g('rdModel'); r.spec = g('rdSpec'); }
+    r.han = g('rdHan'); r.cls = r.han.replace(/班$/, ''); r.proc = g('rdProc'); r.state = g('rdState') === '終了' ? '終了' : '進行中'; r.inout = g('rdInout');
+    S.rowEdits[r.xlRow] = S.rdRi == null ? '追加' : '変更';
+    renderKanri(); updTrial();
+  }
+  $('rowDlg').hidden = true;
+});
+document.addEventListener('dblclick', e => {
+  const td = e.target.closest('#kgBody tr.pl td.fx'); if (!td) return;
+  const tr = td.closest('tr'); openRowEdit(+tr.dataset.ri);
+});

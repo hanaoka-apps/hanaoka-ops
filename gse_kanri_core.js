@@ -359,7 +359,7 @@
       rows: K.rows.map(function (r) {
         return { xlRow: r.xlRow, co: r.co, model: r.model, han: r.han, proc: r.proc, cls: r.cls, state: r.state,
                  order: r.order, before: r.before, spec: r.spec, inout: r.inout, staff: r.staff, memo: r.memo || '', target: r.target || null,
-                 plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act) };
+                 plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act), added: r.added || undefined };
       }),
       xlAt: meta && meta.xlAt || null, edited: meta && meta.edited || {}, ate: ateToJson(K.ate),
       log: meta && meta.log || []
@@ -376,7 +376,7 @@
       return { xlRow: r.xlRow, co: r.co || '', model: r.model || '', han: r.han || '', proc: r.proc || '', cls: r.cls || '',
                state: r.state || '', order: r.order == null ? null : +r.order, before: r.before == null ? null : +r.before,
                spec: r.spec || '', inout: r.inout || '', staff: r.staff || '', memo: r.memo || '', target: r.target || null,
-               plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
+               plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act), added: !!r.added };
     });
     return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, month: js.month || null, anken: js.anken || null, ate: ateFromJson(js.ate) };
   }
@@ -416,6 +416,17 @@
       });
       out.rows.push(n);
     });
+    /* HTML で足した行（Excel にまだない工程）は残す */
+    if (prev) {
+      var have = {}; out.rows.forEach(function (r) { have[rowKey(r)] = 1; });
+      var pIso2 = prev.dates.map(isoDay), xIdx = {}; iso.forEach(function (k, j) { xIdx[k] = j; });
+      prev.rows.forEach(function (r) {
+        if (!r.added || have[rowKey(r)]) return;
+        var n = Object.assign({}, r, { plan: iso.map(function () { return null; }), rec: iso.map(function () { return null; }), act: iso.map(function () { return null; }) });
+        pIso2.forEach(function (k, j) { var x = xIdx[k]; if (x == null) return; n.plan[x] = r.plan[j]; n.rec[x] = r.rec[j]; n.act[x] = r.act[j]; });
+        out.rows.push(n);
+      });
+    }
     out.ate = syncAte(xl.ate, prev && prev.ate, edited, out.edited);
     return out;
   }
@@ -483,6 +494,23 @@
       return { label: labelOf(r), text: r.model + ' ' + r.proc + '（' + r.co + '）', xlRow: r.xlRow, han: r.han, own: norm(r.han) === norm(han) };
     });
     return list.sort(function (a, b) { return (b.own - a.own) || (hanRank(a.han) - hanRank(b.han)) || (a.xlRow - b.xlRow); });
+  }
+
+  /* 次の稼働日（休みの印 off を見る）。なければ null */
+  function nextWorkIdx(K, j) { for (var x = j + 1; x < K.dates.length; x++) if (!K.off[x]) return x; return null; }
+  /* その人の当て込みを、ある日から後ろへ稼働日 1 日ずつずらす（2 つ目の仕事も一緒）。
+     ずらしたマスの一覧 [{slot, j, from, to}] を返す（当て込みの日付で数える） */
+  function shiftPerson(ate, pi, fromJ, isOff) {
+    var p = ate.people[pi], n = ate.dates.length, work = [];
+    for (var j = fromJ; j < n; j++) if (!isOff(j)) work.push(j);
+    var ch = [];
+    [p.t1, p.t2].forEach(function (arr, k) {
+      var before = work.map(function (j) { return arr[j]; });
+      for (var w = work.length - 1; w >= 1; w--) arr[work[w]] = before[w - 1];
+      if (work.length) arr[work[0]] = null;
+      work.forEach(function (j, w) { var b = before[w], a = arr[j]; if (ateText(a) !== ateText(b)) ch.push({ slot: k + 1, j: j, from: ateText(b), to: ateText(a) }); });
+    });
+    return ch;
   }
 
   /* ---------- 月次サマリ（Excel の月次サマリと同じ考え：完組の行＝完成台数） ---------- */
@@ -564,5 +592,5 @@
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
            baseIndex: baseIndex, rowCalc: rowCalc, delayStatus: delayStatus, autoRec: autoRec, actState: actState, staffByRow: staffByRow, fieldView: fieldView, hans: hans, clsRank: clsRank,
-           toJson: toJson, fromJson: fromJson, labelOf: labelOf, ateKey: ateKey, ateText: ateText, ateToJson: ateToJson, ateFromJson: ateFromJson, syncAte: syncAte, taskOptions: taskOptions, monthSummary: monthSummary, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
+           toJson: toJson, fromJson: fromJson, labelOf: labelOf, ateKey: ateKey, ateText: ateText, ateToJson: ateToJson, ateFromJson: ateFromJson, syncAte: syncAte, taskOptions: taskOptions, nextWorkIdx: nextWorkIdx, shiftPerson: shiftPerson, monthSummary: monthSummary, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
 });

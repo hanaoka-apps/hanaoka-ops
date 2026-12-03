@@ -192,4 +192,19 @@ const MS = C.monthSummary(WK, { y: 2026, m: 12 }, bi);
 assert.equal(MS.length, 1);
 assert.equal(MS[0].act, 6);
 
+// 後ろへずらす：12/1 から稼働日で 1 日ずつ（12/5・12/6 は休み）
+const AS = C.ateFromJson(C.ateToJson(W.ate));
+const offA = j => [4, 5].includes(j);
+const chs = C.shiftPerson(AS, 0, 0, offA);
+assert.equal(AS.people[0].t1[0], null);
+assert.equal(AS.people[0].t1[1].xlRow, 6);
+assert.equal(AS.people[0].t2[2].xlRow, 10);
+assert.ok(chs.length >= 3);
+assert.equal(C.nextWorkIdx(W, 3), null);           // 12/4 の次は 12/5・12/6 休みで表の外
+// HTML で足した行は Excel から同期しても残る
+const P3 = C.fromJson(C.toJson(W, {}));
+P3.rows.push(Object.assign({}, P3.rows[0], { proc: '新しい工程', added: true, xlRow: 999 }));
+const M3 = C.syncFromExcel(W, P3, {});
+assert.ok(M3.rows.some(r => r.proc === '新しい工程'));
+
 console.log('ok gse_kanri_core');
