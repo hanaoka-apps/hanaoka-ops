@@ -386,19 +386,35 @@ console.log('ok-proc');
   const assert = require('assert');
   assert.strictEqual(a('DA', '全周ゴム').code, '21061401000');
   assert.strictEqual(a('DA', '全周ゴム').no, '1');
-  assert.strictEqual(a('DA', '鍍金出し').code, '21061401004');
+  assert.strictEqual(a('DA', '鍍金出し').code, '21061401002');      // 鍍金屋へ支給する SubASSY（紐付け表）
+  assert.ok(a('DA', '鍍金出し').note);
   assert.strictEqual(a('DA', '鍍金戻り').code, '21061401004');
   assert.strictEqual(a('DA', 'スポット').code, '21061401002');
   assert.strictEqual(a('DA', '袖穴').code, '21061401001');          // ハリ袖孔（…006）ではない
   assert.strictEqual(a('DA', '絞り').code, '21061401001-A');
+  assert.strictEqual(a('DA', '絞り(入荷)').code, '21061401001-A');
   assert.strictEqual(a('DA', 'コーナーカット'), null);
-  assert.strictEqual(a('DG8', '全周ゴム'), null);
+  assert.strictEqual(a('DG8', '全周ゴム').code, '21081901000');     // 紐付け表の品目は品目手順に無くても出す
+  assert.strictEqual(a('DG8', '全周ゴム').no, '');
   assert.strictEqual(a('DA', '梁絞り'), null);                     // ハリのプレスはこのテストの構成に無い
   const info2 = NC2.buildProcInfo('品目ｺｰﾄﾞ,品目名,手順№,優先№,工程ｺｰﾄﾞ,工程名,内外区分,内外区分名\n' +
     '21081901000,DG8,1,1,1,ﾀﾞﾝﾃﾞｨ全周ｺﾞﾑ他,0,社内\n21081901002-A,DGﾌﾚｰﾑ/ﾌﾟﾚｽ,1,1,1,外注 ﾌﾚｰﾑﾌﾟﾚｽ,1,社外\n21081901006-A,DGﾊﾘ/絞り,1,1,1,外注 ﾊﾘ絞り,1,社外\n',
     { '21081901000': { '21081901002-A': 1, '21081901006-A': 1 } });
   assert.strictEqual(NC2.procInfoOf(info2, 'DG', 'フレーム絞り').code, '21081901002-A');
   assert.strictEqual(NC2.procInfoOf(info2, 'DG', '梁絞り').code, '21081901006-A');
+  /* 紐付け表：DG8・DG6 の袖穴はハリの袖孔（共通のフレーム袖孔ではない）／v27 の品目があれば並べて出す／手順2つは合う方の№ */
+  const info3 = NC2.buildProcInfo('品目ｺｰﾄﾞ,品目名,手順№,優先№,工程ｺｰﾄﾞ,工程名,内外区分,内外区分名\n' +
+    '21081901002,DGﾌﾚｰﾑ/ 袖孔,1,1,1,ﾌﾚｰﾑ袖孔,0,社内\n21081901006,DGﾊﾘ/ 袖孔,1,1,1,ﾊﾘ袖孔,0,社内\n21082001003,DG6ﾊﾘ/ 袖孔,1,1,1,ﾊﾘ袖孔,0,社内\n' +
+    '21062001000,DXﾌﾚｰﾑFullASSY,1,1,1,ﾏｯﾄ貼り,0,社内\n21062001000,DXﾌﾚｰﾑFullASSY,2,1,1,ﾀﾞﾝﾃﾞｨ全周ｺﾞﾑ他,0,社内\n' +
+    '21091801003-A,DHﾌﾚｰﾑ/ ﾌﾟﾚｽ(外),1,1,1,外注 ﾌﾚｰﾑ絞り,1,社外\n21091801003VA,DHﾌﾚｰﾑ/ ﾌﾟﾚｽ(外)v27,1,1,1,外注 ﾌﾚｰﾑ絞り,1,社外\n',
+    { '21081901000': { '21081901001': 1 }, '21081901001': { '21081901002': 1, '21081901006': 1 } });
+  const b = (item, proc) => NC2.procInfoOf(info3, item, proc);
+  assert.strictEqual(b('DG8', '袖穴').code, '21081901006');
+  assert.strictEqual(b('DG6', '袖穴').code, '21082001003');
+  assert.strictEqual(b('DX', '全周ゴム').no, '2');
+  assert.strictEqual(b('DH', '絞り(入荷)').code, '21091801003-A／21091801003VA');
+  assert.strictEqual(b('SL・SMトレー', '裾切り').code, '21125001000-1');
+  assert.strictEqual(b('SMトレー', 'スポット').code, '21114502000');
   console.log('ok-procno');
 })();
 
