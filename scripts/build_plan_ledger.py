@@ -333,6 +333,71 @@ def main():
             new.append((c, per, "handle"))
         models[pa] = new
 
+    # ---- 構成部品まで見る型式（2026-12-03 尚さん指示）
+    #   ・AB・GB・AST の付く型式：フレーム・ハンドル・キャスターのほか、ブレーキなどの構成部品も在庫で引き当てる
+    #   ・キャリエースなど、完成品そのものに在庫が無い完成品：中の部品（例 CA フレーム）で見る
+    #   在庫の無い組立品（ブレーキ FullASSY など）は下へたどり、在庫の行がある部品を取数を掛けて部品にする。
+    #   ねじ・ワッシャ類（品目コードが N・W・B で始まる／名前がナット・ワッシャ・ボルト・ねじ・座金・ビスなど）は見ない
+    SCREW_WORDS = ("ナット", "ワッシャ", "ボルト", "ネジ", "ねじ", "座金", "ビス", "平W", "割ピン", "ばね座金")
+
+    def is_screw(c):
+        nm = master.get(c, {}).get("name", "")
+        return c[:1] in ("N", "W", "B") or any(w in nm for w in SCREW_WORDS)
+
+    def stocked(c):
+        return master.get(c, {}).get("name", "") in stock
+
+    def stocked_parts(c, mul=1.0, depth=0, path=()):
+        out = {}
+        if depth > 5:
+            return out
+        for ch, q in bom.get(c, {}).items():
+            if ch not in master or master[ch].get("banned") or is_screw(ch) or ch in frames:
+                continue
+            if stocked(ch):
+                per0, p0 = out.get(ch, (0.0, set()))
+                out[ch] = (per0 + mul * q, p0 | set(path))
+            else:
+                for k, (per, pth) in stocked_parts(ch, mul * q, depth + 1, path + (ch,)).items():
+                    per0, p0 = out.get(k, (0.0, set()))
+                    out[k] = (per0 + per, p0 | pth)
+        return out
+
+    def contained(a, c, depth=0):
+        """組立品 a の 1 個に、品目 c が何個入っているか"""
+        if depth > 6:
+            return 0.0
+        n = 0.0
+        for ch, q in bom.get(a, {}).items():
+            n += q if ch == c else q * contained(ch, c, depth + 1)
+        return n
+
+    def is_prep(c):
+        b = c.split("/")[0]
+        if b.lower().endswith("v27"):
+            b = b[:-3]
+        return b.endswith(("AB", "GB", "AST"))
+
+    for pa, parts in list(models.items()):
+        if not is_prep(pa):
+            continue
+        have = [ch for ch, _, _ in parts]
+        new = list(parts)
+        for ch, q in bom.get(pa, {}).items():
+            if ch not in master or master[ch].get("banned") or ch in frames or ch in have or is_caster(ch) or is_screw(ch):
+                continue
+            if any(contained(ch, h) > 0 for h in have) or ch in handles_all:
+                continue                                  # ハンドルなど、もう見ている部品の組立品
+            if stocked(ch):
+                new.append((ch, q, "part"))
+            else:
+                for k, (per, pth) in stocked_parts(ch, q, 0, (ch,)).items():
+                    if k in have:
+                        continue
+                    through[k] |= pth                     # 出は型式から数える（在庫の無い組立品は通り越す）
+                    new.append((k, per, "part"))
+        models[pa] = new
+
     def demand_parents(c):
         """出を数える親 { 親: 取数 }。通り道の組立品は通り越して、その親（型式など）まで上がる"""
         out, thr = {}, through.get(c, set())
@@ -346,14 +411,6 @@ def main():
         up(c, 1.0, 0)
         return out
 
-    def contained(a, c, depth=0):
-        """組立品 a の 1 個に、メッキ品 c が何個入っているか"""
-        if depth > 6:
-            return 0.0
-        n = 0.0
-        for ch, q in bom.get(a, {}).items():
-            n += q if ch == c else q * contained(ch, c, depth + 1)
-        return n
     products = {c for c, m in master.items() if m["plan_flag"] == "行う" and not m["banned"]
                 and c not in frames and c not in handles_all
                 and any(start <= p["d"] <= end for p in plans.get(c, []))}
@@ -370,6 +427,9 @@ def main():
             kind_of.setdefault(ch, k)
     for c in products:
         kind_of.setdefault(c, "product")
+        if c in ANSWER_PRODUCTS and not stocked(c):
+            for k, (per, pth) in stocked_parts(c).items():
+                kind_of.setdefault(k, "part")
 
     # ---- メッキ品(フレームFULL ASSYの子孫で名称に「ﾒｯｷ」)
     def find_plating(fc):
@@ -543,8 +603,13 @@ def main():
     for c in products:
         if c in out_items:
             m = master[c]
+            parts = [[c, 1, "product"]]
+            if c in ANSWER_PRODUCTS and not stocked(c):
+                sp = [[k, round(per, 4), "part"] for k, (per, _) in stocked_parts(c).items() if k in out_items]
+                if sp:
+                    parts = sp                            # 完成品に在庫が無い（組んで出す）ものは中の部品で見る（例 CA1 → CA フレーム）
             out_models[c] = {"name": m["name"], "grp": m["big"], "lt": 0, "stock": stock.get(m["name"]),
-                             "parts": [[c, 1, "product"]], "self": True}
+                             "parts": parts, "self": True}
 
     payload = {"asOf": today.isoformat(), "stockAsOf": stock_mtime, "dates": [d.isoformat() for d in DATES],
                "today": T, "items": out_items, "models": out_models}

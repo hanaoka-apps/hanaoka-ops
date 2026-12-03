@@ -35,14 +35,14 @@
     UDL15: 'UDL15', UDL25: 'UDL25', UDA35W: 'UDA35W', UDA50: 'UDA50', UDA80: 'UDA80', UDS50W: 'UDS50W', UDLV15: 'UDLV15', UDLV25: 'UDLV25', UDLV50: 'UDLV50'
   };
   /* 納期回答で、どの部品（フレーム・キャスター・ハンドル）も残しておく予備の数。引き当て表の数字は実数のまま */
-  var BUFFER = 10;
+  var BUFFER = 10, BUFFER_ALL = BUFFER;
   /* AB・GB・AST の付く型式：準備・組立に2週間かかる（2026/12/3 花岡専務）。
      ・引き当て：フレームは出荷日の2週間前から使う ・納期回答：部品がそろっても出荷まで10営業日（2週間） */
   var PREP_DAYS = 14, PREP_BIZ = 10;
   function isPrep(code) { var b = String(code || '').trim().split('/')[0].replace(/v27$/i, ''); return /(AB|GB|AST)$/.test(b); }
   function prepDate(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() - PREP_DAYS); }
   var LIFT_BUFFER = 0;     // リフト・レベラーの完組の予備（未決のため 0）
-  var KLAB = { frame: 'フレーム', handle: 'ハンドル', caster: 'キャスター', product: '完成品' };
+  var KLAB = { frame: 'フレーム', handle: 'ハンドル', caster: 'キャスター', product: '完成品', part: '部品' };
 
   /* ---------- 小さな道具 ---------- */
   function norm(s) {
@@ -555,6 +555,7 @@
   }
   function plPart(PL, code, per, kind, qty, cache) {
     var c = plCalc(PL, code, cache), need = qty * per, it = PL.items[code] || {};
+    var BUFFER = kind === 'part' ? 0 : BUFFER_ALL;    // ブレーキ部品などの構成部品は予備を取らない（2026-12-03）
     var avail = c ? c.atp[PL.today] : null;
     return { kind: kind, label: (KLAB[kind] || kind) + ' ' + (it.name || code), code: code, per: per, need: need,
              avail: avail, units: avail == null ? null : Math.floor(Math.max(0, avail) / per),
