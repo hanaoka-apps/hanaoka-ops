@@ -418,12 +418,16 @@ def main():
     # 生産計画が期間に無くても入れる（2026-12-03 尚さん指示：キャリエース・シャリエワゴン）
     ANSWER_PRODUCTS = ["CA1", "CA2", "CW-T2", "CW-T3", "CWH-T2", "CWH-T3"]
     # 完成品の在庫が先、足りない分は本体（中の在庫部品）で組む型式（2026-12-04 尚さん指示：PC90。本体の多くは輸入品で、入荷日が大事）
-    ALT_PRODUCTS = ["PC-90", "PC-90B", "PC-90/T", "PC-90B/T"]
+    #   OP/XA-PB：UXA シリーズのペダルブレーキ（2026-12-04 尚さん指示。ダンディX の UX*-LSC-PB 型式は見ない）
+    ALT_PRODUCTS = ["PC-90", "PC-90B", "PC-90/T", "PC-90B/T", "OP/XA-PB"]
     CONSUMABLE_WORDS = ("梱包", "シール", "スプレ", "アロンアルフ", "チュ-ブ", "チューブ", "ビニ", "ビ二")
 
     def alt_parts(c):
-        out = {}
-        for k, (per, _) in stocked_parts(c).items():
+        out, src = {}, c
+        if not bom.get(c):                                # 構成が無いときは、同じ名前の別コードの構成を使う（OP/XA-PB → OP/XAPB/T）
+            nm0 = master.get(c, {}).get("name", "")
+            src = next((x for x, mx in master.items() if x != c and mx["name"] == nm0 and bom.get(x)), c)
+        for k, (per, _) in stocked_parts(src).items():
             nm = master.get(k, {}).get("name", "")
             if not any(w in nm for w in CONSUMABLE_WORDS):
                 out[k] = per
