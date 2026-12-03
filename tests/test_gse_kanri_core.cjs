@@ -207,4 +207,11 @@ P3.rows.push(Object.assign({}, P3.rows[0], { proc: '新しい工程', added: tru
 const M3 = C.syncFromExcel(W, P3, {});
 assert.ok(M3.rows.some(r => r.proc === '新しい工程'));
 
+// 祝日（2027 年：春分の日 3/21 が日曜 → 3/22 振替）
+const H27 = C.jpHolidays(2027);
+['2027-01-01', '2027-01-11', '2027-02-11', '2027-02-23', '2027-03-21', '2027-03-22'].forEach(d => assert.ok(H27[d], d));
+assert.ok(C.jpHolidays(2026)['2026-11-03'] && C.jpHolidays(2026)['2026-11-23'] && C.jpHolidays(2026)['2026-09-22']);   // 2026/9/22 は国民の休日
+const OD = C.offDays([new Date(2026, 10, 7), new Date(2026, 10, 9), new Date(2026, 11, 28)], { '2026-12-28': 1 }, { '2026-11-07': 1 });
+assert.deepEqual(OD, [false, false, true]);
+
 console.log('ok gse_kanri_core');

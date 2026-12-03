@@ -513,6 +513,38 @@
     return ch;
   }
 
+  /* ---------- 国民の祝日（会社の予定表には祝日が入っていないため、計算で出す） ---------- */
+  function jpHolidays(y) {
+    var set = {}, add = function (m, d) { set[isoDay(new Date(y, m - 1, d))] = 1; };
+    var nthMon = function (m, n) { var d = new Date(y, m - 1, 1), first = (8 - d.getDay()) % 7 + 1; return first + (n - 1) * 7; };
+    [[1, 1], [2, 11], [2, 23], [4, 29], [5, 3], [5, 4], [5, 5], [8, 11], [11, 3], [11, 23]].forEach(function (x) { add(x[0], x[1]); });
+    add(1, nthMon(1, 2)); add(7, nthMon(7, 3)); add(9, nthMon(9, 3)); add(10, nthMon(10, 2));
+    var k = y - 1980;
+    add(3, Math.floor(20.8431 + 0.242194 * k - Math.floor(k / 4)));
+    add(9, Math.floor(23.2488 + 0.242194 * k - Math.floor(k / 4)));
+    var base = Object.keys(set).sort();
+    base.forEach(function (iso) {                                    // 振替休日：日曜の祝日 → 次の祝日でない日
+      var d = fromIso(iso); if (d.getDay() !== 0) return;
+      do { d = addDays(d, 1); } while (set[isoDay(d)]);
+      set[isoDay(d)] = 1;
+    });
+    base.forEach(function (iso) {                                    // 国民の休日：祝日にはさまれた平日
+      var d = addDays(fromIso(iso), 2);
+      if (set[isoDay(d)] && !set[isoDay(addDays(d, -1))] && addDays(d, -1).getDay() !== 0) set[isoDay(addDays(d, -1))] = 1;
+    });
+    return set;
+  }
+  /* 休みの日：土日・祝日・予定表の「休日」。予定表の「出社日・出勤日」は稼働日にする（土曜出勤） */
+  function offDays(dates, calOff, calWork) {
+    var hol = {};
+    dates.forEach(function (d) { var y = d.getFullYear(); if (!hol[y]) hol[y] = jpHolidays(y); });
+    return dates.map(function (d) {
+      var iso = isoDay(d);
+      if (calWork && calWork[iso]) return false;
+      return d.getDay() === 0 || d.getDay() === 6 || !!hol[d.getFullYear()][iso] || !!(calOff && calOff[iso]);
+    });
+  }
+
   /* ---------- 月次サマリ（Excel の月次サマリと同じ考え：完組の行＝完成台数） ---------- */
   function monthSummary(K, month, bi) {
     var nm = month.m === 12 ? { y: month.y + 1, m: 1 } : { y: month.y, m: month.m + 1 };
@@ -592,5 +624,5 @@
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
            baseIndex: baseIndex, rowCalc: rowCalc, delayStatus: delayStatus, autoRec: autoRec, actState: actState, staffByRow: staffByRow, fieldView: fieldView, hans: hans, clsRank: clsRank,
-           toJson: toJson, fromJson: fromJson, labelOf: labelOf, ateKey: ateKey, ateText: ateText, ateToJson: ateToJson, ateFromJson: ateFromJson, syncAte: syncAte, taskOptions: taskOptions, nextWorkIdx: nextWorkIdx, shiftPerson: shiftPerson, monthSummary: monthSummary, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
+           toJson: toJson, fromJson: fromJson, labelOf: labelOf, ateKey: ateKey, ateText: ateText, ateToJson: ateToJson, ateFromJson: ateFromJson, syncAte: syncAte, taskOptions: taskOptions, jpHolidays: jpHolidays, offDays: offDays, nextWorkIdx: nextWorkIdx, shiftPerson: shiftPerson, monthSummary: monthSummary, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
 });

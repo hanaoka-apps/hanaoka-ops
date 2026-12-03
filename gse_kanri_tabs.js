@@ -442,7 +442,7 @@ function applyHonban(K) {
 }
 
 /* ---------- 休日：会社の予定表（会社予定表と同じ）から ----------
-   土日と「休日」「祝」の予定を休みにする（灰色）。休みの日でも計画・実績は入れられる（土曜出勤など） */
+   土日・祝日（計算）・予定表の「休日」を休みにする（灰色）。予定表の「土曜出社日」は稼働日。休みの日でも計画・実績は入れられる */
 const COMPANY_CALENDAR_MAIL = 'company-calendar@hanaoka-corp.co.jp';
 const CAL_SCOPES = ['Calendars.Read', 'Calendars.Read.Shared'];
 async function loadHolidays(from, to) {
@@ -451,23 +451,26 @@ async function loadHolidays(from, to) {
   catch (e) { tk = (await pca.acquireTokenPopup({ scopes: CAL_SCOPES })).accessToken; }
   const iso = d => G.isoDay(d) + 'T00:00:00';
   let url = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(COMPANY_CALENDAR_MAIL)}/calendarView?startDateTime=${iso(from)}&endDateTime=${iso(G.addDays(to, 1))}&$select=subject,start,end,isAllDay&$top=200`;
-  const off = new Set();
+  const off = new Set(), work = new Set();
   while (url) {
     const r = await fetch(url, { headers: { Authorization: 'Bearer ' + tk, Prefer: 'outlook.timezone="Tokyo Standard Time"' } });
     if (!r.ok) throw new Error('会社の予定表を読めませんでした（HTTP ' + r.status + '）');
     const j = await r.json();
     (j.value || []).forEach(ev => {
-      if (!/休日|祝/.test(ev.subject || '')) return;
+      const sj = ev.subject || '', to = /出社日|出勤日|稼働日/.test(sj) ? work : /休日|祝|休業/.test(sj) ? off : null;
+      if (!to) return;
       let d = G.fromIso(ev.start.dateTime.slice(0, 10)); const e = G.fromIso(ev.end.dateTime.slice(0, 10));
-      do { off.add(G.isoDay(d)); d = G.addDays(d, 1); } while (d.getTime() < e.getTime());
+      do { to.add(G.isoDay(d)); d = G.addDays(d, 1); } while (d.getTime() < e.getTime());
     });
     url = j['@odata.nextLink'] || null;
   }
-  return off;
+  return { off, work };
 }
-function applyHolidays(K, set) {
-  if (!K || !set) return;
-  K.off = K.dates.map(d => d.getDay() === 0 || d.getDay() === 6 || set.has(G.isoDay(d)));
+/* 休み＝土日・祝日（計算）・予定表の「休日」。予定表の「土曜出社日」などは稼働日 */
+function applyHolidays(K, cal) {
+  if (!K) return;
+  const o = {}, w = {}; if (cal) { cal.off.forEach(x => { o[x] = 1; }); cal.work.forEach(x => { w[x] = 1; }); }
+  K.off = G.offDays(K.dates, o, w);
 }
 
 /* ---------- 管理表の中で当て込み（計画のマスから担当を選ぶ） ----------
