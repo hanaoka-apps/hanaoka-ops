@@ -171,4 +171,25 @@ const VS = C.fieldView(S, S.ate, 'A班', new Date(2026, 11, 1), 10);
 assert.equal(VS.dates.length, 10);
 assert.ok(VS.people[0].c1.some(x => x && x.qty != null));
 
+// ---- 当て込みを HTML で持つ・Excel から同期 ----
+const AJ = C.ateToJson(W.ate);
+assert.equal(AJ.cells['見本 太郎|2026-12-01|1'], 'TR-1 刻み（架空商事）#6');
+const A2 = C.ateFromJson(JSON.parse(JSON.stringify(AJ)));
+assert.equal(A2.people[0].t2[1].xlRow, 10);
+// HTML で 12/3 の 1 つ目に入れた（Excel は空）→ Excel が空のままなら残す
+A2.people[0].t1[2] = { text: 'TR-1 溶接（架空商事）', xlRow: 8 };
+const ed2 = { 'ate|見本 太郎|2026-12-03|1': { xl: '' } }, out2 = {};
+let sa = C.syncAte(W.ate, A2, ed2, out2);
+assert.equal(sa.people[0].t1[2].xlRow, 8);
+assert.ok(out2['ate|見本 太郎|2026-12-03|1']);
+// 候補：自分の班が先
+const opts = C.taskOptions(W, 'A班');
+assert.equal(opts[0].own, true);
+assert.ok(opts.every(o => !/メッキ/.test(o.text)));   // 外作は出ない
+// 月次サマリ（完組の行だけ数える）
+const WK = C.parseWorkbook(makeBook()); WK.rows[0].han = '完組班';
+const MS = C.monthSummary(WK, { y: 2026, m: 12 }, bi);
+assert.equal(MS.length, 1);
+assert.equal(MS[0].act, 6);
+
 console.log('ok gse_kanri_core');
