@@ -507,7 +507,8 @@
     if (!covered[x.frame] && FR.frames[x.frame]) { parts.unshift(framePart(FR, x.frame, x.per, qty, today, null)); covered[x.frame] = true; }
   });
     if (!parts.some(function (p) { return p.kind === 'frame'; })) notes.push('この型式のフレームが分かりません（注残にも FUJIN の型式の部品にも出てきません）');
-    if (!M) notes.push('FUJIN の型式の部品に無いので、ハンドル・キャスターは出せません（フレームだけで判断しています）');
+    var liftOnly = parts.length && parts.every(function (p) { return p.frame && LIFT_MODELS[p.frame]; });
+    if (!M && !liftOnly) notes.push('FUJIN の型式の部品に無いので、ハンドル・キャスターは出せません（フレームだけで判断しています）');
 
     /* まとめ */
     var units = null, neck = null, ready = null, ng = false, after = false;
@@ -534,7 +535,7 @@
   }
   function framePart(FR, fn, per, qty, today, code) {
     var x = frameInfo(FR, fn, today), need = qty * per, B = LIFT_MODELS[fn] ? LIFT_BUFFER : BUFFER;
-    return { kind: 'frame', label: 'フレーム ' + fn, frame: fn, code: code, per: per, need: need,
+    return { kind: 'frame', label: (LIFT_MODELS[fn] ? '完組 ' : 'フレーム ') + fn, frame: fn, code: code, per: per, need: need,
              avail: x.avail, units: x.avail == null ? null : Math.floor(Math.max(0, x.avail) / per),
              when: frameEarliest(FR, fn, need, today), whenBuf: frameEarliest(FR, fn, need + B, today),
              unitsBuf: x.avail == null ? null : Math.floor(Math.max(0, x.avail - B) / per), noStock: x.noStock, src: 'Excel', nextIn: frameNextIn(FR, fn, today),
