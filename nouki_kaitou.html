@@ -160,6 +160,9 @@
   .kg td.rec input{color:var(--navy);font-weight:800} .kg td.rec{box-shadow:inset 0 -3px 0 #4a7fd6} .kg td.over{background:var(--red-soft)!important;color:var(--red-ink)} .kg input.cap{width:44px;background:#fff;border:1px solid var(--line);border-radius:4px;text-align:right}
   .kg input{width:48px;border:none;background:transparent;font:inherit;font-size:12px;text-align:right;padding:2px 4px;color:var(--txt);font-variant-numeric:tabular-nums}
   .kg input:focus{outline:2px solid var(--navy);background:#fff}
+  .kg td.ec{min-width:56px;max-width:56px;padding:2px 4px;cursor:cell;font-variant-numeric:tabular-nums} .kg td.ec input{width:100%;padding:0;margin:0}
+  .kg td.ec.lk{color:#8a90a8;cursor:not-allowed;background:repeating-linear-gradient(135deg,transparent 0 5px,rgba(0,0,0,.035) 5px 7px)}
+  .kg td.ec.rec{color:var(--navy);font-weight:800} .kg td.ec.short{color:var(--red-ink);font-weight:700} .kg td.ec.bad{outline:2px solid var(--red)}
   .kg tr.ac td:not(.fx){background:#fffbe3}          /* 実績の行は Excel と同じく黄色（ここに入れる） */
   .kg tr.ac td.off:not(.fx){background:#ecebe0}
   .kg .off{background:#eceef4} .kg .tod{box-shadow:inset 2px 0 0 var(--orange),inset -2px 0 0 var(--orange)}
@@ -943,7 +946,7 @@ function gridHtml(K) {
       const st = k === 'a' ? NC.actState(K.dates[di], p[di], a[di], t) : '';
       const txt = v == null ? '' : v, rcl = k === 'p' && rc[di] ? ' rec' : '', tip = k === 'p' && rc[di] ? ` title="${v}台のうち挽回 ${rc[di]}"` : '';
       const lk = isLocked(k, K.dates[di]);
-      return `<td class="${dayCls(K.dates[di])}${st}${rcl}${key in S.edits ? ' chg' : ''}${lk ? ' lk' : ''}"${lk ? ` title="${k === 'p' ? '今日と過ぎた日の計画は変えられません（翌日以降の計画を直す）' : '過ぎた日の実績は変えられません（実績はその日の夜まで）'}"` : tip}><input inputmode="numeric" data-k="${key}" value="${txt}"${lk ? ' readonly tabindex="-1"' : ''}></td>`;
+      return `<td class="ec ${dayCls(K.dates[di])}${st}${rcl}${key in S.edits ? ' chg' : ''}${lk ? ' lk' : ''}"${lk ? ` title="${k === 'p' ? '今日と過ぎた日の計画は変えられません（翌日以降の計画を直す）' : '過ぎた日の実績は変えられません（実績はその日の夜まで）'}"` : tip} data-k="${key}"${lk ? ' data-lk="1"' : ''}>${txt}</td>`;
     };
     body += `<tr class="pl${ng}"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.note)}">${esc(r.proc)}${procInfoIcon(r)}</td><td class="fx f3">計画</td>` +
       `<td class="fx f4" id="ld-${ri}">${fmt(c.land)}</td><td class="fx f5" id="nx-${ri}">${c.next ? fmt(c.next) : ''}</td><td class="fx f6" id="rp-${ri}">${recCell(c)}</td>${ds.map((d, i) => cell('p', i)).join('')}</tr>`;
@@ -1227,6 +1230,17 @@ function isLocked(k, d) {
   const t0 = day0(S.today).getTime();
   return k === 'p' && d.getTime() <= t0;   // 計画だけ。実績は過ぎた日も直せる（12/2 花岡専務）
 }
+/* 表のマスは、押したときだけ入力欄にする（全部を入力欄にすると数万個になり、工場の切り替えなどが重くなるため） */
+function cellInput(td, focus) {
+  if (!td || td.dataset.lk) return null;
+  let inp = td.querySelector('input[data-k]'); if (inp) { if (focus) { inp.focus(); inp.select(); } return inp; }
+  inp = document.createElement('input'); inp.setAttribute('inputmode', 'numeric'); inp.dataset.k = td.dataset.k; inp.value = td.textContent.trim();
+  td.textContent = ''; td.appendChild(inp);
+  if (focus) { inp.focus(); inp.select(); }
+  return inp;
+}
+function cellText(inp) { const td = inp && inp.parentElement; if (td && td.classList.contains('ec')) td.textContent = inp.value; }
+const tdOf = key => document.querySelector(`#planBody td[data-k="${key}"]`);
 function onEdit(e) {
   if (e.target.dataset && e.target.dataset.cap != null) return onCap(e.target);
   const inp = e.target.closest('input[data-k]'); if (!inp || inp.readOnly) return;
@@ -1261,8 +1275,8 @@ function onEdit(e) {
   const { p, a } = krow(+ri), c = kcalc(+ri);
   $('ld-' + ri).textContent = fmt(c.land); $('nx-' + ri).textContent = c.next ? fmt(c.next) : ''; $('dl-' + ri).innerHTML = delayCell(c); if ($('rp-' + ri)) $('rp-' + ri).innerHTML = recCell(c);
   if ($('aheadBox')) $('aheadBox').innerHTML = aheadHtml(S.FR.kanri);
-  const actTd = document.querySelector(`input[data-k="${ri}:a:${di}"]`);
-  if (actTd) { const td = actTd.parentElement; td.classList.remove('miss', 'short'); const st = NC.actState(S.FR.kanri.dates[+di], p[+di], a[+di], S.today); if (st) td.classList.add(st); }
+  const actTd = tdOf(`${ri}:a:${di}`);
+  if (actTd) { const td = actTd; td.classList.remove('miss', 'short'); const st = NC.actState(S.FR.kanri.dates[+di], p[+di], a[+di], S.today); if (st) td.classList.add(st); }
   if (k === 'p' && (S.order === 'proc' || S.proc)) updProcTotal(r.proc, +di);
   updChg();
 }
@@ -1287,7 +1301,8 @@ $('result').onclick = e => {
 };
 $('facSeg').onclick = e => { const b = e.target.closest('[data-f]'); if (!b || b.dataset.f === S.fac) return;
   S.fac = b.dataset.f; S.grp = ''; S.proc = ''; try { localStorage.setItem('nouki.fac', S.fac); } catch (x) {}
-  renderGrpChips(); renderPlan(); };
+  document.querySelectorAll('#facSeg button').forEach(x => x.setAttribute('aria-pressed', x.dataset.f === S.fac));   // 押したことがすぐ分かるように、先にボタンだけ変える
+  setTimeout(() => { renderGrpChips(); renderPlan(); }, 0); };
 $('grpChips').onclick = e => { const b = e.target.closest('[data-g]'); if (b) { S.grp = b.dataset.g; renderPlan(); } };
 $('procChips').onclick = e => { const b = e.target.closest('[data-p]'); if (b) { S.proc = b.dataset.p; renderPlan(); } };
 $('orderSeg').onclick = e => { const b = e.target.closest('[data-o]'); if (b) { S.order = b.dataset.o; renderPlan(); } };
@@ -1295,6 +1310,7 @@ $('viewSeg').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { S
 $('workBtn').onclick = () => { S.view = 'work'; renderPlan(); };
 $('spanSeg').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { S.span = b.dataset.s; renderPlan(); } };
 $('planBody').addEventListener('input', onEdit);
+$('planBody').addEventListener('focusout', e => { const inp = e.target.closest && e.target.closest('td.ec input[data-k]'); if (inp) setTimeout(() => { if (document.activeElement !== inp) cellText(inp); }, 0); });
 $('planBody').addEventListener('change', e => {   // 入れ終わったら「0+100」のように挽回分が分かる形で見せる
   const inp = e.target.closest('input[data-k*=":p:"]'); if (!inp) return;
   const [ri, , di] = inp.dataset.k.split(':'), v = kval(+ri, 'p', +di), rc = krec(+ri, +di); inp.value = v == null ? '' : v;
@@ -1303,24 +1319,27 @@ $('planBody').addEventListener('change', e => {   // 入れ終わったら「0+1
 $('srcSeg').onclick = e => { const b = e.target.closest('[data-src]'); if (b && b.dataset.src !== S.src) { if (Object.keys(S.edits).length && !confirm('変えたマスは消えます。切り替えますか？')) return; setSrc(b.dataset.src); } };
 window.addEventListener('beforeunload', e => { if (S.src === 'html' && (Object.keys(S.edits).length || Object.keys(S.capEdits).length || Object.keys(S.cntEdits).length)) { e.preventDefault(); e.returnValue = ''; } });
 $('planBody').addEventListener('click', e => {
+  { const td = e.target.closest && e.target.closest('td.ec[data-k]'); if (td && !(SEL && SEL.b && (SEL.a.tr !== SEL.b.tr || SEL.a.di !== SEL.b.di))) cellInput(td, true); }
   const w = e.target.closest('[data-wk]'); if (w) { const v = +w.dataset.wk; S.wk = v === 0 ? 0 : (S.wk || 0) + v; renderPlan(); }
   if (e.target.closest('#printBtn')) printWork();
   if (e.target.closest('[data-v-back]')) { S.view = 'day'; renderPlan(); }
 });
 $('planBody').addEventListener('keydown', e => {
-  const inp = e.target.closest('input[data-k]'); if (!inp || !['Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  const inp = e.target.closest('input[data-k]'); if (!inp || !['Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.key)) return;
   const [ri, k, di] = inp.dataset.k.split(':');
   let nx;
-  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-    /* 横へ：文字の途中では文字の中を動く。端にいるとき（または全部選んでいるとき）だけ隣のマスへ（Excel と同じ感覚） */
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Tab') {
+    /* 横へ：文字の途中では文字の中を動く。端にいるとき（または全部選んでいるとき）だけ隣のマスへ（Excel と同じ感覚）。Tab は右、Shift＋Tab は左 */
+    const left = e.key === 'ArrowLeft' || (e.key === 'Tab' && e.shiftKey);
     const all = inp.selectionStart === 0 && inp.selectionEnd === inp.value.length;
-    if (!all && (e.key === 'ArrowLeft' ? inp.selectionStart > 0 : inp.selectionEnd < inp.value.length)) return;
-    nx = document.querySelector(`#planBody input[data-k="${ri}:${k}:${+di + (e.key === 'ArrowLeft' ? -1 : 1)}"]`);
+    if (e.key !== 'Tab' && !all && (left ? inp.selectionStart > 0 : inp.selectionEnd < inp.value.length)) return;
+    const st = left ? -1 : 1;
+    for (let j = +di + st; ; j += st) { const td = tdOf(`${ri}:${k}:${j}`); if (!td) break; if (!td.dataset.lk) { nx = td; break; } }
   } else {
-    const rows = [...document.querySelectorAll('#planBody input[data-k$=":' + di + '"]')];
-    nx = rows[rows.indexOf(inp) + (e.key === 'ArrowUp' ? -1 : 1)];
+    const rows = [...document.querySelectorAll('#planBody td[data-k$=":' + di + '"]')], st = e.key === 'ArrowUp' ? -1 : 1;
+    for (let j = rows.indexOf(inp.parentElement) + st; j >= 0 && j < rows.length; j += st) if (!rows[j].dataset.lk) { nx = rows[j]; break; }
   }
-  if (nx) { e.preventDefault(); nx.focus(); nx.select(); nx.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  if (nx) { e.preventDefault(); const ni = cellInput(nx, true); if (ni) ni.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
 });
 $('planCheck').onclick = e => $('allocBody').onclick(e);
 document.addEventListener('click', e => {
@@ -1395,7 +1414,7 @@ document.addEventListener('click', e => {
   else w.scrollLeft += v * th.offsetWidth;
 });
 let SEL = null;   // { a: {tr, di}, b: {tr, di} }
-function cellAt(el) { const td = el && el.closest && el.closest('.kg td'); const inp = td && td.querySelector('input[data-k]'); if (!inp) return null; const [ri, k, di] = inp.dataset.k.split(':'); return { tr: td.parentElement, ri: +ri, k, di: +di }; }
+function cellAt(el) { const td = el && el.closest && el.closest('.kg td[data-k]'); if (!td) return null; const [ri, k, di] = td.dataset.k.split(':'); return { tr: td.parentElement, ri: +ri, k, di: +di }; }
 function paintSel() {
   document.querySelectorAll('#planBody .kg td.sel').forEach(td => td.classList.remove('sel'));
   const box = $('selSum');
@@ -1404,9 +1423,9 @@ function paintSel() {
   const i1 = Math.min(trs.indexOf(SEL.a.tr), trs.indexOf(SEL.b.tr)), i2 = Math.max(trs.indexOf(SEL.a.tr), trs.indexOf(SEL.b.tr));
   const d1 = Math.min(SEL.a.di, SEL.b.di), d2 = Math.max(SEL.a.di, SEL.b.di);
   let ps = 0, as = 0, np = 0, na = 0;
-  trs.slice(i1, i2 + 1).forEach(tr => tr.querySelectorAll('input[data-k]').forEach(inp => {
-    const [ri, k, di] = inp.dataset.k.split(':'); if (+di < d1 || +di > d2) return;
-    inp.parentElement.classList.add('sel');
+  trs.slice(i1, i2 + 1).forEach(tr => tr.querySelectorAll('td[data-k]').forEach(td => {
+    const [ri, k, di] = td.dataset.k.split(':'); if (+di < d1 || +di > d2) return;
+    td.classList.add('sel');
     const v = kval(+ri, k, +di) || 0; if (k === 'p') { ps += v; np++; } else { as += v; na++; }
   }));
   const K = S.FR.kanri;
@@ -1435,9 +1454,9 @@ document.addEventListener('keydown', e => {
   const i1 = Math.min(trs.indexOf(SEL.a.tr), trs.indexOf(SEL.b.tr)), i2 = Math.max(trs.indexOf(SEL.a.tr), trs.indexOf(SEL.b.tr));
   if (i1 < 0 || i2 < 0) return;   // 表が作り直されて、選んだ行がもう無い
   const d1 = Math.min(SEL.a.di, SEL.b.di), d2 = Math.max(SEL.a.di, SEL.b.di);
-  const cells = []; trs.slice(i1, i2 + 1).forEach(tr => tr.querySelectorAll('input[data-k]').forEach(inp => { const di = +inp.dataset.k.split(':')[2]; if (di >= d1 && di <= d2 && !inp.readOnly && inp.value !== '') cells.push(inp); }));
+  const cells = []; trs.slice(i1, i2 + 1).forEach(tr => tr.querySelectorAll('td[data-k]').forEach(td => { const di = +td.dataset.k.split(':')[2]; if (di >= d1 && di <= d2 && !td.dataset.lk && td.textContent.trim() !== '') cells.push(td); }));
   e.preventDefault();
-  cells.forEach(inp => { inp.value = ''; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); });
+  cells.forEach(td => { const inp = cellInput(td, false); inp.value = ''; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); cellText(inp); });
   paintSel();
 });
 /* なぞりながら表の外に出たら、Excel のように表を動かす */
