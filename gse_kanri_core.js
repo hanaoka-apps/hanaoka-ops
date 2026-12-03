@@ -258,21 +258,18 @@
     };
   }
   /* 遅延の列に出す言葉（フレームの製造計画と同じ考え）
-     遅れ：明日以降の計画に足した挽回分（+）が遅れに足りているか。足していなくても受注数まで計画があれば「挽回○」
-     先行：明日以降の計画を減らした調整（−）が先行分に足りているか。受注数を超えていなければ「調整○」 */
+     遅れ：明日以降の計画に足した挽回分（+）が遅れに足りているか
+     先行：明日以降の計画を減らした調整（−）が先行分に足りているか */
   function delayStatus(delay, recPlus, recMinus, diff) {
+    /* 明日以降の計画に入れた挽回分（+）・調整分（−）が、遅れ・先行に足りているかだけを見る（フレームと同じ） */
     if (delay == null || delay === 0) return null;
     if (delay > 0) {
-      if (recPlus >= delay) return { ok: true, text: '挽回 ' + recPlus + ' ✓' };
-      if (recPlus > 0) return { ok: false, text: '挽回 ' + recPlus, rest: delay - recPlus };
-      if (diff != null && diff <= 0) return { ok: true, text: '挽回○' };
-      return { ok: false, text: '挽回なし', rest: diff != null ? Math.min(delay, diff) : delay };
+      if (recPlus >= delay) return { ok: true, text: '挽回✓' };
+      return { ok: false, text: recPlus > 0 ? '挽回' + recPlus : '挽回なし', rest: recPlus > 0 ? delay - recPlus : null };
     }
     var ah = -delay;
-    if (recMinus >= ah) return { ok: true, text: '調整 ' + recMinus + ' ✓' };
-    if (recMinus > 0) return { ok: false, text: '調整 ' + recMinus, rest: ah - recMinus };
-    if (diff != null && diff >= 0) return { ok: true, text: '調整○' };
-    return { ok: false, text: '調整なし', rest: diff != null ? Math.min(ah, -diff) : ah };
+    if (recMinus >= ah) return { ok: true, text: '調整✓' };
+    return { ok: false, text: recMinus > 0 ? '調整' + recMinus : '調整なし', rest: recMinus > 0 ? ah - recMinus : null };
   }
   /* 先の計画を直したときの挽回分・調整分（工場は普通に数字を入れるだけ）。
      遅れているときに増やした分は挽回分（+）、先行しているときに減らした分（消した分も）は調整分（−）として残す。
