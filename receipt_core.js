@@ -167,7 +167,7 @@
   R.toFields = function (rec) {
     var f = {
       Title: rec.number || R.PENDING_TITLE, OrderNo: R.orderNo(rec.orderNo), Atena: rec.atena, Proviso: rec.proviso,
-      Amount: Math.round(rec.amount), Tax: Math.round(rec.tax), IssueDate: DATE_NOON(rec.issueDate), PaidDate: DATE_NOON(rec.paidDate), IssuedBy: rec.issuedBy || '',
+      Amount: Math.round(rec.amount), Tax: Math.round(rec.tax), IssueDate: DATE_NOON(rec.issueDate), PaidDate: DATE_NOON(rec.paidDate), Office: rec.office || null, IssuedBy: rec.issuedBy || '',
       Status: rec.status || R.STATUS.issued, ReissueCount: rec.reissueCount || 0, Note: rec.note || '', Source: rec.source || ''
     };
     return f;
@@ -179,7 +179,7 @@
     var number = R.isNumber(f.Title) ? f.Title : R.numberOf(id, created ? R.yearJst(new Date(created)) : R.yearJst());   // 番号が付いていない行も、ID から同じ番号を出す
     return {
       id: id, number: number, numberPending: !R.isNumber(f.Title), orderNo: R.orderNo(f.OrderNo), atena: f.Atena || '', proviso: f.Proviso || '',
-      amount: Number(f.Amount) || 0, tax: Number(f.Tax) || 0, issueDate: String(f.IssueDate || '').slice(0, 10), paidDate: String(f.PaidDate || '').slice(0, 10), issuedBy: f.IssuedBy || '',
+      amount: Number(f.Amount) || 0, tax: Number(f.Tax) || 0, issueDate: String(f.IssueDate || '').slice(0, 10), paidDate: String(f.PaidDate || '').slice(0, 10), office: f.Office || '', issuedBy: f.IssuedBy || '',
       status: f.Status === R.STATUS.voided ? R.STATUS.voided : R.STATUS.issued, reissueCount: Number(f.ReissueCount) || 0, note: f.Note || '', source: f.Source || '', created: created
     };
   };
@@ -192,6 +192,23 @@
     var m = {}; (recs || []).forEach(function (r) { if (r.orderNo) (m[r.orderNo] = m[r.orderNo] || []).push(r); });
     Object.keys(m).forEach(function (k) { m[k] = R.sortNewest(m[k]); });
     return m;
+  };
+  /* ---------------------------------------------------------------- 一覧（全部の領収証）
+   * 探す言葉に使う文（番号・宛名・但し書き・注文番号・金額・日付・発行者・メモ）。全角半角・大文字小文字は同じに扱う */
+  function norm(s) { s = String(s == null ? '' : s); try { s = s.normalize('NFKC'); } catch (e) { /* そのまま */ } return s.toLowerCase(); }
+  R.recordText = function (r) {
+    r = r || {};
+    return norm([r.number, r.atena, r.proviso, r.orderNo, '#' + r.orderNo, r.amount, R.yen(r.amount), r.issueDate, R.jaDate(r.issueDate), r.paidDate, R.jaDate(r.paidDate), r.issuedBy, r.note, r.status, r.office].join(' '));
+  };
+  // 一覧に出す記録：新しい順。opts.includeVoid が true なら、取消も出す。q は空白で区切った言葉をすべて含むもの
+  R.filterRecords = function (recs, q, opts) {
+    opts = opts || {};
+    var words = norm(q).split(/[\s\u3000]+/).filter(Boolean);
+    return R.sortNewest((recs || []).filter(function (r) {
+      if (!opts.includeVoid && !R.isActive(r)) return false;
+      var t = R.recordText(r);
+      return words.every(function (w) { return t.indexOf(w) >= 0; });
+    }));
   };
   // 利用ログ・履歴（EC_Log）に書く文。番号だけ。宛名・金額・お客様名は入れない
   R.logDetail = function (rec, what) { return (rec && rec.number ? rec.number : '') + (what ? ' ' + what : ''); };

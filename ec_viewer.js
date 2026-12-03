@@ -219,6 +219,7 @@ function initReceipt() {
     ulog: n => ulog(P.page + '_' + n),
     onChange: redrawKeep
   });
+  RC.ready.then(ok => { const b = $('btn-rclist'); if (ok && b) { b.hidden = false; b.onclick = () => RC.openAll(); } });   // 記録を読める人にだけ、「領収証の一覧」のボタンを出す
 }
 function cardHtml(r, i) {
   const sh = r.shopify, st = r.stage;
