@@ -357,6 +357,10 @@ def main():
     products = {c for c, m in master.items() if m["plan_flag"] == "行う" and not m["banned"]
                 and c not in frames and c not in handles_all
                 and any(start <= p["d"] <= end for p in plans.get(c, []))}
+    # 納期回答に出す完成品（フレーム・台車の構成ではなく、FUJIN の完成品の在庫・計画・注残だけで答える型式）。
+    # 生産計画が期間に無くても入れる（2026-12-03 尚さん指示：キャリエース・シャリエワゴン）
+    ANSWER_PRODUCTS = ["CA1", "CA2", "CW-T2", "CW-T3", "CWH-T2", "CWH-T3"]
+    products |= {c for c in ANSWER_PRODUCTS if c in master and not master[c]["banned"]}
 
     kind_of = {}
     for c in frames:
