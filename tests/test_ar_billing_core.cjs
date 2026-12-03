@@ -379,6 +379,14 @@ assert.equal(A.baseOf({ '部門名': 'ｿﾘｭｰｼｮﾝ営業部', '売上�
   assert.equal(c.diff, 0, '8月 10,000 と 9月 5,000 を、15,000 の入金でまとめて解消');
 }
 
+// ---- 来月勘定（台帳用請求区分＝1）の売上に印を付ける ----
+{
+  const l = Object.assign(sale('N1', '20261030', 1000, 0), { '台帳用請求区分': '1' });
+  const c = A.build({ detail: [l, sale('N1', '20261031', 500, 0)], payments: [], customers: [cust('N1')], staff }, { asof: '2026-11-01', today: '2026-11-01' }).customers.N1;
+  assert.equal(c.unbilled.filter(x => x.nextMonth).length, 1);
+  assert.equal(c.unbilledNext, 1000);
+}
+
 // ---- CSV：引用符の中のカンマ・改行、BOM ----
 {
   const rows = A.toObjects('﻿"a","b"\r\n"1,2","x""y"\r\n"3","改\n行"\r\n');
