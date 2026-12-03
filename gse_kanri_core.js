@@ -349,7 +349,7 @@
                  order: r.order, before: r.before, spec: r.spec, inout: r.inout, staff: r.staff, memo: r.memo || '', target: r.target || null,
                  plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act) };
       }),
-      xlAt: meta && meta.xlAt || null, edited: meta && meta.edited || {},
+      xlAt: meta && meta.xlAt || null, edited: meta && meta.edited || {}, ate: ateToJson(K.ate),
       log: meta && meta.log || []
     };
   }
@@ -366,7 +366,7 @@
                spec: r.spec || '', inout: r.inout || '', staff: r.staff || '', memo: r.memo || '', target: r.target || null,
                plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
     });
-    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, month: js.month || null };
+    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, month: js.month || null, ate: ateFromJson(js.ate) };
   }
   /* ---------- Excel から同期（Excel と HTML を同時に使う間） ----------
      ・形（行・日付・受注数など）と数字は Excel に合わせる
@@ -381,7 +381,7 @@
   }
   function syncFromExcel(xl, prev, edited) {
     edited = edited || {};
-    var out = { dates: xl.dates, off: xl.off, month: xl.month, rows: [], kept: 0, recKept: 0, dropped: 0, edited: {} };
+    var out = { dates: xl.dates, off: xl.off, month: xl.month, rows: [], ate: null, kept: 0, recKept: 0, dropped: 0, edited: {} };
     var pIdx = {}, pIso = {};
     if (prev) {
       prev.dates.forEach(function (d, j) { pIso[isoDay(d)] = j; });
@@ -404,6 +404,7 @@
       });
       out.rows.push(n);
     });
+    out.ate = syncAte(xl.ate, prev && prev.ate, edited, out.edited);
     return out;
   }
   /* HTML で入れたマスを edited に記録する（Excel と同じ値に戻したら記録を消す） */
@@ -417,6 +418,88 @@
     if (cellText(r, j, k) === xv) delete edited[key];
     else if (!edited[key]) edited[key] = { at: at, by: by, xl: xv };
     else edited[key].at = at;
+  }
+
+  /* ---------- 当て込み（HTML で入れる） ----------
+     マスのキー：名前|日付|1（1つ目の仕事）・2（2つ目）。値は「機種 工程（会社）#計画の行番号」（Excel の当て込みと同じ書き方） */
+  function labelOf(r) { return r.model + ' ' + r.proc + '（' + r.co + '）#' + r.xlRow; }
+  function ateKey(name, iso, slot) { return name + '|' + iso + '|' + slot; }
+  function ateToJson(ate) {
+    if (!ate) return null;
+    var iso = ate.dates.map(isoDay), cells = {};
+    ate.people.forEach(function (p) {
+      [p.t1, p.t2].forEach(function (arr, k) {
+        arr.forEach(function (lb, j) { if (lb) cells[ateKey(p.name, iso[j], k + 1)] = lb.text + (lb.xlRow ? '#' + lb.xlRow : ''); });
+      });
+    });
+    return { from: iso[0], to: iso[iso.length - 1], people: ate.people.map(function (p) { return { name: p.name, han: p.han }; }), cells: cells };
+  }
+  function ateFromJson(a) {
+    if (!a || !a.from) return null;
+    var dates = [], d = fromIso(a.from), e = fromIso(a.to);
+    while (d.getTime() <= e.getTime()) { dates.push(d); d = addDays(d, 1); }
+    var iso = dates.map(isoDay), c = a.cells || {};
+    return { dates: dates, people: (a.people || []).map(function (p) {
+      return { name: p.name, han: p.han || '',
+               t1: iso.map(function (k) { return parseLabel(c[ateKey(p.name, k, 1)]); }),
+               t2: iso.map(function (k) { return parseLabel(c[ateKey(p.name, k, 2)]); }) };
+    }) };
+  }
+  function ateText(lb) { return lb ? lb.text + (lb.xlRow ? '#' + lb.xlRow : '') : ''; }
+  /* Excel の当て込みに合わせる。HTML で入れたマス（edited の 'ate|' の印）は、Excel 側のそのマスが変わっていなければ残す */
+  function syncAte(xa, pa, edited, outEdited) {
+    if (!xa) return pa || null;
+    var px = {};
+    if (pa) { var piso = pa.dates.map(isoDay); pa.people.forEach(function (p) { [p.t1, p.t2].forEach(function (arr, k) { arr.forEach(function (lb, j) { px[ateKey(p.name, piso[j], k + 1)] = ateText(lb); }); }); }); }
+    var iso = xa.dates.map(isoDay);
+    return { dates: xa.dates, people: xa.people.map(function (p) {
+      var o = { name: p.name, han: p.han, t1: p.t1.slice(), t2: p.t2.slice() };
+      [o.t1, o.t2].forEach(function (arr, k) {
+        arr.forEach(function (lb, j) {
+          var key = ateKey(p.name, iso[j], k + 1), e = edited && edited['ate|' + key];
+          if (!e) return;
+          if (ateText(lb) !== e.xl) return;                       // Excel 側で直された → Excel を正
+          arr[j] = parseLabel(px[key] || ''); outEdited['ate|' + key] = e;
+        });
+      });
+      return o;
+    }) };
+  }
+  /* 当て込みの候補：終わっていない・外作でない工程。その人の班の工程を先に、ほかの班はあと（応援用） */
+  function taskOptions(K, han) {
+    var list = K.rows.filter(function (r) { return r.proc && !/終了/.test(r.state) && !isOutside(r); }).map(function (r) {
+      return { label: labelOf(r), text: r.model + ' ' + r.proc + '（' + r.co + '）', xlRow: r.xlRow, han: r.han, own: norm(r.han) === norm(han) };
+    });
+    return list.sort(function (a, b) { return (b.own - a.own) || (hanRank(a.han) - hanRank(b.han)) || (a.xlRow - b.xlRow); });
+  }
+
+  /* ---------- 月次サマリ（Excel の月次サマリと同じ考え：完組の行＝完成台数） ---------- */
+  function monthSummary(K, month, bi) {
+    var nm = month.m === 12 ? { y: month.y + 1, m: 1 } : { y: month.y, m: month.m + 1 };
+    var fy = month.m >= 4 ? month.y : month.y - 1, groups = {}, order = [];
+    K.rows.forEach(function (r) {
+      if (/終了/.test(r.state) || !/完組/.test(r.han)) return;
+      var key = [r.co, r.model, r.spec].join('|');
+      var g = groups[key];
+      if (!g) { g = groups[key] = { co: r.co, model: r.model, spec: r.spec, order: r.order, target: r.target || {}, plan: 0, act: 0, nplan: 0, done: r.before || 0, months: [0,0,0,0,0,0,0,0,0,0,0,0] }; order.push(key); }
+      var c = rowCalc(r, K.dates, bi, month);
+      g.plan += c.mLand; g.act += c.mAct;
+      K.dates.forEach(function (d, j) {
+        var p = r.plan[j] || 0, a = r.act[j] || 0;
+        if (d.getFullYear() === nm.y && d.getMonth() + 1 === nm.m) g.nplan += p;
+        g.done += a;
+        var mi = (d.getFullYear() - fy) * 12 + d.getMonth() - 3;
+        if (mi >= 0 && mi < 12) g.months[mi] += p;
+      });
+    });
+    return order.map(function (k) {
+      var g = groups[k];
+      g.diff = g.act - g.plan;
+      g.tgt = g.target[ymKey(month.y, month.m)] || null;
+      g.ntgt = g.target[ymKey(nm.y, nm.m)] || null;
+      g.rest = g.order == null ? null : g.order - g.done;
+      return g;
+    });
   }
 
   /* ---------- 見本データ（架空。会社名・人の名前はすべて作りもの） ---------- */
@@ -463,5 +546,5 @@
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
            baseIndex: baseIndex, rowCalc: rowCalc, delayStatus: delayStatus, autoRec: autoRec, actState: actState, staffByRow: staffByRow, fieldView: fieldView, hans: hans, clsRank: clsRank,
-           toJson: toJson, fromJson: fromJson, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
+           toJson: toJson, fromJson: fromJson, labelOf: labelOf, ateKey: ateKey, ateText: ateText, ateToJson: ateToJson, ateFromJson: ateFromJson, syncAte: syncAte, taskOptions: taskOptions, monthSummary: monthSummary, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
 });
