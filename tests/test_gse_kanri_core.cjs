@@ -214,4 +214,20 @@ assert.ok(C.jpHolidays(2026)['2026-11-03'] && C.jpHolidays(2026)['2026-11-23'] &
 const OD = C.offDays([new Date(2026, 10, 7), new Date(2026, 10, 9), new Date(2026, 11, 28)], { '2026-12-28': 1 }, { '2026-11-07': 1 });
 assert.deepEqual(OD, [false, false, true]);
 
+// 今日の実績が入っていれば、累計計画は今日を実績で数える（今日の計画が残らない）
+const RT = C.parseWorkbook(makeBook()).rows[0];
+RT.act[3] = 1;                                            // 12/4（今日）に 1
+let ct = C.rowCalc(RT, W.dates, 2, null, 3);
+assert.equal(ct.cumPlan, 6 + 1);                          // 12/3 までの実績 6 ＋ 今日の実績 1（計画 3 ではなく）
+// 案件サマリ（完組の行）
+const WA = C.parseWorkbook(makeBook()); WA.rows[0].han = '完組班'; WA.anken = [{ co: '架空商事', model: 'TR-1', spec: '', order: 20 }, { co: '見本航空', model: 'X', spec: '', order: 5 }];
+const AS2 = C.ankenSummary(WA, 2026, new Date(2026, 11, 4), g => g.model === 'TR-1' ? new Date(2026, 11, 1) : null);
+assert.equal(AS2.length, 2);
+assert.equal(AS2[0].months[8], 6 + 3);                    // 12 月：実績 6 ＋ 12/4 の計画 3
+assert.equal(AS2[0].finish, null);                        // 受注 20 に届かない
+assert.equal(AS2[1].total, 0);
+// 日付を延ばす
+const WE = C.parseWorkbook(makeBook()); const nAdd = C.extendDates(WE, new Date(2026, 11, 10));
+assert.equal(nAdd, 4); assert.equal(WE.rows[0].plan.length, 10); assert.equal(WE.ate.people[0].t1.length, 10);
+
 console.log('ok gse_kanri_core');

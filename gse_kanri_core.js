@@ -229,7 +229,8 @@
       if (p != null) anyPlan = true;
       if (a != null) anyAct = true;
       if (a != null) cumAct += a;
-      if (j <= bi) {
+      /* 累計計画・月着地：今日の実績が入っていれば、今日は計画ではなく実績で数える（今日の計画が残って受注数を超えないように） */
+      if (j <= edge) {
         if (a != null) { cumPlan += a; if (inM) { mLand += a; } }
       } else if (p != null) { cumPlan += p; if (inM) mLand += p; }
       if (j <= edge) {
@@ -545,6 +546,58 @@
     });
   }
 
+  /* 表の日付を、その年度の次の年度末（3/31）まで延ばす（本番で年度をまたいで使うため） */
+  function extendDates(K, until) {
+    var last = K.dates[K.dates.length - 1], add = 0;
+    while (last.getTime() < until.getTime()) { last = addDays(last, 1); K.dates.push(last); K.off.push(last.getDay() === 0 || last.getDay() === 6); add++; }
+    if (!add) return 0;
+    K.rows.forEach(function (r) { for (var i = 0; i < add; i++) { r.plan.push(null); r.rec.push(null); r.act.push(null); } });
+    if (K.ate) {
+      var al = K.ate.dates[K.ate.dates.length - 1];
+      while (al.getTime() < until.getTime()) { al = addDays(al, 1); K.ate.dates.push(al); K.ate.people.forEach(function (p) { p.t1.push(null); p.t2.push(null); }); }
+    }
+    return add;
+  }
+  /* ---------- 案件サマリ：案件ごとに、何月に何台作るか（完組）。年度で締める。希望納期に間に合うか
+     月の数：今日の実績が入っていれば今日までは実績、そのあとは計画 */
+  function ankenSummary(K, fy, today, hope) {
+    var t0 = day0(today).getTime(), groups = {}, order = [];
+    var mk = function (a) { return { co: a.co, model: a.model, spec: a.spec, order: a.order, before: 0, prevFy: 0, months: [0,0,0,0,0,0,0,0,0,0,0,0], nextFy: 0, total: 0, finish: null, hope: null }; };
+    (K.anken || []).forEach(function (a) { var key = targetKey(a.co, a.model, a.spec); if (!groups[key]) { groups[key] = mk(a); order.push(key); } });
+    var bi = baseIndex(K.dates, today), ti = -1;
+    K.dates.forEach(function (d, j) { if (d.getTime() === t0) ti = j; });
+    K.rows.forEach(function (r) {
+      if (!/完組/.test(r.han)) return;
+      var key = targetKey(r.co, r.model, r.spec), g = groups[key];
+      if (!g) { g = groups[key] = mk(r); order.push(key); }
+      if (g.order == null) g.order = r.order;
+      g.before += r.before || 0; g.prevFy += r.before || 0;
+      var edge = ti >= 0 && r.act[ti] != null ? ti : bi;
+      K.dates.forEach(function (d, j) {
+        var v = j <= edge ? (r.act[j] || 0) : (r.plan[j] || 0); if (!v) return;
+        var mi = (d.getFullYear() - fy) * 12 + d.getMonth() - 3;
+        if (mi < 0) g.prevFy += v; else if (mi >= 12) g.nextFy += v; else g.months[mi] += v;
+        g.total += v;
+      });
+    });
+    return order.map(function (k) {
+      var g = groups[k];
+      g.total += g.before;
+      g.diff = g.order == null ? null : g.total - g.order;
+      /* 完成見込み：完組の累計が受注数に届く日 */
+      if (g.order != null) {
+        var cum = g.before, rows = K.rows.filter(function (r) { return /完組/.test(r.han) && targetKey(r.co, r.model, r.spec) === k; });
+        for (var j = 0; j < K.dates.length && cum < g.order; j++) {
+          rows.forEach(function (r) { var e2 = ti >= 0 && r.act[ti] != null ? ti : bi; cum += j <= e2 ? (r.act[j] || 0) : (r.plan[j] || 0); });
+          if (cum >= g.order) g.finish = K.dates[j];
+        }
+      }
+      g.hope = hope ? hope(g) : null;
+      if (g.hope && g.finish) g.late = Math.round((g.finish - g.hope) / 864e5);
+      return g;
+    });
+  }
+
   /* ---------- 月次サマリ（Excel の月次サマリと同じ考え：完組の行＝完成台数） ---------- */
   function monthSummary(K, month, bi) {
     var nm = month.m === 12 ? { y: month.y + 1, m: 1 } : { y: month.y, m: month.m + 1 };
@@ -624,5 +677,5 @@
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
            baseIndex: baseIndex, rowCalc: rowCalc, delayStatus: delayStatus, autoRec: autoRec, actState: actState, staffByRow: staffByRow, fieldView: fieldView, hans: hans, clsRank: clsRank,
-           toJson: toJson, fromJson: fromJson, labelOf: labelOf, ateKey: ateKey, ateText: ateText, ateToJson: ateToJson, ateFromJson: ateFromJson, syncAte: syncAte, taskOptions: taskOptions, jpHolidays: jpHolidays, offDays: offDays, nextWorkIdx: nextWorkIdx, shiftPerson: shiftPerson, monthSummary: monthSummary, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
+           toJson: toJson, fromJson: fromJson, labelOf: labelOf, ateKey: ateKey, ateText: ateText, ateToJson: ateToJson, ateFromJson: ateFromJson, syncAte: syncAte, taskOptions: taskOptions, extendDates: extendDates, ankenSummary: ankenSummary, jpHolidays: jpHolidays, offDays: offDays, nextWorkIdx: nextWorkIdx, shiftPerson: shiftPerson, monthSummary: monthSummary, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, markEdited: markEdited, sample: sample };
 });
