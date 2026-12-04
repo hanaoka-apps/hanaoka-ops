@@ -460,11 +460,11 @@ async function smDrive() {
 }
 async function loadAll() {
   if (Object.keys(S.edits).length && !confirm('保存していない入力があります。読み直すと消えます。よろしいですか？')) return;
-  S.sample = false; S.errs = []; S.today = new Date(); S.edits = {}; S.wb = null;
+  S.sample = false; S.errs = []; S.today = new Date(); S.edits = {}; S.wb = null; S.kjFail = false; S.tjFail = false;
   $('msg').textContent = '読み込み中…（Excel「GSEトレーラー_生産進捗」と保存ファイル）';
   await loadXlsxLib().catch(() => {});
   await Promise.all([
-    loadKj().catch(e => { S.kj = null; S.errs.push('HTML の保存ファイルを読めませんでした：' + e.message); }),
+    retry(loadKj).catch(e => { S.kj = null; S.kjFail = true; S.errs.push('HTML の保存ファイルを読めませんでした：' + e.message + '（通信の不具合のことが多いです。右上の「読み直す」を押してください。「Excel から作成」は押さないでください）'); }),
     loadTabs()
   ]);
   /* 本番（Excel をやめた）では Excel を読まない */
@@ -486,6 +486,12 @@ async function loadAll() {
   useData(); fillFilters(); render();
   if (S.src === 'html' && S.xl && S.kj && xlNewer() && !tooOld()) await syncExcel(true);
   if (S.src === 'html' && S.wb && S.tj && S.xlMeta && S.xlMeta.lastModifiedDateTime > (S.tj.js.xlAt || '')) await syncTabsBtn(true);
+}
+/* 通信の不具合（Failed to fetch など）は少し待って 2 回まで読み直す。ファイルがない（404）はそのまま */
+async function retry(fn) {
+  for (let i = 0; ; i++) {
+    try { return await fn(); } catch (e) { if (i >= 2 || /404/.test(e.message)) throw e; await new Promise(r => setTimeout(r, 1500 * (i + 1))); }
+  }
 }
 async function loadKj() {
   const d = await smDrive();
@@ -610,6 +616,7 @@ function updTrial() {
   document.querySelector('.subtabs button[data-tab=xltab]').hidden = !!S.honban;
   if (S.honban) t = `本番：HTML に直接入れて「保存」（保存先 SharedMasters の ${FILE}）。Excel は使いません。`;
   else if (!html) t = 'Excel の中身をそのまま表示しています（見るだけ。入力は Excel で）。HTML で入れるときは「HTML で入れる（試行）」に切り替えます。';
+  else if (!S.kj && S.kjFail) t = '<b class="err">HTML の保存ファイルを読めませんでした（通信の不具合など）。右上の「読み直す」を押してください。</b>';
   else if (!S.kj) t = 'HTML の保存ファイルがまだありません。「Excel から作成」で始めます。';
   else {
     const ne = Object.keys(S.kj.js.edited || {}).length;
@@ -622,7 +629,7 @@ function updTrial() {
   $('saveBtn').textContent = S.saving ? '保存中…' : '保存';
   $('undoBtn').hidden = !n;
   const fs = $('floatSave'); fs.classList.toggle('on', html && !!S.kj && n > 0); fs.textContent = S.saving ? '保存中…' : `💾 保存する（未保存 ${n}マス）`;
-  $('importBtn').hidden = !html || !S.xl || !!S.honban;
+  $('importBtn').hidden = !html || !S.xl || !!S.honban || (!S.kj && S.kjFail);
   $('importBtn').textContent = S.kj ? 'Excel から同期' : 'Excel から作成';
   $('importBtn').title = 'Excel の今の中身を HTML の保存ファイルに取り込む（HTML で入れたマスは残す）。ふだんは開いたとき・読み直したときに自動で行うので、押さなくてよい';
   $('importBtn').disabled = S.saving || n > 0;
@@ -652,7 +659,7 @@ function visibleCols(K) {
 }
 function renderKanri() {
   const K = S.K;
-  if (!K) { $('kgBody').innerHTML = `<div style="padding:16px;color:var(--sub)">${S.src === 'html' && !S.kj ? '上の「Excel から作成」を押すと、今の Excel の中身で始められます。' : '表示するデータがありません。'}</div>`; S.vis = []; return; }
+  if (!K) { $('kgBody').innerHTML = `<div style="padding:16px;color:var(--sub)">${S.src === 'html' && !S.kj && S.kjFail ? '保存ファイルを読めませんでした。右上の「読み直す」を押してください。' : S.src === 'html' && !S.kj ? '上の「Excel から作成」を押すと、今の Excel の中身で始められます。' : '表示するデータがありません。'}</div>`; S.vis = []; return; }
   const bi = G.baseIndex(K.dates, S.today), mo = month();
   const fCo = $('fCo').value, fHan = $('fHan').value, hideEnd = $('fEnded').checked, onlyLate = $('fLate').checked;
   S.bi = bi; S.mo = mo; S.cols = visibleCols(K); S.calc = {};
@@ -1045,7 +1052,7 @@ $('reloadBtn').onclick = () => S.sample ? startSample() : loadAll();
 window.addEventListener('beforeunload', e => { if (Object.keys(S.edits).length || Object.keys(S.ateEdits).length || Object.keys(S.tbEdits).length || Object.keys(S.rowEdits).length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
 <script src="gse_kanri_calc.js?v=20261203e"></script>
-<script src="gse_kanri_tabs.js?v=20261204e"></script>
+<script src="gse_kanri_tabs.js?v=20261204f"></script>
 <script>init();</script>
 </body>
 </html>

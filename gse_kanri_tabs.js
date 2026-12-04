@@ -186,9 +186,11 @@ async function loadTabs() {
   if (S.sample) return;
   const d = await smDrive();
   try {
-    const m = await gget(`/drives/${d}/root:/${TFILE}?$select=eTag,lastModifiedDateTime`);
-    S.tj = { etag: m.eTag, at: m.lastModifiedDateTime, js: await gget(`/drives/${d}/root:/${TFILE}:/content`) };
-  } catch (e) { if (/404/.test(e.message)) S.tj = null; else S.errs.push('マスタの保存ファイルを読めませんでした：' + e.message); }
+    await retry(async () => {
+      const m = await gget(`/drives/${d}/root:/${TFILE}?$select=eTag,lastModifiedDateTime`);
+      S.tj = { etag: m.eTag, at: m.lastModifiedDateTime, js: await gget(`/drives/${d}/root:/${TFILE}:/content`) };
+    });
+  } catch (e) { if (/404/.test(e.message)) S.tj = null; else { S.tjFail = true; S.errs.push('マスタの保存ファイルを読めませんでした：' + e.message + '（右上の「読み直す」を押してください）'); } }
 }
 async function putTabs(js, etag) {
   const d = await smDrive();
@@ -223,7 +225,7 @@ function renderTabs() {
   $('tbTitle').textContent = (TAB_VIEW.find(n => n[0] === name) || [0, name])[1];
   if (name === '案件サマリ') { renderAnkenSum(); return; }
   const edit = S.src === 'html' && !!S.tj && !S.sample;
-  $('tbSync').hidden = S.src !== 'html' || !S.wb || S.sample;
+  $('tbSync').hidden = S.src !== 'html' || !S.wb || S.sample || (!S.tj && S.tjFail);
   $('tbSync').textContent = S.tj ? 'Excel から同期' : 'Excel から作成';
   $('tbSave').hidden = !edit; $('tbSave').disabled = !Object.keys(S.tbEdits).length;
   $('tbInfo').textContent = S.src !== 'html' ? 'Excel の中身を表示しています（見るだけ）。' : !S.tj ? '「Excel から作成」で始めます（保存先 SharedMasters の gse_tabs.json）。' : `保存先 SharedMasters の ${TFILE}${S.tj.at ? '（最後の保存 ' + new Date(S.tj.at).toLocaleString('ja-JP') + '）' : ''}。灰色の欄は Excel の計算結果（ここでは変えられない）。`;
