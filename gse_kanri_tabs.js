@@ -274,14 +274,15 @@ function fCell(name, sh, js, a, edit, o) {
   if (o.show) { const s2 = sh.cells[o.show]; txt = s2 && s2.f && S.src === 'html' ? tabCellValue(name, o.show, s2).t : (s2 ? s2.t : ''); }
   const chg = S.tbEdits[name + '!' + a] ? ' chgd' : '', hin = js.edited && js.edited[name + '!' + a] ? ' hin' : '';
   const cls = (f ? 'fm' : (edit ? 'ed' : '')) + chg + hin + st + (o.num ? ' num' : '') + (o.cls ? ' ' + o.cls : '');
-  return `<td class="${cls}" data-a="${a}"${o.tip ? ` title="${esc(o.tip)}"` : ''}>${esc(txt)}</td>`;
+  const tip = o.tip || (String(txt).length > 8 ? txt : '');
+  return `<td class="${cls}" data-a="${a}"${tip ? ` title="${esc(tip)}"` : ''}>${esc(txt)}</td>`;
 }
 function fLastRow(sh, col, from) { let n = from - 1; Object.keys(sh.cells).forEach(a => { const p = XLSX.utils.decode_cell(a); if (XLSX.utils.encode_col(p.c) === col && p.r + 1 >= from && sh.cells[a].t !== '') n = Math.max(n, p.r + 1); }); return n; }
 const FORM_VIEW = {
   '案件マスタ'(sh, js, edit, name) {
     const R = XLSX.utils.decode_range(sh.ref), last = Math.min(fLastRow(sh, 'A', 5) + 5, R.e.r + 1);
     const IN = [['A', '会社名', 110], ['B', '機種・商品', 110], ['C', '仕様', 70], ['D', '受注数', 60, 1], ['E', '希望納期', 90], ['F', '備考', 140]];
-    const CALC = [['H', '完成数', 60, 1], ['I', '受注残', 60, 1], ['J', '判定', 170]];
+    const CALC = [['H', '完成数', 60, 1], ['I', '受注残', 60, 1], ['J', '判定', 190]];
     const LINK = [['G', '管理表での名前', 120], ['K', '販売計画の客先', 100], ['L', '販売計画の製品', 110]];
     const mon = []; for (let c = XLSX.utils.decode_col('Y'); c <= XLSX.utils.decode_col('AJ'); c++) {
       const man = XLSX.utils.encode_col(c), show = XLSX.utils.encode_col(c + 12), hd = sh.cells[man + '4'];
@@ -289,7 +290,8 @@ const FORM_VIEW = {
       mon.push([man, d ? (d.getMonth() + 1) + '月' : man, show]);
     }
     const hd = l => l.map(c => `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('');
-    let h = `<table class="kg xt tb fv"><thead><tr><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g gc" colspan="${CALC.length}">計算</th><th class="g" colspan="${LINK.length}">管理表・販売計画とのひも付け</th><th class="g gm" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th></tr>
+    const cg = '<colgroup>' + [...IN, ...CALC, ...LINK].map(c => `<col style="width:${c[2]}px">`).join('') + mon.map(() => '<col style="width:46px">').join('') + '</colgroup>';
+    let h = `<table class="kg xt tb mf">${cg}<thead><tr><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g gc" colspan="${CALC.length}">計算</th><th class="g" colspan="${LINK.length}">管理表・販売計画とのひも付け</th><th class="g gm" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th></tr>
       <tr>${hd(IN)}${hd(CALC)}${hd(LINK)}${mon.map(m => `<th style="min-width:44px">${m[1]}</th>`).join('')}</tr></thead><tbody>`;
     for (let r = 5; r <= last; r++) {
       h += '<tr>' + IN.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + CALC.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + LINK.map(c => fCell(name, sh, js, c[0] + r, edit)).join('');
@@ -301,9 +303,9 @@ const FORM_VIEW = {
     const R = XLSX.utils.decode_range(sh.ref), last = Math.min(fLastRow(sh, 'A', 2) + 5, R.e.r + 1), lastH = fLastRow(sh, 'H', 2);
     const P = [['A', '氏名', 90], ['B', '所属班', 90], ['C', '在籍開始', 85], ['D', '在籍終了', 85], ['E', '区分', 60], ['F', '備考', 140]];
     const H = [['H', '班', 90], ['I', '必要人員', 60, 1], ['J', '今の人数', 60, 1], ['K', '過不足', 55, 1], ['L', '募集状況', 130], ['M', 'うち派遣', 60, 1]];
-    const tb = (cols, from, to) => `<table class="kg xt tb fv"><thead><tr>${cols.map(c => `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('')}</tr></thead><tbody>` +
+    const tb = (cols, from, to) => `<table class="kg xt tb mf"><colgroup>${cols.map(c => `<col style="width:${c[2]}px">`).join('')}</colgroup><thead><tr>${cols.map(c => `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('')}</tr></thead><tbody>` +
       Array.from({ length: to - from + 1 }, (_, i) => '<tr>' + cols.map(c => fCell(name, sh, js, c[0] + (from + i), edit, { num: c[3] })).join('') + '</tr>').join('') + '</tbody></table>';
-    return `<div style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap"><div><b class="fvT">人</b>${tb(P, 2, last)}<div class="sub" style="padding:6px 2px">下の空いている行に入れると人が増えます。やめた人は「在籍終了」に日付。</div></div><div><b class="fvT">班ごとの人数</b>${tb(H, 2, Math.max(lastH, 2))}</div></div>`;
+    return `<div style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap"><div><b class="mfT">人</b>${tb(P, 2, last)}<div class="sub" style="padding:6px 2px">下の空いている行に入れると人が増えます。やめた人は「在籍終了」に日付。</div></div><div><b class="mfT">班ごとの人数</b>${tb(H, 2, Math.max(lastH, 2))}</div></div>`;
   }
 };
 document.addEventListener('dblclick', e => {
