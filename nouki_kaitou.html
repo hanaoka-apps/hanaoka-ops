@@ -308,7 +308,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261204b"></script>
+<script src="nouki_kaitou_core.js?v=20261204c"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -1056,7 +1056,7 @@ function gridHtml(K) {
     <div class="scrollbar"><button class="btn ghost" data-sc="-7">◀ 1週</button><input type="range" class="kgr" min="0" max="1000" value="0" aria-label="左右に動かす"><button class="btn ghost" data-sc="7">1週 ▶</button><button class="btn ghost" data-sc="0">今日へ</button><span class="kghint">表の右下をドラッグすると縦に大きくできます</span></div>
     <div class="kgwrap" style="margin-top:8px"><table class="kg${S.fac === '3' ? ' fac3' : ''}"><thead>${head}</thead><tbody>${body || '<tr><td class="c">この品目の行がありません</td></tr>'}</tbody></table></div>
     <div class="legend"><span><i style="background:var(--red-soft)"></i>計画があるのに実績が未入力（昨日まで）</span><span><i style="background:#eceef4"></i>休み（会社カレンダー）</span><span><i style="background:var(--orange)"></i>今日</span><span><i style="background:var(--cyan-soft)"></i>ここで変えたマス（保存されない）</span>
-    <span>マスをなぞると、その範囲の計画・実績の合計が下に出る。</span><span>着地＝今月の昨日までの実績＋今日からの計画。遅延＝昨日までの実績−計画（表の始めから。遅れは作り終わるまで出る）。計画の行の右端＝挽回計画が遅れに足りているか（＋余り／−不足）</span></div></div>`;
+    <span>マスをなぞると、その範囲の計画・実績の合計が下に出る（Ctrl を押しながらなぞると、離れたマスも足せる）。</span><span>着地＝今月の昨日までの実績＋今日からの計画。遅延＝昨日までの実績−計画（表の始めから。遅れは作り終わるまで出る）。計画の行の右端＝挽回計画が遅れに足りているか（＋余り／−不足）</span></div></div>`;
 }
 /* 工程の合計の行（並び：工程ごと）。空いている日（出勤日で 0）は黄色、多い日（1日平均の1.5倍超）は赤 */
 function procDayTotals(K, proc) {
@@ -1430,7 +1430,7 @@ $('srcSeg').onclick = e => { const b = e.target.closest('[data-src]'); if (b && 
 window.addEventListener('beforeunload', e => { if (S.src === 'html' && (Object.keys(S.edits).length || Object.keys(S.capEdits).length || Object.keys(S.cntEdits).length)) { e.preventDefault(); e.returnValue = ''; } });
 $('planBody').addEventListener('click', e => {
   { const b = e.target.closest && e.target.closest('[data-pi]'); if (b) { e.preventDefault(); const [it, ...pr] = b.dataset.pi.split('|'); showProcInfo(it, pr.join('|')); return; } }
-  { const td = e.target.closest && e.target.closest('td.ec[data-k]'); if (td && !(SEL && SEL.b && (SEL.a.tr !== SEL.b.tr || SEL.a.di !== SEL.b.di))) cellInput(td, true); }
+  { const td = e.target.closest && e.target.closest('td.ec[data-k]'); if (td && !selMulti() && !e.ctrlKey && !e.metaKey) cellInput(td, true); }
   const w = e.target.closest('[data-wk]'); if (w) { const v = +w.dataset.wk; S.wk = v === 0 ? 0 : (S.wk || 0) + v; renderPlan(); }
   if (e.target.closest('#printBtn')) printWork();
   if (e.target.closest('[data-v-back]')) { S.view = 'day'; renderPlan(); }
@@ -1453,8 +1453,20 @@ $('planBody').addEventListener('keydown', e => {
     const rows = [...document.querySelectorAll('#planBody td[data-k$=":' + di + '"]')], st = e.key === 'ArrowUp' ? -1 : 1;
     for (let j = rows.indexOf(inp.parentElement) + st; j >= 0 && j < rows.length; j += st) if (!rows[j].dataset.lk) { nx = rows[j]; break; }
   }
-  if (nx) { e.preventDefault(); const ni = cellInput(nx, true); if (ni) ni.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  if (nx) { e.preventDefault(); const ni = cellInput(nx, true); if (ni) revealCell(nx); }
 });
+/* マスが見えるように表を動かす。左の固定の列（品目・工程…）と上の見出しの下には入れない */
+function revealCell(td) {
+  const w = td.closest('.kgwrap'); if (!w) return;
+  const r = w.getBoundingClientRect(), c = td.getBoundingClientRect(), fx = r.left + fxRight(w);
+  if (c.left < fx) w.scrollLeft -= fx - c.left + 4;
+  else if (c.right > r.right - 18) w.scrollLeft += c.right - (r.right - 18) + 4;
+  const th = w.querySelector('thead'), top = th ? th.getBoundingClientRect().bottom : r.top;
+  if (w.scrollHeight > w.clientHeight) {
+    if (c.top < top) w.scrollTop -= top - c.top + 4;
+    else if (c.bottom > r.bottom - 18) w.scrollTop += c.bottom - (r.bottom - 18) + 4;
+  } else td.scrollIntoView({ block: 'nearest' });
+}
 $('planCheck').onclick = e => $('allocBody').onclick(e);
 document.addEventListener('click', e => {
   if (e.target.closest && e.target.closest('[data-save]')) saveKanri();
@@ -1540,26 +1552,44 @@ document.addEventListener('click', e => {
   if (v === 0) { const t = w.querySelector('thead th.tod'); if (t) w.scrollLeft = Math.max(0, w.scrollLeft + t.getBoundingClientRect().left - w.getBoundingClientRect().left - fxRight(w) - 4); }
   else w.scrollLeft += v * th.offsetWidth;
 });
-let SEL = null;   // { a: {tr, di}, b: {tr, di} }
+let SEL = null;   // { a: {tr, di}, b: {tr, di}, prev: [{a, b}] }。prev＝Ctrl を押しながら前に選んだ範囲
+const selRanges = () => SEL && SEL.b ? (SEL.prev || []).concat([{ a: SEL.a, b: SEL.b }]) : [];
+const selMulti = () => !!(SEL && SEL.b && ((SEL.prev && SEL.prev.length) || SEL.a.tr !== SEL.b.tr || SEL.a.di !== SEL.b.di));
+/* 選んだマス（いくつかの範囲。重なりは1回だけ） */
+function selCells() {
+  const trs = [...document.querySelectorAll('#planBody .kg tbody tr')], out = new Set();
+  selRanges().forEach(g => {
+    const i1 = Math.min(trs.indexOf(g.a.tr), trs.indexOf(g.b.tr)), i2 = Math.max(trs.indexOf(g.a.tr), trs.indexOf(g.b.tr));
+    if (i1 < 0) return;   // 表が作り直されて、選んだ行がもう無い
+    const d1 = Math.min(g.a.di, g.b.di), d2 = Math.max(g.a.di, g.b.di);
+    trs.slice(i1, i2 + 1).forEach(tr => tr.querySelectorAll('td[data-k]').forEach(td => { const di = +td.dataset.k.split(':')[2]; if (di >= d1 && di <= d2) out.add(td); }));
+  });
+  return [...out];
+}
 function cellAt(el) { const td = el && el.closest && el.closest('.kg td[data-k]'); if (!td) return null; const [ri, k, di] = td.dataset.k.split(':'); return { tr: td.parentElement, ri: +ri, k, di: +di }; }
 function paintSel() {
   document.querySelectorAll('#planBody .kg td.sel').forEach(td => td.classList.remove('sel'));
   const box = $('selSum');
-  if (!SEL || !SEL.b || (SEL.a.tr === SEL.b.tr && SEL.a.di === SEL.b.di)) { box.style.display = 'none'; return; }
-  const trs = [...document.querySelectorAll('#planBody .kg tbody tr')];
-  const i1 = Math.min(trs.indexOf(SEL.a.tr), trs.indexOf(SEL.b.tr)), i2 = Math.max(trs.indexOf(SEL.a.tr), trs.indexOf(SEL.b.tr));
-  const d1 = Math.min(SEL.a.di, SEL.b.di), d2 = Math.max(SEL.a.di, SEL.b.di);
-  let ps = 0, as = 0, np = 0, na = 0;
-  trs.slice(i1, i2 + 1).forEach(tr => tr.querySelectorAll('td[data-k]').forEach(td => {
-    const [ri, k, di] = td.dataset.k.split(':'); if (+di < d1 || +di > d2) return;
-    td.classList.add('sel');
+  if (!selMulti()) { box.style.display = 'none'; return; }
+  let ps = 0, as = 0, np = 0, na = 0, d1 = Infinity, d2 = -Infinity;
+  selCells().forEach(td => {
+    const [ri, k, di] = td.dataset.k.split(':');
+    td.classList.add('sel'); d1 = Math.min(d1, +di); d2 = Math.max(d2, +di);
     const v = kval(+ri, k, +di) || 0; if (k === 'p') { ps += v; np++; } else { as += v; na++; }
-  }));
-  const K = S.FR.kanri;
-  box.innerHTML = `${mdS(K.dates[d1])}〜${mdS(K.dates[d2])}　${np ? `計画 合計 <b>${fmt(ps)}</b>` : ''}${np && na ? '　／　' : ''}${na ? `実績 合計 <b>${fmt(as)}</b>` : ''}${np && na ? `　（差 ${fmt(as - ps)}）` : ''}　<button class="linkbtn" style="color:#fff;background:transparent;border:1px solid rgba(255,255,255,.5);padding:0 8px" title="合計を閉じる" onclick="SEL=null;paintSel()">×</button>`;
+  });
+  if (d1 === Infinity) { box.style.display = 'none'; return; }
+  const K = S.FR.kanri, nr = selRanges().length;
+  box.innerHTML = `${nr > 1 ? `${nr}か所　` : ''}${mdS(K.dates[d1])}〜${mdS(K.dates[d2])}　${np ? `計画 合計 <b>${fmt(ps)}</b>` : ''}${np && na ? '　／　' : ''}${na ? `実績 合計 <b>${fmt(as)}</b>` : ''}${np && na ? `　（差 ${fmt(as - ps)}）` : ''}　<button class="linkbtn" style="color:#fff;background:transparent;border:1px solid rgba(255,255,255,.5);padding:0 8px" title="合計を閉じる" onclick="SEL=null;paintSel()">×</button>`;
   box.style.display = 'block';
 }
-$('planBody').addEventListener('mousedown', e => { const c = cellAt(e.target); if (!c || e.button !== 0) return; SEL = { a: c, b: c, drag: true }; paintSel(); });
+$('planBody').addEventListener('mousedown', e => {
+  const c = cellAt(e.target); if (!c || e.button !== 0) return;
+  if ((e.ctrlKey || e.metaKey) && SEL && SEL.b) {   // Ctrl（Mac は ⌘）を押しながら：今までの範囲を残して、別の範囲を足す
+    e.preventDefault(); if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    SEL = { a: c, b: c, drag: true, prev: selRanges() };
+  } else SEL = { a: c, b: c, drag: true, prev: [] };
+  paintSel();
+});
 $('planBody').addEventListener('mouseover', e => {
   if (!SEL || !SEL.drag) return; const c = cellAt(e.target); if (!c) return;
   if (c.tr !== SEL.b.tr || c.di !== SEL.b.di) { SEL.b = c; if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); window.getSelection && window.getSelection().removeAllRanges(); paintSel(); }
@@ -1576,12 +1606,8 @@ document.addEventListener('mouseup', () => {
 document.addEventListener('keydown', e => {
   if (e.key !== 'Delete' && e.key !== 'Backspace') return;
   const ae = document.activeElement; if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
-  if (!SEL || !SEL.b || (SEL.a.tr === SEL.b.tr && SEL.a.di === SEL.b.di) || $('tab-plan').hidden) return;
-  const trs = [...document.querySelectorAll('#planBody .kg tbody tr')];
-  const i1 = Math.min(trs.indexOf(SEL.a.tr), trs.indexOf(SEL.b.tr)), i2 = Math.max(trs.indexOf(SEL.a.tr), trs.indexOf(SEL.b.tr));
-  if (i1 < 0 || i2 < 0) return;   // 表が作り直されて、選んだ行がもう無い
-  const d1 = Math.min(SEL.a.di, SEL.b.di), d2 = Math.max(SEL.a.di, SEL.b.di);
-  const cells = []; trs.slice(i1, i2 + 1).forEach(tr => tr.querySelectorAll('td[data-k]').forEach(td => { const di = +td.dataset.k.split(':')[2]; if (di >= d1 && di <= d2 && !td.dataset.lk && td.textContent.trim() !== '') cells.push(td); }));
+  if (!selMulti() || $('tab-plan').hidden) return;
+  const cells = selCells().filter(td => !td.dataset.lk && td.textContent.trim() !== '');
   e.preventDefault();
   cells.forEach(td => { const inp = cellInput(td, false); inp.value = ''; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); cellText(inp); });
   paintSel();
@@ -1590,15 +1616,17 @@ document.addEventListener('keydown', e => {
 const DRAG = { x: 0, y: 0, t: 0 };
 document.addEventListener('mousemove', e => {
   DRAG.x = e.clientX; DRAG.y = e.clientY;
-  if (SEL && SEL.drag && !DRAG.t) DRAG.t = setInterval(dragScroll, 40);
+  if (SEL && SEL.drag && !DRAG.t) DRAG.t = setInterval(dragScroll, 80);
 });
 function dragScroll() {
   if (!SEL || !SEL.drag) { clearInterval(DRAG.t); DRAG.t = 0; return; }
   const w = document.querySelector('#planBody .kgwrap'); if (!w) return;
-  const r = w.getBoundingClientRect(), left = r.left + fxRight(w), step = 24;
+  const r = w.getBoundingClientRect(), left = r.left + fxRight(w);
+  /* 速さ：枠の近くはゆっくり（1回 6px）、遠くへ出すほど少し速く（最大 24px）。前は 40ms ごとに 24px で速すぎた（2026/12/4 花岡専務） */
+  const sp = over => Math.min(24, 6 + Math.max(0, over) * 0.25);
   let dx = 0, dy = 0;
-  if (DRAG.x > r.right - 30) dx = step; else if (DRAG.x < left + 20) dx = -step;
-  if (DRAG.y > r.bottom - 20) dy = step; else if (DRAG.y < r.top + 70) dy = -step;
+  if (DRAG.x > r.right - 30) dx = sp(DRAG.x - (r.right - 30)); else if (DRAG.x < left + 20) dx = -sp(left + 20 - DRAG.x);
+  if (DRAG.y > r.bottom - 20) dy = sp(DRAG.y - (r.bottom - 20)); else if (DRAG.y < r.top + 70) dy = -sp(r.top + 70 - DRAG.y);
   if (!dx && !dy) return;
   if (dx) { w._user = true; w.scrollLeft += dx; }
   if (dy) { if (w.scrollHeight > w.clientHeight) w.scrollTop += dy; else window.scrollBy(0, dy); }
