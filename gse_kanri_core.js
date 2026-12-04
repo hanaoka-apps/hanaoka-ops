@@ -39,6 +39,16 @@
   function sortByHan(rows, idx) {
     return idx.slice().sort(function (a, b) { return hanRank(rows[a].han) - hanRank(rows[b].han) || a - b; });
   }
+  /* 会社名・機種ごとにまとめる。まとまりの順は Excel で最初に出てくる順、中の工程は Excel と同じ順（HTML で足した工程はそのまとまりの最後） */
+  /* ord＝HTML で並べ替えた順（{ 会社|機種: [行の印, …] }）。並べ替えた機種はその順、ほかは Excel の順 */
+  function modelKey(r) { return norm(r.co) + '|' + norm(r.model); }
+  function sortByModel(rows, idx, ord) {
+    var first = {};
+    rows.forEach(function (r, i) { var k = modelKey(r); if (!(k in first)) first[k] = i; });
+    var g = function (i) { return first[modelKey(rows[i])]; };
+    var p = function (i) { var l = ord && ord[modelKey(rows[i])]; var n = l ? l.indexOf(rowKey(rows[i])) : -1; return n >= 0 ? n : 1e6 + i; };
+    return idx.slice().sort(function (a, b) { return g(a) - g(b) || p(a) - p(b) || a - b; });
+  }
   /* その日までの実績の合計（累計実績の行） */
   function cumActs(r) {
     var out = [], s = 0;
@@ -354,7 +364,7 @@
     return {
       kind: 'gse_kanri', version: 1, savedAt: meta && meta.savedAt || null, savedBy: meta && meta.savedBy || null,
       from: iso[0], to: iso[iso.length - 1],
-      off: iso.filter(function (x, i) { return K.off[i]; }), offOv: K.offOv || undefined, month: K.month || null, anken: K.anken || null,
+      off: iso.filter(function (x, i) { return K.off[i]; }), offOv: K.offOv || undefined, rowOrd: K.rowOrd || undefined, month: K.month || null, anken: K.anken || null,
       rows: K.rows.map(function (r) {
         return { xlRow: r.xlRow, co: r.co, model: r.model, han: r.han, proc: r.proc, cls: r.cls, state: r.state,
                  order: r.order, before: r.before, spec: r.spec, inout: r.inout, staff: r.staff, memo: r.memo || '', target: r.target || null,
@@ -377,7 +387,7 @@
                spec: r.spec || '', inout: r.inout || '', staff: r.staff || '', memo: r.memo || '', target: r.target || null,
                plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act), added: !!r.added };
     });
-    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, offOv: js.offOv || null, month: js.month || null, anken: js.anken || null, ate: ateFromJson(js.ate) };
+    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, offOv: js.offOv || null, rowOrd: js.rowOrd || null, month: js.month || null, anken: js.anken || null, ate: ateFromJson(js.ate) };
   }
   /* ---------- Excel から同期（Excel と HTML を同時に使う間） ----------
      ・形（行・日付・受注数など）と数字は Excel に合わせる
@@ -399,6 +409,8 @@
     var out = { dates: xl.dates, off: xl.off, month: xl.month, anken: xl.anken, rows: [], ate: null, kept: 0, recKept: 0, dropped: 0, edited: {} };
     /* HTML で決めた休み・出勤（offOv）は Excel から同期しても残し、Excel の休みの印より優先する */
     if (prev && prev.offOv) { out.offOv = prev.offOv; out.off = applyOffOv(xl.dates, xl.off, prev.offOv); }
+    /* HTML で並べ替えた工程の順（rowOrd）も残す */
+    if (prev && prev.rowOrd) out.rowOrd = prev.rowOrd;
     var pIdx = {}, pIso = {};
     if (prev) {
       prev.dates.forEach(function (d, j) { pIso[isoDay(d)] = j; });
@@ -682,7 +694,7 @@
     return { dates: dates, off: off, rows: rows, ate: { dates: dates, people: people } };
   }
 
-  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, cumActs: cumActs,
+  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, sortByModel: sortByModel, modelKey: modelKey, cumActs: cumActs,
            norm: norm, num: num, day0: day0, addDays: addDays, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, fromSheetJS: fromSheetJS,
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,

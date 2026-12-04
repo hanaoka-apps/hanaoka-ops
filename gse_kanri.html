@@ -85,6 +85,9 @@
   .kp tr.hanTop td{border-top:3px solid var(--navy)}
   .kp tr.kpA td,.kp tr.kpC td{color:var(--sub);font-size:11px}
   .kp tr.kpC td{background:#f6f7fb}
+  .kg td.c3 .mv{display:none;float:right;margin-left:2px} .kg tr.pl:hover td.c3 .mv{display:inline-flex;gap:1px}
+  .kg td.c3 .mv button{font-size:9px;line-height:1;padding:2px 3px;border:1px solid var(--line-strong);border-radius:4px;background:#fff;color:var(--navy);cursor:pointer}
+  .kg td.c3 .mv button:hover{background:var(--navy-soft)}
   .kb{display:inline-block;font-size:10px;line-height:1.45;padding:0 5px;border-radius:8px;font-weight:700;white-space:nowrap}
   .kbP{background:#e8ecff;color:var(--navy)} .kbA{background:#fff1c9;color:#8a5a00} .kbH{background:#eef0f4;color:#3c4257}
   .kbG{background:var(--green-soft);color:var(--green-ink)} .kbE{background:#eceef4;color:var(--mute)} .kbN{background:#f3eaff;color:var(--purple)}
@@ -292,7 +295,7 @@
           <span class="lbl">班</span><select id="fHan"></select>
           <span class="lbl">表示月</span><select id="fMonth"></select>
           <span class="lbl">期間</span><span class="seg" id="spanSeg"><button data-s="near" aria-pressed="true">先週〜来月末</button><button data-s="all" aria-pressed="false">全部</button></span>
-          <span class="lbl">並び</span><span class="seg" id="ordSeg"><button data-o="han" aria-pressed="true">班の順</button><button data-o="xl" aria-pressed="false">Excel の順</button></span>
+          <span class="lbl">並び</span><span class="seg" id="ordSeg"><button data-o="model" aria-pressed="true">会社・機種</button><button data-o="han" aria-pressed="false">班の順</button></span>
           <label class="lbl"><input type="checkbox" id="fCum"> 累計実績の行</label>
           <label class="lbl"><input type="checkbox" id="fEnded" checked> 終了を隠す</label>
           <label class="lbl"><input type="checkbox" id="fLate"> 遅れている行だけ</label>
@@ -379,7 +382,7 @@
   </main>
 </div>
 
-<script src="gse_kanri_core.js?v=20261204b"></script>
+<script src="gse_kanri_core.js?v=20261204d"></script>
 <script>
 const G = GseCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -401,7 +404,7 @@ let pca = null, account = null;
 let S = {
   sample: false, today: new Date(), smDrive: null, xlMeta: null, xl: null, kj: null, K: null, errs: [],
   src: srcPref(), edits: {}, saving: false, tab: 'kanri', span: 'near',
-  vis: [], cols: [], sel: null, editing: null, staff: {}, order: 'han', orig: {}, ateEdits: {}, ateOrig: {}, tbEdits: {}, tbOrig: {}, tj: null, rowEdits: {}
+  vis: [], cols: [], sel: null, editing: null, staff: {}, order: 'model', orig: {}, ateEdits: {}, ateOrig: {}, tbEdits: {}, tbOrig: {}, tj: null, rowEdits: {}
 };
 function srcPref() { try { return localStorage.getItem('gse_src') === 'html' ? 'html' : 'excel'; } catch (e) { return 'excel'; } }
 function setSrc(v) {
@@ -536,7 +539,7 @@ async function save() {
   });
   const edited = Object.assign({}, S.kj && S.kj.js.edited || {});
   keys.forEach(key => { const [ri, k, j] = key.split(':'); G.markEdited(edited, S.xl, K.rows[+ri], +j, k, at, by, G.isoDay(K.dates[+j])); });
-  rkeys.forEach(x => { if (x.startsWith('off:')) { log.push({ at, by, kind: '休日', day: x.slice(4), to: S.rowEdits[x] }); return; } const r = K.rows.find(y => String(y.xlRow) === x); if (r) log.push({ at, by, kind: '行の' + S.rowEdits[x], row: r.xlRow, co: r.co, model: r.model, han: r.han, proc: r.proc, state: r.state }); });
+  rkeys.forEach(x => { if (x.startsWith('off:')) { log.push({ at, by, kind: '休日', day: x.slice(4), to: S.rowEdits[x] }); return; } if (x.startsWith('ord:')) { log.push({ at, by, kind: '工程の並べ替え', model: x.slice(4) }); return; } const r = K.rows.find(y => String(y.xlRow) === x); if (r) log.push({ at, by, kind: '行の' + S.rowEdits[x], row: r.xlRow, co: r.co, model: r.model, han: r.han, proc: r.proc, state: r.state }); });
   /* 当て込み：変えたマスを履歴に。Excel の当て込みと違うマスは印を付けて、Excel から同期しても残す */
   const xAte = S.xl && S.xl.ate ? G.ateToJson(S.xl.ate).cells : {};
   akeys.forEach(key => {
@@ -657,7 +660,7 @@ function renderKanri() {
     if (onlyLate && !(c.delay > 0)) return;
     rows.push(ri);
   });
-  if (S.order === 'han') { const sorted = G.sortByHan(K.rows, rows); rows.length = 0; sorted.forEach(x => rows.push(x)); }
+  { const sorted = S.order === 'han' ? G.sortByHan(K.rows, rows) : G.sortByModel(K.rows, rows, K.rowOrd || (S.kj && S.kj.js.rowOrd)); rows.length = 0; sorted.forEach(x => rows.push(x)); }
   S.cum = $('fCum').checked;
   S.vis = []; rows.forEach(ri => { S.vis.push([ri, 'p'], [ri, 'a']); });
   const tIso = G.isoDay(G.day0(S.today)), base = bi >= 0 ? K.dates[bi] : null;
@@ -686,6 +689,16 @@ function renderKanri() {
 const HAN_S = { 'フレーム': 'フレ', '機工': '機工', 'サブ組': 'サブ', '総組': '総組', 'タイヤ組': 'タイヤ', '完組': '完組', 'ロボット': 'ロボ' };
 function hanChip(h) { const k = String(h || '').replace(/班$/, ''); return k ? `<span class="kb kbH">${esc(HAN_S[k] || k.slice(0, 3))}</span>` : ''; }
 function stChip(s) { s = String(s || ''); if (!s) return ''; const c = /終了/.test(s) ? 'kbE' : /進行/.test(s) ? 'kbG' : 'kbN'; return `<span class="kb ${c}">${esc(s.replace(/中$/, ''))}</span>`; }
+/* 工程の並べ替え（会社・機種の並びで、HTML で入れるとき）。同じ機種の中で 1 つ上・下へ */
+function canMove() { return S.order === 'model' && S.src === 'html' && !!S.kj; }
+function moveRow(ri, d) {
+  const K = S.K, r = K.rows[ri], mk = G.modelKey(r);
+  const grp = G.sortByModel(K.rows, K.rows.map((x, i) => i).filter(i => G.modelKey(K.rows[i]) === mk), K.rowOrd);
+  const at = grp.indexOf(ri), to = at + d; if (to < 0 || to >= grp.length) return;
+  [grp[at], grp[to]] = [grp[to], grp[at]];
+  K.rowOrd = Object.assign({}, K.rowOrd || {}); K.rowOrd[mk] = grp.map(i => G.rowKey(K.rows[i]));
+  S.rowEdits['ord:' + mk] = '並べ替え'; renderKanri(); updTrial();
+}
 function rowHtml(ri, first) {
   const K = S.K, r = K.rows[ri], c = S.calc[ri], bi = S.bi, html = S.src === 'html' && !!S.kj;
   const tIso = G.isoDay(G.day0(S.today)), st = S.staff[r.xlRow] || {};
@@ -697,7 +710,7 @@ function rowHtml(ri, first) {
   const dl = c.delay == null ? '' : c.delay > 0 ? `<td class="s gD bR late${okc}"${ttl}>遅れ${fmt(c.delay)}${rcv}</td>` : c.delay < 0 ? `<td class="s gD bR ahead${okc}"${ttl}>先行${fmt(-c.delay)}${rcv}</td>` : `<td class="s gD bR"${ttl}></td>`;
   const gai = c.outside ? ' <span class="gai">外作</span>' : '';
   const cls = (first ? ' first' : '') + (c.ended ? ' ended' : '');
-  let p = `<tr class="pl${cls}" data-ri="${ri}"><td class="fx c0" title="${esc(r.co)}">${esc(r.co)}</td><td class="fx c1" title="${esc(r.model)}${r.spec ? '\n仕様：' + esc(r.spec) : ''}">${esc(r.model)}</td><td class="fx c2" title="${esc(r.han)}">${hanChip(r.han)}</td><td class="fx c3" title="${esc(r.proc)}">${esc(r.proc)}${gai}</td><td class="fx c4"><span class="kb kbP">計画</span></td><td class="fx c5" title="${esc(r.state)}">${stChip(r.state)}</td>
+  let p = `<tr class="pl${cls}" data-ri="${ri}"><td class="fx c0" title="${esc(r.co)}">${esc(r.co)}</td><td class="fx c1" title="${esc(r.model)}${r.spec ? '\n仕様：' + esc(r.spec) : ''}">${esc(r.model)}</td><td class="fx c2" title="${esc(r.han)}">${hanChip(r.han)}</td><td class="fx c3" title="${esc(r.proc)}">${canMove() ? `<span class="mv"><button data-mv="-1" title="上へ">▲</button><button data-mv="1" title="下へ">▼</button></span>` : ''}${esc(r.proc)}${gai}</td><td class="fx c4"><span class="kb kbP">計画</span></td><td class="fx c5" title="${esc(r.state)}">${stChip(r.state)}</td>
     <td class="s gA">${fmt(r.order)}</td><td class="s gA">${fmt(c.cumPlan)}</td><td class="s gA bR${c.diff < 0 ? ' neg' : ''}">${c.diff == null ? '' : fmt(c.diff)}</td>
     <td class="s gM">${fmt(c.mTarget)}</td><td class="s gM bR">${fmt(c.mLand)}</td>${c.delay == null ? '<td class="s gD bR"></td>' : dl}`;
   let a = `<tr class="ac${c.ended ? ' ended' : ''}" data-ri="${ri}"><td class="fx c0"></td><td class="fx c1"></td><td class="fx c2"></td><td class="fx c3" title="${esc(r.staff)}${r.memo ? '\n担当メモ：' + esc(r.memo) : ''}">${$('fStaff').checked ? esc(r.staff || r.memo) : ''}</td><td class="fx c4"><span class="kb kbA">実績</span></td><td class="fx c5"></td>
@@ -823,7 +836,9 @@ function commitEdit(dl, dc, cancel) {
   select(S.sel.li + dl, S.sel.ci + dc, true);
   $('kgWrap').focus({ preventScroll: true });
 }
+$('kgBody').addEventListener('click', e => { const b = e.target.closest('[data-mv]'); if (!b) return; e.stopPropagation(); moveRow(+b.closest('tr').dataset.ri, +b.dataset.mv); });
 $('kgBody').addEventListener('mousedown', e => {
+  if (e.target.closest('[data-mv]')) return;
   const td = e.target.closest('td.d'); if (!td || S.editing && S.editing.c.td === td) return;
   const m = td.id.match(/^c-(\d+)-([pa])-(\d+)$/); if (!m) return;
   const li = S.vis.findIndex(v => v[0] === +m[1] && v[1] === m[2]), ci = S.cols.indexOf(+m[3]);
@@ -993,7 +1008,7 @@ $('reloadBtn').onclick = () => S.sample ? startSample() : loadAll();
 window.addEventListener('beforeunload', e => { if (Object.keys(S.edits).length || Object.keys(S.ateEdits).length || Object.keys(S.tbEdits).length || Object.keys(S.rowEdits).length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
 <script src="gse_kanri_calc.js?v=20261203e"></script>
-<script src="gse_kanri_tabs.js?v=20261204b"></script>
+<script src="gse_kanri_tabs.js?v=20261204c"></script>
 <script>init();</script>
 </body>
 </html>
