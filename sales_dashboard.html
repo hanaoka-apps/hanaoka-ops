@@ -4527,7 +4527,7 @@ function renderDetail(){
   rows = rows.map(r => ({ r, open: false }));
   // 注残（まだ出荷していない受注）: 期間に関係なく、今残っているものすべて
   if (kind !== 'sales') {
-    let ors = (RAW.order_rows || []).filter(r => Number(r[IDX.kind]) !== 2 && isSalesRow(r) && !isInternalTransfer(r) && _orderIsSold(r) === false);
+    let ors = (RAW.order_rows || []).filter(r => Number(r[IDX.kind]) !== 2 && isSalesRow(r) && !isInternalTransfer(r) && !_orderIsCancelled(r) && _orderIsSold(r) === false);
     if (base) ors = ors.filter(r => matchBase(r, base));
     if (noQ) ors = ors.filter(r => String(r[IDX.no] || '').normalize('NFKC').indexOf(noQ) >= 0);
     rows = rows.concat(ors.map(r => ({ r, open: true })));
@@ -7681,10 +7681,12 @@ let _orderStatusFallback = { rows: null, st: null };
 function _orderStatusInfo() {
   const st = RAW.build_meta && RAW.build_meta.order_status;
   if (st && st.kind) return st;
-  // 受注データに判定用の列が無くても、売上明細に受注Noがあれば「受注Noで照合」で判定する（データを読み直したら判定し直す）
+  // 判定用の列が無くても、受注行に受注Noがあり売上明細にも受注Noがあれば「受注Noで照合」で判定する
+  // （受注行に受注Noが無いと照合できないので、その場合は使えない扱い。データを読み直したら判定し直す）
   const rows = RAW.rows || [];
   if (_orderStatusFallback.rows !== rows) {
-    _orderStatusFallback = { rows, st: rows.some(x => String(x[SALES_IDX.order_no] || '').trim()) ? { kind: 'link', col: '売上明細の受注No' } : null };
+    const ok = rows.some(x => String(x[SALES_IDX.order_no] || '').trim()) && (RAW.order_rows || []).some(x => String(x[IDX.no] || '').trim());
+    _orderStatusFallback = { rows, st: ok ? { kind: 'link', col: '売上明細の受注No' } : null };
   }
   return _orderStatusFallback.st;
 }
@@ -7704,7 +7706,7 @@ function _orderIsSold(r) {
   if (st.kind === 'flag') {
     const t = String(v == null ? '' : v).normalize('NFKC').trim();
     if (!t) return false;
-    if (/未|残/.test(t)) return false;
+    if (/未|残|一部|分納|途中/.test(t)) return false;
     return /済|完|売上|出荷|納品|^1$|^9$/.test(t);
   }
   if (st.kind === 'link') {
@@ -7717,7 +7719,14 @@ function _orderIsSold(r) {
   }
   return null;
 }
+// 取消・キャンセルの受注（完納区分名が「取消」など）は、注残にも売上済にも入れない
+function _orderIsCancelled(r) {
+  const st = _orderStatusInfo();
+  if (!st || st.kind !== 'flag') return false;
+  return /取消|取り消し|キャンセル/.test(String(r[29] == null ? '' : r[29]).normalize('NFKC'));
+}
 function _orderSoldMatch(r, f) {
+  if (_orderIsCancelled(r)) return false;
   const sold = _orderIsSold(r);
   if (sold == null) return true;   // 判定できない行は残す
   return f === 'sold' ? sold : !sold;
