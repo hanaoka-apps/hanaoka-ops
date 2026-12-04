@@ -37,6 +37,7 @@ import csv
 import json
 import re
 import time
+import unicodedata
 import requests
 from datetime import datetime, timezone, timedelta
 
@@ -467,6 +468,17 @@ def transform_orders(header, rows):
             f"列が見つからない (orders): {missing}\n"
             f"  ヘッダ実際 ({len(header)}列): {header}"
         )
+    # 画面の「注残」判定用に、受注No(28)と売上状況=完納区分名(29)を末尾に足す（既存の列位置は変えない）
+    no_idx = find_order_no_idx(h)
+    st_idx, st_kind = find_order_status_idx(h)
+    if st_idx is not None:
+        ORDER_STATUS.clear()
+        ORDER_STATUS.update({'kind': st_kind, 'col': str(h[st_idx]).strip()})
+        print(f"     [orders] 売上状況の列: '{str(h[st_idx]).strip()}' ({st_kind})", flush=True)
+    else:
+        print("     [情報] 受注CSVに売上状況(完納区分・受注残数など)の列なし → 画面の「注残」は使えません", flush=True)
+    if no_idx is None:
+        print("     [警告] 受注No列が見つからない (受注No は空欄で出力)", flush=True)
     out = []
     for row in rows:
         if len(row) < max(idx.values()) + 1: continue
@@ -502,8 +514,45 @@ def transform_orders(header, rows):
             row[idx['kikou']] or '',  # index 27: 納期(納品予定日)。年月度は受注時点で
             # 固定されるが納期は後から何度も変更されるため、月次の累計集計は
             # こちらを使う必要がある(ダッシュボードの受注集計ロジック側で使用)。
+            str(row[no_idx] or '').strip() if (no_idx is not None and no_idx < len(row)) else '',   # index 28: 受注No
+            str(row[st_idx] or '').strip() if (st_idx is not None and st_idx < len(row)) else '',   # index 29: 売上状況(完納区分名など)
         ])
     return out
+
+
+# ---------- 受注の 受注No・売上状況(完納区分) の列探し ----------
+ORDER_STATUS = {}   # 売上状況に使った列 (build_meta.order_status。画面が「注残」を判定するのに使う)
+
+
+def _nfkc_headers(header):
+    return [unicodedata.normalize('NFKC', str(h).replace('\ufeff', '')).strip() for h in header]
+
+
+def find_order_no_idx(header):
+    """受注明細CSVの「受注№」列の位置。見つからなければ None（受注Noは空欄で出す）"""
+    cleaned = _nfkc_headers(header)
+    for name in ['受注№', '受注No', '受注NO', '受注No.', '受注番号', '受注伝票№', '受注伝票No', '受注伝票番号']:
+        n = unicodedata.normalize('NFKC', name)
+        if n in cleaned:
+            return cleaned.index(n)
+    return None
+
+
+def find_order_status_idx(header):
+    """受注明細CSVで「出荷済みか・注残か」を判定できる列を探す。
+    1) 完納区分名（「完納」= 出荷済み・空 = 注残・「取消」= 取消）  2) 受注残数・残数量（数値, 0以下=出荷済み）
+    3) そのほかの完了/出荷済みなどの区分。見つからなければ (None, None)"""
+    cleaned = _nfkc_headers(header)
+    for i, h in enumerate(cleaned):
+        if h == '完納区分名':
+            return i, 'flag'
+    for i, h in enumerate(cleaned):
+        if '残' in h and ('数' in h or '量' in h) and '金額' not in h:
+            return i, 'remain'
+    for i, h in enumerate(cleaned):
+        if any(k in h for k in ['完了区分', '完納区分', '完納', '売上済', '売上区分', '出荷済', '出荷区分', '納品済', '受注状況', '状態', 'ステータス']):
+            return i, 'flag'
+    return None, None
 
 
 # ---------- 目標_部門目標 変換 ----------
@@ -998,6 +1047,7 @@ def main():
             'ym_max': max(yms) if yms else 0,
             'history_count': len(history_rows),
             'current_count': len(sales_curr),
+            'order_status': dict(ORDER_STATUS) or None,   # 画面の「注残」判定に使う列（受注行の29列目）
             'updated_at': datetime.now(jst).isoformat(),
         }
     }
