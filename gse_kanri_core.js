@@ -39,6 +39,13 @@
   function sortByHan(rows, idx) {
     return idx.slice().sort(function (a, b) { return hanRank(rows[a].han) - hanRank(rows[b].han) || a - b; });
   }
+  /* 会社名・機種ごとにまとめる。まとまりの順は Excel で最初に出てくる順、中の工程は Excel と同じ順（HTML で足した工程はそのまとまりの最後） */
+  function sortByModel(rows, idx) {
+    var first = {};
+    rows.forEach(function (r, i) { var k = norm(r.co) + '|' + norm(r.model); if (!(k in first)) first[k] = i; });
+    var g = function (i) { return first[norm(rows[i].co) + '|' + norm(rows[i].model)]; };
+    return idx.slice().sort(function (a, b) { return g(a) - g(b) || a - b; });
+  }
   /* その日までの実績の合計（累計実績の行） */
   function cumActs(r) {
     var out = [], s = 0;
@@ -682,7 +689,7 @@
     return { dates: dates, off: off, rows: rows, ate: { dates: dates, people: people } };
   }
 
-  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, cumActs: cumActs,
+  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, sortByModel: sortByModel, cumActs: cumActs,
            norm: norm, num: num, day0: day0, addDays: addDays, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, fromSheetJS: fromSheetJS,
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
