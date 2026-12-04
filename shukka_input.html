@@ -507,6 +507,7 @@ body.in .gate{display:none}
   <div id="ldBody"></div>
   <div class="npnoprint" style="display:flex;gap:9px;margin-top:14px">
     <button type="button" class="plain" id="btnLdClose">閉じる</button>
+    <button type="button" class="sub" id="btnLdExcel">Excelで出す</button>
     <button type="button" id="btnLdPrint">印刷する</button>
   </div>
 </div></div>
@@ -1371,10 +1372,51 @@ async function loadLedger(){
     $("ldBody").innerHTML='<p class="hint">読み込めませんでした。電波の状態を確かめて、もう一度お試しください。</p>';
   }
 }
-function renderLedger(){
+function ledgerRows(){
   const kw=trim($("ldQ").value).toLowerCase();
-  const rows=LD_ROWS.filter(u=>!kw||[u.sn,u.car,whoLabel(u.shipNo,u.customer),u.product,u.model,u.zu,u.dest,u.shipNo,u.remarks]
+  return LD_ROWS.filter(u=>!kw||[u.sn,u.car,whoLabel(u.shipNo,u.customer),u.product,u.model,u.zu,u.dest,u.shipNo,u.remarks]
     .join(" ").toLowerCase().includes(kw));
+}
+/* 出荷台帳を Excel で出す。今の出荷記録（技術部の Excel）と同じ列にする（技術部 2026-12-04）。
+   Excel を作る道具（SheetJS）は大きいので、ボタンを押したときだけ読み込む（スマートフォンで普段は読まない）。 */
+const XLSX_URL="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
+function loadXlsx(){
+  if(window.XLSX)return Promise.resolve(window.XLSX);
+  return new Promise((ok,ng)=>{
+    const s=document.createElement("script");
+    s.src=XLSX_URL;s.crossOrigin="anonymous";
+    s.onload=()=>window.XLSX?ok(window.XLSX):ng(new Error("XLSX が読めません"));
+    s.onerror=()=>ng(new Error("XLSX を読み込めませんでした"));
+    document.head.appendChild(s);
+  });
+}
+async function exportLedgerExcel(){
+  const rows=ledgerRows();
+  if(!rows.length){showErr("書き出す車両がありません。期間を確かめてください。");return}
+  const b=$("btnLdExcel");b.disabled=true;b.textContent="作っています…";
+  try{
+    const X=await loadXlsx();
+    const head=["製造番号","出荷日","客先","図番","型式","品名","車体番号","行先","備考"];
+    const toDate=s=>{const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(s||"");return m?new Date(+m[1],+m[2]-1,+m[3]):""};
+    const aoa=[head].concat(rows.map(u=>[
+      isPlaceholderSn(u.sn)?"":String(u.sn),   /* 製造番号は先頭の0を残すため文字のまま */
+      toDate(trim(valOf(u,"date"))),
+      whoShort(u.shipNo,u.customer),u.zu||"",u.model||"",u.product||"",
+      trim(valOf(u,"car")),u.dest||"",u.remarks||""
+    ]));
+    const ws=X.utils.aoa_to_sheet(aoa,{cellDates:true,dateNF:"yyyy/mm/dd"});
+    ws["!cols"]=[{wch:9},{wch:11},{wch:22},{wch:18},{wch:12},{wch:16},{wch:12},{wch:10},{wch:30}];
+    const wb=X.utils.book_new();
+    X.utils.book_append_sheet(wb,ws,"出荷台帳");
+    X.writeFile(wb,"出荷台帳_"+$("ldFrom").value+"_"+$("ldTo").value+".xlsx");
+    showOk(rows.length+"台ぶんを Excel に書き出しました。");
+  }catch(e){
+    console.error(e);
+    showErr("Excel を作れませんでした。電波の状態を確かめて、もう一度お試しください。");
+  }finally{b.disabled=false;b.textContent="Excelで出す"}
+}
+function renderLedger(){
+  const rows=ledgerRows();
   let h='<h3>出荷台帳　'+esc(jp($("ldFrom").value))+' 〜 '+esc(jp($("ldTo").value))+'　'+rows.length+'台</h3>';
   if(!rows.length){$("ldBody").innerHTML=h+'<p class="hint">この期間に出荷済みの車両はありません。</p>';return}
   /* 列は紙の台帳と同じ。並びは出荷日順（同じ日は製造番号順）で、日が変わる行に区切り線 */
@@ -2177,6 +2219,7 @@ document.addEventListener("DOMContentLoaded",()=>{
   $("stlBody").addEventListener("change",e=>{const cb=e.target.closest('input[type="checkbox"][data-id]');if(cb)toggleStickerOrdered(cb)});
   $("btnLdClose").onclick=()=>$("ldWrap").classList.remove("on");
   $("btnLdPrint").onclick=()=>window.print();
+  $("btnLdExcel").onclick=exportLedgerExcel;
   $("ldPrev").onclick=()=>ldShiftMonth(-1);
   $("ldNext").onclick=()=>ldShiftMonth(1);
   ["ldFrom","ldTo"].forEach(id=>$(id).addEventListener("change",loadLedger));
