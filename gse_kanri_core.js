@@ -252,9 +252,13 @@
     }
     var order = r.order, before = r.before || 0;
     var ended = /終了/.test(str(r.state));
-    if (r.target) mTarget = month && r.target[ymKey(month.y, month.m)] || null;   // 月目標は案件マスタ（Excel と同じ）
+    var mPlan = mTarget;   // その工程のその月の計画の合計
+    if (r.target) mTarget = month && r.target[ymKey(month.y, month.m)] || null;   // 月目標は案件マスタ（完組＝完成の目標。Excel と同じ）
     var diff = order == null ? null : order - before - cumPlan;
-    var delay = ended ? null : Math.round((due - done) * 100) / 100;
+    /* 遅れは受注数まで：今日までの計画の合計が受注数を超えている（計画を後ろにずらしたとき前の計画が残っている など）ときは、
+       超えた分は数えない。超えた分は overPlan で知らせる */
+    var cap = order == null ? null : order - before, overPlan = cap != null && due > cap ? Math.round((due - cap) * 100) / 100 : 0;
+    var delay = ended ? null : Math.round(((cap != null ? Math.min(due, cap) : due) - done) * 100) / 100;
     /* 挽回：遅れがあるとき、先の計画で受注数まで届いていれば（受注との差が 0 以下）「挽回○」。
        届いていない分（受注との差、遅れより多くは数えない）が「未計画」。Excel の遅延の列（計画の行）と同じ */
     var short = delay > 0 && diff != null ? Math.max(0, Math.min(delay, diff)) : null;
@@ -262,7 +266,7 @@
       cumPlan: cumPlan, cumAct: cumAct, short: short, withToday: withToday, recPlus: recPlus, recMinus: recMinus,
       status: delayStatus(delay, recPlus, recMinus, diff),
       diff: diff,
-      mTarget: mTarget, mLand: mLand, mAct: mAct,
+      mTarget: mTarget, mPlan: mPlan, mLand: mLand, mAct: mAct, overPlan: ended ? 0 : overPlan,
       delay: delay,
       ended: ended, outside: isOutside(r), anyPlan: anyPlan, anyAct: anyAct
     };
