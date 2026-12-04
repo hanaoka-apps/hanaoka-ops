@@ -291,7 +291,8 @@ const FORM_VIEW = {
     }
     const hd = l => l.map(c => `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('');
     const cg = '<colgroup>' + [...IN, ...CALC, ...LINK].map(c => `<col style="width:${c[2]}px">`).join('') + mon.map(() => '<col style="width:46px">').join('') + '</colgroup>';
-    let h = `<table class="kg xt tb mf">${cg}<thead><tr><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g gc" colspan="${CALC.length}">計算</th><th class="g" colspan="${LINK.length}">管理表・販売計画とのひも付け</th><th class="g gm" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th></tr>
+    const tw = [...IN, ...CALC, ...LINK].reduce((s, c) => s + c[2], 0) + mon.length * 46;
+    let h = `<table class="kg xt tb mf" style="width:${tw}px">${cg}<thead><tr><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g gc" colspan="${CALC.length}">計算</th><th class="g" colspan="${LINK.length}">管理表・販売計画とのひも付け</th><th class="g gm" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th></tr>
       <tr>${hd(IN)}${hd(CALC)}${hd(LINK)}${mon.map(m => `<th style="min-width:44px">${m[1]}</th>`).join('')}</tr></thead><tbody>`;
     for (let r = 5; r <= last; r++) {
       h += '<tr>' + IN.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + CALC.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + LINK.map(c => fCell(name, sh, js, c[0] + r, edit)).join('');
@@ -303,7 +304,7 @@ const FORM_VIEW = {
     const R = XLSX.utils.decode_range(sh.ref), last = Math.min(fLastRow(sh, 'A', 2) + 5, R.e.r + 1), lastH = fLastRow(sh, 'H', 2);
     const P = [['A', '氏名', 90], ['B', '所属班', 90], ['C', '在籍開始', 85], ['D', '在籍終了', 85], ['E', '区分', 60], ['F', '備考', 140]];
     const H = [['H', '班', 90], ['I', '必要人員', 60, 1], ['J', '今の人数', 60, 1], ['K', '過不足', 55, 1], ['L', '募集状況', 130], ['M', 'うち派遣', 60, 1]];
-    const tb = (cols, from, to) => `<table class="kg xt tb mf"><colgroup>${cols.map(c => `<col style="width:${c[2]}px">`).join('')}</colgroup><thead><tr>${cols.map(c => `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('')}</tr></thead><tbody>` +
+    const tb = (cols, from, to) => `<table class="kg xt tb mf" style="width:${cols.reduce((s, c) => s + c[2], 0)}px"><colgroup>${cols.map(c => `<col style="width:${c[2]}px">`).join('')}</colgroup><thead><tr>${cols.map(c => `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('')}</tr></thead><tbody>` +
       Array.from({ length: to - from + 1 }, (_, i) => '<tr>' + cols.map(c => fCell(name, sh, js, c[0] + (from + i), edit, { num: c[3] })).join('') + '</tr>').join('') + '</tbody></table>';
     return `<div style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap"><div><b class="mfT">人</b>${tb(P, 2, last)}<div class="sub" style="padding:6px 2px">下の空いている行に入れると人が増えます。やめた人は「在籍終了」に日付。</div></div><div><b class="mfT">班ごとの人数</b>${tb(H, 2, Math.max(lastH, 2))}</div></div>`;
   }
