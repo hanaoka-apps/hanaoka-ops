@@ -156,7 +156,7 @@ function renderMs() {
    今は Excel の数式で出していた欄（灰色）は Excel の計算結果を表示（入れられない）。本番までに HTML の計算に置き換える */
 const TAB_SHEETS = ['人員', '案件マスタ', '工程一覧', '中長期販売計画', '〇〇 2026年度'];
 /* 画面での並び（ふだん触るのは 案件マスタ・人員。案件サマリと工程一覧は自動で出る） */
-const TAB_VIEW = [['案件サマリ', '案件サマリ（見るだけ・自動）'], ['案件マスタ', '案件マスタ（営業が入れる）'], ['人員', '人員（工場が入れる）'], ['〇〇 2026年度', '〇〇 2026年度（営業の販売計画）'], ['中長期販売計画', '中長期販売計画'], ['工程一覧', '工程一覧（見るだけ・自動）']];
+const TAB_VIEW = [['案件サマリ', '案件サマリ（見るだけ・自動）'], ['案件マスタ', '案件マスタ（営業が入れる）'], ['人員', '人員マスタ（工場が入れる）'], ['〇〇 2026年度', '〇〇 2026年度（営業の販売計画）'], ['中長期販売計画', '中長期販売計画'], ['工程一覧', '工程一覧（見るだけ・自動）']];
 const TFILE = 'gse_tabs.json';
 function sheetSnap(ws) {
   if (!ws || !ws['!ref']) return null;
@@ -217,9 +217,9 @@ function syncTabs(prevJs) {
 }
 function curTabs() { return S.src === 'html' ? (S.tj && S.tj.js) : { sheets: tabsFromWb() }; }
 function renderTabs() {
-  const box = $('tbBody'), js = curTabs(), name = $('tbSel').value || TAB_VIEW[0][0];
+  const box = $('tbBody'), js = curTabs(), name = S.tbName || '案件マスタ';
   $('tbFy').hidden = name !== '案件サマリ';
-  if (!$('tbSel').options.length) $('tbSel').innerHTML = TAB_VIEW.map(n => `<option value="${esc(n[0])}">${esc(n[1])}</option>`).join('');
+  $('tbTitle').textContent = (TAB_VIEW.find(n => n[0] === name) || [0, name])[1];
   if (name === '案件サマリ') { renderAnkenSum(); return; }
   const edit = S.src === 'html' && !!S.tj && !S.sample;
   $('tbSync').hidden = S.src !== 'html' || !S.wb || S.sample;
@@ -236,6 +236,7 @@ function renderTabs() {
   }
   const sh = js && js.sheets && js.sheets[name];
   if (!sh) { box.innerHTML = '<div class="sub" style="padding:14px">表がありません。</div>'; return; }
+  if (FORM_VIEW[name]) { box.innerHTML = FORM_VIEW[name](sh, js, edit, name); return; }
   const R = XLSX.utils.decode_range(sh.ref), hc = new Set(sh.hc), hr = new Set(sh.hr);
   let lastR = R.s.r, lastC = R.s.c;
   Object.keys(sh.cells).forEach(a => { const p = XLSX.utils.decode_cell(a); if (sh.cells[a].t !== '') { lastR = Math.max(lastR, p.r); lastC = Math.max(lastC, p.c); } });
@@ -263,9 +264,54 @@ function renderTabs() {
   }
   box.innerHTML = h + '</tbody></table>';
 }
+/* ---------- 案件マスタ・人員マスタは、入れやすい表にして出す（中身は Excel と同じマス） ----------
+   白いマス＝入れる（ダブルクリック → Enter）。灰色＝計算で出る。 */
+function fCell(name, sh, js, a, edit, o) {
+  o = o || {};
+  const x = sh.cells[a], f = x && x.f;
+  let txt = x ? x.t : '', st = '';
+  if (f && S.src === 'html' && typeof f === 'string') { const r2 = tabCellValue(name, a, x); txt = r2.t; st = r2.stale ? ' stale' : ''; }
+  if (o.show) { const s2 = sh.cells[o.show]; txt = s2 && s2.f && S.src === 'html' ? tabCellValue(name, o.show, s2).t : (s2 ? s2.t : ''); }
+  const chg = S.tbEdits[name + '!' + a] ? ' chgd' : '', hin = js.edited && js.edited[name + '!' + a] ? ' hin' : '';
+  const cls = (f ? 'fm' : (edit ? 'ed' : '')) + chg + hin + st + (o.num ? ' num' : '') + (o.cls ? ' ' + o.cls : '');
+  const tip = o.tip || (String(txt).length > 8 ? txt : '');
+  return `<td class="${cls}" data-a="${a}"${tip ? ` title="${esc(tip)}"` : ''}>${esc(txt)}</td>`;
+}
+function fLastRow(sh, col, from) { let n = from - 1; Object.keys(sh.cells).forEach(a => { const p = XLSX.utils.decode_cell(a); if (XLSX.utils.encode_col(p.c) === col && p.r + 1 >= from && sh.cells[a].t !== '') n = Math.max(n, p.r + 1); }); return n; }
+const FORM_VIEW = {
+  '案件マスタ'(sh, js, edit, name) {
+    const R = XLSX.utils.decode_range(sh.ref), last = Math.min(fLastRow(sh, 'A', 5) + 5, R.e.r + 1);
+    const IN = [['A', '会社名', 110], ['B', '機種・商品', 110], ['C', '仕様', 70], ['D', '受注数', 60, 1], ['E', '希望納期', 90], ['F', '備考', 140]];
+    const CALC = [['H', '完成数', 60, 1], ['I', '受注残', 60, 1], ['J', '判定', 190]];
+    const LINK = [['G', '管理表での名前', 120], ['K', '販売計画の客先', 100], ['L', '販売計画の製品', 110]];
+    const mon = []; for (let c = XLSX.utils.decode_col('Y'); c <= XLSX.utils.decode_col('AJ'); c++) {
+      const man = XLSX.utils.encode_col(c), show = XLSX.utils.encode_col(c + 12), hd = sh.cells[man + '4'];
+      const d = hd && hd.v ? new Date(Math.round((hd.v - 25569) * 864e5)) : null;
+      mon.push([man, d ? (d.getMonth() + 1) + '月' : man, show]);
+    }
+    const hd = l => l.map(c => `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('');
+    const cg = '<colgroup>' + [...IN, ...CALC, ...LINK].map(c => `<col style="width:${c[2]}px">`).join('') + mon.map(() => '<col style="width:46px">').join('') + '</colgroup>';
+    const tw = [...IN, ...CALC, ...LINK].reduce((s, c) => s + c[2], 0) + mon.length * 46;
+    let h = `<table class="kg xt tb mf" style="width:${tw}px">${cg}<thead><tr><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g gc" colspan="${CALC.length}">計算</th><th class="g" colspan="${LINK.length}">管理表・販売計画とのひも付け</th><th class="g gm" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th></tr>
+      <tr>${hd(IN)}${hd(CALC)}${hd(LINK)}${mon.map(m => `<th style="min-width:44px">${m[1]}</th>`).join('')}</tr></thead><tbody>`;
+    for (let r = 5; r <= last; r++) {
+      h += '<tr>' + IN.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + CALC.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + LINK.map(c => fCell(name, sh, js, c[0] + r, edit)).join('');
+      h += mon.map(m => { const man = sh.cells[m[0] + r]; return fCell(name, sh, js, m[0] + r, edit, { num: 1, show: m[2] + r, cls: man && man.t !== '' ? 'man' : 'auto', tip: man && man.t !== '' ? '手で入れた月目標（空にすると販売計画の台数）' : '販売計画の台数（ダブルクリックで手入力）' }); }).join('') + '</tr>';
+    }
+    return h + '</tbody></table><div class="sub" style="padding:8px 4px">下の空いている行に入れると、案件が増えます。「💾 マスタを保存」で確定。</div>';
+  },
+  '人員'(sh, js, edit, name) {
+    const R = XLSX.utils.decode_range(sh.ref), last = Math.min(fLastRow(sh, 'A', 2) + 5, R.e.r + 1), lastH = fLastRow(sh, 'H', 2);
+    const P = [['A', '氏名', 90], ['B', '所属班', 90], ['C', '在籍開始', 85], ['D', '在籍終了', 85], ['E', '区分', 60], ['F', '備考', 140]];
+    const H = [['H', '班', 90], ['I', '必要人員', 60, 1], ['J', '今の人数', 60, 1], ['K', '過不足', 55, 1], ['L', '募集状況', 130], ['M', 'うち派遣', 60, 1]];
+    const tb = (cols, from, to) => `<table class="kg xt tb mf" style="width:${cols.reduce((s, c) => s + c[2], 0)}px"><colgroup>${cols.map(c => `<col style="width:${c[2]}px">`).join('')}</colgroup><thead><tr>${cols.map(c => `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('')}</tr></thead><tbody>` +
+      Array.from({ length: to - from + 1 }, (_, i) => '<tr>' + cols.map(c => fCell(name, sh, js, c[0] + (from + i), edit, { num: c[3] })).join('') + '</tr>').join('') + '</tbody></table>';
+    return `<div style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap"><div><b class="mfT">人</b>${tb(P, 2, last)}<div class="sub" style="padding:6px 2px">下の空いている行に入れると人が増えます。やめた人は「在籍終了」に日付。</div></div><div><b class="mfT">班ごとの人数</b>${tb(H, 2, Math.max(lastH, 2))}</div></div>`;
+  }
+};
 document.addEventListener('dblclick', e => {
   const td = e.target.closest('#tbBody td.ed'); if (!td || td.querySelector('input')) return;
-  const name = $('tbSel').value, a = td.dataset.a, sh = S.tj.js.sheets[name], cur = sh.cells[a] ? sh.cells[a].t : '';
+  const name = S.tbName || '案件マスタ', a = td.dataset.a, sh = S.tj.js.sheets[name], cur = sh.cells[a] ? sh.cells[a].t : '';
   const inp = document.createElement('input'); inp.value = cur; td.textContent = ''; td.appendChild(inp); inp.focus(); inp.select();
   const done = ok => {
     if (!inp.isConnected) return;
@@ -345,8 +391,7 @@ function renderHelp() {
 <li>「当て込み」で、人 × 日のマスをなぞって選び、右の候補から仕事を押す。自分の班の工程が先、ほかの班（応援）はあと。</li>
 <li>1 人 1 日に 2 つの仕事は「└ 2つ目」の行に入れる。外作の工程は出ません。</li>
 <li>管理表のマスにマウスを乗せると、その日の担当が出ます。</li>
-<li><b>管理表の中で当て込み</b>：計画のマスを右クリック（または選んで「👷 担当」）→ 右に担当パネルが出る。☑ を付けるとすぐ入る。パネルは × で閉じるまで出たままで、ほかの計画のマスを押すとその日・その工程に切り替わる。「前日と同じ人」「計画が続く日も同じ人」で毎回選ばなくてよい。</li>
-<li><b>遅れて翌日も同じ作業になったら</b>「翌日も同じ担当で続ける」：☑ の人を翌稼働日もこの工程にして、その人の後の予定を稼働日 1 日ずつ後ろへずらします（入れ直し不要）。</li>
+<li><b>当て込みは管理表で</b>：計画のマスを右クリック（または選んで「👷 担当」）→ 右の担当パネルで ☑。名前の横の札は、その日ほかに入っている仕事。「⟲ 前日と同じ人」で前の日と同じ人を入れる。1 人 1 日 2 つまで（2 つ目は確かめが出る）。パネルは × で閉じるまで出たまま、ほかの計画のマスを押すと切り替わる。</li><li><b>当て込み確認</b>：人ごとに並べて見る・直す。現場シートの印刷もここから。管理表の印刷は管理表の「🖨 印刷」。</li>
 <li>「担当・工程で探す」に名前を入れると、その人が入っている計画のマスがオレンジになり、近い日の一覧が出ます。</li>
 </ul>
 <h3>■ 印刷</h3>
@@ -512,8 +557,7 @@ document.addEventListener('dblclick', e => {
 
 /* ---------- 管理表の中で当て込み（計画のマスから担当を選ぶ） ----------
    計画のマスを右クリック（または選んで「👷 担当」）→ その日のその工程に入る人に ☑。
-   「翌日も同じ担当で続ける」：遅れて翌日も同じ作業になったとき、選んだ人を翌稼働日もこの工程にし、
-   その人の後の予定を稼働日 1 日ずつ後ろへずらす（毎回入れ直さなくてよいように） */
+   1 人 1 日 2 つまで（Excel の当て込みと同じ）。2 つ目を入れるときは確かめる */
 function ateIdxOfK(K, j) { const ate = S.K && S.K.ate; if (!ate) return null; const iso = G.isoDay(K.dates[j]); const x = ate.dates.findIndex(d => G.isoDay(d) === iso); return x < 0 ? null : x; }
 function recAte(p, aj, slot, before) {
   const key = G.ateKey(p.name, G.isoDay(S.K.ate.dates[aj]), slot);
@@ -521,30 +565,35 @@ function recAte(p, aj, slot, before) {
   const now = G.ateText((slot === 1 ? p.t1 : p.t2)[aj]);
   if (now === S.ateOrig[key]) delete S.ateEdits[key]; else S.ateEdits[key] = { from: S.ateOrig[key] };
 }
+/* 仕事の短い名前（工程）。マウスを乗せると全部出る */
+function jobChip(lb) {
+  const r = lb.xlRow && S.K.rows.find(x => x.xlRow === lb.xlRow);
+  const s = r ? r.proc : String(lb.text || '').replace(/（.*$/, '');
+  return `<span class="jc" title="${esc(lb.text)}">${esc(s)}</span>`;
+}
 function openAsg(ri, j, anchor) {
   const K = S.K, r = K.rows[ri], ate = K && K.ate, box = $('asgPop');
   if (!ate || S.src !== 'html' || !S.kj) { flash('担当を入れるときは「HTML で入れる」に切り替えます'); return; }
   const aj = ateIdxOfK(K, j); if (aj == null) { flash('この日は当て込みの表の外です'); return; }
   S.asg = { ri, j, aj };
-  const lb = G.labelOf(r), past = K.dates[j].getTime() < G.day0(S.today).getTime();
-  const ppl = ate.people.map((p, pi) => ({ p, pi, own: G.norm(p.han) === G.norm(r.han) })).sort((a, b) => (b.own - a.own) || (G.hanRank(a.p.han) - G.hanRank(b.p.han)));
+  const past = K.dates[j].getTime() < G.day0(S.today).getTime();
+  const isMe = l => l && l.xlRow === r.xlRow;
+  let ppl = ate.people.map((p, pi) => ({ p, pi, own: G.norm(p.han) === G.norm(r.han), on: isMe(p.t1[aj]) || isMe(p.t2[aj]) }))
+    .sort((a, b) => (b.own - a.own) || (G.hanRank(a.p.han) - G.hanRank(b.p.han)));
+  const nowP = ppl.filter(x => x.on).map(x => x.p.name);
+  if (S.asgOnly) ppl = ppl.filter(x => x.on);
   let last = null;
-  const nowP = ppl.filter(x => [x.p.t1[aj], x.p.t2[aj]].some(l => l && l.xlRow === r.xlRow)).map(x => x.p.name);
-  box.innerHTML = `<div class="pkHead"><button class="x" data-asgclose title="閉じる">×</button><b style="font-size:15px;color:var(--navy)">👷 担当</b><br>
-    <b>${mdS(K.dates[j])}（${WD[K.dates[j].getDay()]}）</b>　${esc(r.model)} ${esc(r.proc)}（${esc(r.co)}）<br>計画 ${r.plan[j] == null ? '—' : fmt(r.plan[j])}台</div>
-    <div class="asgNow">今の担当：<b>${nowP.length ? esc(nowP.join('、')) : 'なし'}</b></div>
+  box.innerHTML = `<div class="pkHead"><button class="x" data-asgclose title="閉じる（Esc）">×</button>
+    <b style="color:var(--navy)">${mdS(K.dates[j])}（${WD[K.dates[j].getDay()]}）</b> ${esc(r.model)} <b>${esc(r.proc)}</b><br><small class="sub">${esc(r.co)}　計画 ${r.plan[j] == null ? '—' : fmt(r.plan[j])}台</small></div>
+    <div class="asgTools">${past ? '<span class="sub">過ぎた日（見るだけ）</span>' : '<button class="btn ghost" data-asgprev title="前の稼働日にこの工程に入っていた人を、この日も入れる">⟲ 前日と同じ人</button>'}
+      <button class="btn ghost${S.asgOnly ? ' on' : ''}" data-asgonly title="☑ の人だけ出す／全員出す">${S.asgOnly ? '👥 全員を出す' : '👤 入れた人だけ'}</button></div>
+    <div class="asgNow">担当：<b>${nowP.length ? esc(nowP.join('、')) : 'なし'}</b></div>
     ${S.asgMsg ? `<div class="asgMsg">${esc(S.asgMsg)}</div>` : ''}
-    <div class="sub">☑ を付けると、すぐこの日のこの工程に入ります（右下の「保存する」で確定）。ほかの計画のマスを押すと、その日・その工程に切り替わります。</div>
-    ${past ? '<div class="sub">過ぎた日なので見るだけです</div>' : ''}
     <div class="pkList">${ppl.map(x => {
-      const p = x.p, on = [p.t1[aj], p.t2[aj]].some(l => l && l.xlRow === r.xlRow);
-      const other = [p.t1[aj], p.t2[aj]].filter(l => l && l.xlRow !== r.xlRow).map(l => l.text).join('／');
-      let sep = ''; if (last !== x.own) { sep = `<div class="pkSep">${x.own ? 'この班の人' : 'ほかの班（応援）'}</div>`; last = x.own; }
-      return sep + `<label class="asgP"><input type="checkbox" data-asgp="${x.pi}"${on ? ' checked' : ''}${past ? ' disabled' : ''}> <b>${esc(p.name)}</b> <small>${esc(p.han)}</small>${other ? `<small class="oth">ほかの仕事：${esc(other)}</small>` : ''}</label>`;
-    }).join('')}</div>
-    ${past ? '' : `<div style="display:flex;gap:6px;margin-top:8px"><button class="btn ghost" data-asgprev style="flex:1" title="前の稼働日にこの工程に入っていた人を、この日も入れる">前日と同じ人</button><button class="btn ghost" data-asgcont style="flex:1" title="☑ の人を、この工程の計画が続く日（次に計画が空く日の前まで）に続けて入れる">計画が続く日も同じ人</button></div>
-    <button class="btn" data-asgnext style="width:100%;margin-top:6px" title="遅れて翌日も同じ作業になったとき">翌日も同じ担当で続ける（後の予定を 1 日ずらす）</button>`}
-    <div class="sub" style="margin-top:6px">1 人 1 日に 2 つまで（空いていれば 1 つ目、ふさがっていれば 2 つ目）。</div>`;
+      const p = x.p, other = [p.t1[aj], p.t2[aj]].filter(l => l && !isMe(l));
+      let sep = ''; if (last !== x.own) { sep = `<div class="pkSep">${x.own ? 'この班' : 'ほかの班（応援）'}</div>`; last = x.own; }
+      return sep + `<label class="asgP${x.on ? ' on' : ''}"><input type="checkbox" data-asgp="${x.pi}"${x.on ? ' checked' : ''}${past ? ' disabled' : ''}><b>${esc(p.name)}</b>${x.own ? '' : `<span class="jh">${esc(String(p.han).replace(/班$/, ''))}</span>`}${other.map(jobChip).join('')}</label>`;
+    }).join('') || '<div class="sub">入れた人はいません</div>'}</div>`;
   box.hidden = false; document.body.classList.add('asgOpen'); S.asgMsg = '';
   document.querySelectorAll('#kgBody td.asgCur').forEach(x => x.classList.remove('asgCur'));
   const cur = document.getElementById(`c-${ri}-p-${j}`); if (cur) cur.classList.add('asgCur');
@@ -553,36 +602,24 @@ function closeAsg() { $('asgPop').hidden = true; document.body.classList.remove(
 function asgToggle(pi, on) {
   const K = S.K, a = S.asg, r = K.rows[a.ri], p = K.ate.people[pi], lb = G.parseLabel(G.labelOf(r));
   const has = s => { const l = (s === 1 ? p.t1 : p.t2)[a.aj]; return l && l.xlRow === r.xlRow; };
+  const reopen = () => openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`));
   if (on) {
     if (has(1) || has(2)) return;
-    const slot = !p.t1[a.aj] ? 1 : !p.t2[a.aj] ? 2 : (confirm(`${p.name} さんは この日 2 つ仕事が入っています。2 つ目と入れ替えますか？`) ? 2 : 0);
-    if (!slot) { openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`)); return; }
+    let slot;
+    if (!p.t1[a.aj]) slot = 1;
+    else if (!p.t2[a.aj]) {
+      if (!confirm(`${p.name} さんは この日もう「${p.t1[a.aj].text}」が入っています。\n2 つ目の仕事として入れますか？`)) { reopen(); return; }
+      slot = 2;
+    } else {
+      if (!confirm(`${p.name} さんは この日もう 2 つ仕事が入っています（「${p.t1[a.aj].text}」「${p.t2[a.aj].text}」）。\n1 日 2 つまでです。2 つ目をこの仕事と入れ替えますか？`)) { reopen(); return; }
+      slot = 2;
+    }
     const arr = slot === 1 ? p.t1 : p.t2, before = G.ateText(arr[a.aj]); arr[a.aj] = lb; recAte(p, a.aj, slot, before);
     S.asgMsgNext = `${p.name} さんを入れました`;
   } else {
     S.asgMsgNext = `${p.name} さんを外しました`;
     [1, 2].forEach(s => { if (has(s)) { const arr = s === 1 ? p.t1 : p.t2, before = G.ateText(arr[a.aj]); arr[a.aj] = null; recAte(p, a.aj, s, before); } });
   }
-  afterAsg();
-}
-function asgNext() {
-  const K = S.K, a = S.asg, r = K.rows[a.ri], ate = K.ate, lb = G.parseLabel(G.labelOf(r));
-  const pis = [...document.querySelectorAll('#asgPop [data-asgp]:checked')].map(x => +x.dataset.asgp);
-  if (!pis.length) { flash('先に ☑ で担当を選んでください'); return; }
-  const nj = G.nextWorkIdx(K, a.j); if (nj == null) { flash('次の稼働日が表の外です'); return; }
-  const naj = ateIdxOfK(K, nj); if (naj == null) { flash('次の稼働日が当て込みの表の外です'); return; }
-  const offA = x => { const kj = K.dates.findIndex(d => G.isoDay(d) === G.isoDay(ate.dates[x])); return kj >= 0 ? K.off[kj] : (ate.dates[x].getDay() === 0 || ate.dates[x].getDay() === 6); };
-  const names = [];
-  pis.forEach(pi => {
-    const p = ate.people[pi];
-    const before = { 1: p.t1.map(G.ateText), 2: p.t2.map(G.ateText) };
-    G.shiftPerson(ate, pi, naj, offA);
-    p.t1[naj] = lb;
-    for (let x = naj; x < ate.dates.length; x++) [1, 2].forEach(s => { const now = G.ateText((s === 1 ? p.t1 : p.t2)[x]); if (now !== before[s][x]) recAte(p, x, s, before[s][x]); });
-    names.push(p.name);
-  });
-  flash(`${names.join('・')} さんを ${mdS(K.dates[nj])} も「${r.proc}」にして、後の予定を 1 日ずらしました（保存で確定）`);
-  S.asgMsgNext = `${names.join('・')} さんを ${mdS(K.dates[nj])} も入れ、後の予定を 1 日ずらしました`;
   afterAsg();
 }
 function afterAsg() {
@@ -602,22 +639,6 @@ function asgPrev() {
   S.asgMsgNext = n ? `前日（${mdS(K.dates[pj])}）と同じ ${n} 人を入れました` : '前日にこの工程に入っていた人はいません（または、もう入っています）';
   afterAsg();
 }
-/* 計画が続く日も同じ人：☑ の人を、この日から後ろの「この工程の計画がある稼働日」に続けて入れる（計画が空いた日で止める） */
-function asgCont() {
-  const K = S.K, a = S.asg, r = K.rows[a.ri], ate = K.ate;
-  const pis = [...document.querySelectorAll('#asgPop [data-asgp]:checked')].map(x => +x.dataset.asgp);
-  if (!pis.length) { flash('先に ☑ で担当を選んでください'); return; }
-  let days = 0, full = 0;
-  for (let j = a.j + 1; j < K.dates.length; j++) {
-    if (K.off[j]) { if (r.plan[j]) {} else continue; }
-    if (!r.plan[j]) break;
-    const aj = ateIdxOfK(K, j); if (aj == null) break;
-    pis.forEach(pi => { const p = ate.people[pi]; if ([p.t1[aj], p.t2[aj]].some(l => l && l.xlRow === r.xlRow)) return; if (!asgSet(p, aj, r, true)) full++; });
-    days++;
-  }
-  S.asgMsgNext = `${days} 日分に同じ人を入れました${full ? `（2 つともふさがっていた ${full} マスは入れていません）` : ''}`;
-  afterAsg();
-}
 /* 人の 1 日に、この工程を入れる（空いていれば 1 つ目、だめなら 2 つ目）。noAsk のときはふさがっていたら入れない */
 function asgSet(p, aj, r, noAsk) {
   const lb = G.parseLabel(G.labelOf(r));
@@ -628,8 +649,7 @@ function asgSet(p, aj, r, noAsk) {
 }
 document.addEventListener('click', e => {
   if (e.target.closest('#asgPop [data-asgprev]')) asgPrev();
-  else if (e.target.closest('#asgPop [data-asgcont]')) asgCont();
-  else if (e.target.closest('#asgPop [data-asgnext]')) asgNext();
+  else if (e.target.closest('#asgPop [data-asgonly]')) { S.asgOnly = !S.asgOnly; const a = S.asg; if (a) openAsg(a.ri, a.j, null); }
   else if (e.target.closest('#asgPop [data-asgclose]')) closeAsg();
 });
 document.addEventListener('contextmenu', e => {
