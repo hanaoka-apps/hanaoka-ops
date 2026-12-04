@@ -12,8 +12,19 @@
     "currencies": ["USD", "EUR", "SGD"],
     "markupExport": -0.01,
     "markupImport": 0.01,
-    "minHour": 11                     … 銀行ページの「現在」がこの時刻より前なら、まだ当日の値でないとみなす
+    "minHour": 11,                    … 銀行ページの「現在」がこの時刻より前なら、まだ当日の値でないとみなす
+    "forward": {                      … 先物の参考値（省略すると先物は出さない）
+      "ratesAsOf": "2026-12",         … 金利を見直した月（画面に「○年○月時点」と出る）
+      "rates": { "JPY": 0.75, "USD": 3.75, "EUR": 2.00, "SGD": 1.50 },  … 年利（%）。政策金利など。変わったら書き換える
+      "adjust": { "USD": 0.35, "EUR": 0.25, "SGD": 0.60 }               … 省略可。外貨の金利に足す調整幅（%）。
+                                                                          政策金利だけだと銀行の先物より差が小さく出るので、i-Deal と見比べて決める
+    }
   }
+
+先物の参考値（金利差方式）:
+  仲値 S＝(TTB＋TTS)÷2（1単位あたり）、期間 t＝m÷12（m＝1・2・3か月）として
+    スワップ＝S×(1＋円金利×t)÷(1＋外貨金利×t)−S   （小数第2位で四捨五入。輸出・輸入とも同じ値）
+  ページが（公表TTB／TTS＋スワップ）×（1＋掛値）で先物の参考値を出す。
 
 祝日：内閣府の「国民の祝日」CSV（syukujitsu.csv。1列目が 2026/1/1 の形）を --holidays で渡す。
 銀行の休業日（12/31・1/2・1/3）と土日はこのスクリプトが足す。
@@ -30,7 +41,9 @@
     "rateAsOf": "2026-12-01T11:00:00+09:00", "source": "三井住友銀行 公表レート（店頭・電話）", "sourceUrl": "…",
     "markupExport": -0.01, "markupImport": 0.01, "createdAt": "…",
     "rates": [ { "currency": "USD", "unit": 1, "pubTTB": 159.81, "pubTTS": 161.81,
-                 "exportRate": 158.21, "importRate": 163.43 }, … ] }
+                 "exportRate": 158.21, "importRate": 163.43,
+                 "swaps": { "1": -0.40, "2": -0.79, "3": -1.19 }, "swapAsOf": "2026-12" }, … ] }
+    （swaps・swapAsOf は forward の設定があるときだけ。リストの Swap1mExp〜Swap3mImp・SwapAsOf に入れる）
 
 終了コード: 0＝下書きを書いた、または今日は対象日でないので何もしなかった／1＝取得・読み取りに失敗／2＝設定・引数の不備
 標準出力の最後の行が結果の説明（通知や常駐スクリプトのログに使う）。
@@ -141,6 +154,15 @@ def internal_rates(ttb, tts, unit, markup_export, markup_import):
     return exp, imp
 
 
+def forward_swap(ttb, tts, unit, rate_jpy, rate_foreign, months):
+    """金利差から計算したスワップ（1単位あたり、円）。rate_* は年利の %。小数第2位で四捨五入"""
+    s = (Decimal(ttb) + Decimal(tts)) / 2 / Decimal(unit)
+    t = Decimal(months) / Decimal(12)
+    rj = Decimal(str(rate_jpy)) / 100
+    rf = Decimal(str(rate_foreign)) / 100
+    return round2(s * (1 + rj * t) / (1 + rf * t) - s)
+
+
 # ---------------------------------------------------------------- 営業日
 
 def load_holidays(path):
@@ -205,7 +227,30 @@ def load_settings(path):
     mh = s.get('minHour', 11)
     if not isinstance(mh, int) or not 0 <= mh <= 23:
         raise ConfigError('設定の minHour は 0〜23 の整数で書いてください')
-    return {'currencies': cur, 'markupExport': s['markupExport'], 'markupImport': s['markupImport'], 'minHour': mh}
+    fwd = s.get('forward')
+    if fwd is not None:
+        if not isinstance(fwd, dict):
+            raise ConfigError('設定の forward は { "ratesAsOf": "YYYY-MM", "rates": {…} } の形で書いてください')
+        if not isinstance(fwd.get('ratesAsOf'), str) or not re.fullmatch(r'\d{4}-\d{2}', fwd['ratesAsOf']):
+            raise ConfigError('設定の forward.ratesAsOf は "2026-12" の形で書いてください（金利を見直した月）')
+        rates = fwd.get('rates')
+        if not isinstance(rates, dict):
+            raise ConfigError('設定の forward.rates は { "JPY": 0.75, "USD": 3.75, … } の形で書いてください')
+        for c in ['JPY', *cur]:
+            v = rates.get(c)
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or not -5 <= v <= 30:
+                raise ConfigError(f'設定の forward.rates に {c} の金利（年利の %。例 3.75）がありません')
+        adjust = fwd.get('adjust') or {}
+        if not isinstance(adjust, dict):
+            raise ConfigError('設定の forward.adjust は { "USD": 0.35, … } の形で書いてください（省略可）')
+        for k, v in adjust.items():
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or not -3 <= v <= 3:
+                raise ConfigError(f'設定の forward.adjust の {k} は -3〜3 の数（年利の %）で書いてください')
+        # 外貨の金利に調整幅を足した値で計算する（銀行の先物と政策金利の差を埋めるため。i-Deal の値と見比べて決める）
+        fwd = {'ratesAsOf': fwd['ratesAsOf'],
+               'rates': {k: rates[k] + (adjust.get(k, 0) if k != 'JPY' else 0) for k in ['JPY', *cur]}}
+    return {'currencies': cur, 'markupExport': s['markupExport'], 'markupImport': s['markupImport'], 'minHour': mh,
+            'forward': fwd}
 
 
 # ---------------------------------------------------------------- 下書き
@@ -224,8 +269,14 @@ def build_draft(html, settings, today, now=None):
     for c in settings['currencies']:
         r = rates[c]
         exp, imp = internal_rates(r['ttb'], r['tts'], r['unit'], settings['markupExport'], settings['markupImport'])
-        rows.append({'currency': c, 'unit': r['unit'], 'pubTTB': float(r['ttb']), 'pubTTS': float(r['tts']),
-                     'exportRate': float(exp), 'importRate': float(imp)})
+        row = {'currency': c, 'unit': r['unit'], 'pubTTB': float(r['ttb']), 'pubTTS': float(r['tts']),
+               'exportRate': float(exp), 'importRate': float(imp)}
+        fwd = settings.get('forward')
+        if fwd:
+            row['swaps'] = {str(m): float(forward_swap(r['ttb'], r['tts'], r['unit'], fwd['rates']['JPY'], fwd['rates'][c], m))
+                            for m in (1, 2, 3)}
+            row['swapAsOf'] = fwd['ratesAsOf']
+        rows.append(row)
     last = calendar.monthrange(today.year, today.month)[1]
     return {
         'kind': 'exchange_rate_draft', 'version': 1,

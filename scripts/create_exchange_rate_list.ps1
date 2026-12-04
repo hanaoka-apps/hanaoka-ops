@@ -75,7 +75,7 @@ $Columns = @(
   (Col-Number 'Swap1mImp'    'スワップ1ヶ月輸入'),
   (Col-Number 'Swap2mImp'    'スワップ2ヶ月輸入'),
   (Col-Number 'Swap3mImp'    'スワップ3ヶ月輸入'),
-  (Col-Text   'SwapAsOf'     'スワップの時点'),           # 2026-11（スワップを i-Deal で取った月。半年に1回取り直す）
+  (Col-Text   'SwapAsOf'     'スワップの時点'),           # 2026-12（先物の計算に使った金利を見直した月）
   (Col-Choice 'Status'       '状態' $StatusChoices $true),
   (Col-Text   'ConfirmedBy'  '確定した人'),
   (Col-Date   'ConfirmedAt'  '確定日時'),

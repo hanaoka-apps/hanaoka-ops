@@ -184,5 +184,66 @@ class RunTest(unittest.TestCase):
         self.assertEqual(T.main(['--settings', str(self.dir / 'none.json'), '--out', str(self.dir / 'o.json')]), 2)
 
 
+FORWARD = {'ratesAsOf': '2026-12', 'rates': {'JPY': 0.5, 'USD': 3.5, 'EUR': 2.0, 'SGD': 1.5}}   # 架空の金利
+
+
+class ForwardTest(unittest.TestCase):
+    def test_swap_formula(self):
+        # 仲値 150、円0.5%・ドル3.5%：1か月 150×(1+0.005/12)/(1+0.035/12)−150 ＝ −0.3740… → −0.37
+        self.assertEqual(T.forward_swap('149.00', '151.00', 1, 0.5, 3.5, 1), Decimal('-0.37'))
+        # 3か月 150×1.00125/1.00875−150 ＝ −1.1152… → −1.12
+        self.assertEqual(T.forward_swap('149.00', '151.00', 1, 0.5, 3.5, 3), Decimal('-1.12'))
+        # 外貨のほうが金利が低ければ、スワップはプラス
+        self.assertGreater(T.forward_swap('149.00', '151.00', 1, 2.0, 1.0, 3), 0)
+        # 100 単位の表示は 1 単位に直してから
+        self.assertEqual(T.forward_swap('450.00', '466.00', 100, 0.5, 3.5, 3), Decimal('-0.03'))
+
+
+class ForwardRunTest(RunTest):
+    def setUp(self):
+        super().setUp()
+        (self.dir / '_exchange_rate' / 'settings.json').write_text(json.dumps({**SETTINGS, 'forward': FORWARD}), encoding='utf-8')
+
+    def test_writes_draft(self):
+        code, _ = self.run_()
+        self.assertEqual(code, 0)
+        usd = self.draft()['rates'][0]
+        self.assertEqual(usd['swapAsOf'], '2026-12')
+        self.assertEqual(set(usd['swaps']), {'1', '2', '3'})
+        self.assertTrue(all(v < 0 for v in usd['swaps'].values()))
+        self.assertLess(usd['swaps']['3'], usd['swaps']['1'])   # 期間が長いほど差が大きい
+
+    def test_missing_rate(self):
+        bad = {**SETTINGS, 'forward': {'ratesAsOf': '2026-12', 'rates': {'JPY': 0.5, 'USD': 3.5}}}
+        (self.dir / '_exchange_rate' / 'settings.json').write_text(json.dumps(bad), encoding='utf-8')
+        with self.assertRaises(T.ConfigError) as cm:
+            self.run_()
+        self.assertIn('EUR', str(cm.exception))
+
+    def test_adjust(self):
+        # 調整幅は外貨の金利に足す：ドル 3.5%＋0.5%＝4.0% で計算したのと同じになる
+        s = {**SETTINGS, 'forward': {**FORWARD, 'adjust': {'USD': 0.5}}}
+        (self.dir / '_exchange_rate' / 'settings.json').write_text(json.dumps(s), encoding='utf-8')
+        self.run_()
+        usd = self.draft()['rates'][0]
+        self.assertEqual(usd['swaps']['3'], float(T.forward_swap('147.37', '148.50', 1, 0.5, 4.0, 3)))
+        bad = {**SETTINGS, 'forward': {**FORWARD, 'adjust': {'USD': '0.5'}}}
+        (self.dir / '_exchange_rate' / 'settings.json').write_text(json.dumps(bad), encoding='utf-8')
+        with self.assertRaises(T.ConfigError):
+            self.run_('--force')
+
+    def test_bad_as_of(self):
+        bad = {**SETTINGS, 'forward': {**FORWARD, 'ratesAsOf': '2026/12'}}
+        (self.dir / '_exchange_rate' / 'settings.json').write_text(json.dumps(bad), encoding='utf-8')
+        with self.assertRaises(T.ConfigError):
+            self.run_()
+
+
+class NoForwardTest(RunTest):
+    def test_writes_draft(self):
+        self.run_()
+        self.assertNotIn('swaps', self.draft()['rates'][0])
+
+
 if __name__ == '__main__':
     unittest.main()
