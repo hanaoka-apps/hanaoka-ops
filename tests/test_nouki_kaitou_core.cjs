@@ -451,3 +451,9 @@ console.log('ok-proc');
   assert.strictEqual(A.frames.DA.order[24], 0);
   console.log('ok-prep');
 })();
+
+/* 特注（/T）は1週間前、AB・GB・AST は /T でも2週間前、リフトは除く（2026/12/4） */
+{ const C2 = require('../nouki_kaitou_core.js'), assert2 = require('assert');
+  assert2.equal(C2.useDays('UDALS/T', 'DA'), 7); assert2.equal(C2.useDays('UDAAST/T', 'DA'), 14);
+  assert2.equal(C2.useDays('UDALS', 'DA'), 0); assert2.equal(C2.useDays('UDL15/T', 'UDL15'), 0);
+  console.log('ok-toku'); }
