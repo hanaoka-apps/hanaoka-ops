@@ -121,7 +121,7 @@ batchRun=async reqs=>{ console.log(reqs); return {done:reqs.length,failed:[]}; }
 ```
 
 ### 画面（本物のデータ）
-- サインイン済みのブラウザで、公開先の `https://hanaoka-apps.github.io/hanaoka-ops/price_check.html` を開いて**読むだけ**にする。保存・削除はしない。
+- サインイン済みのブラウザで、公開先の `https://apps.hanaoka-corp.co.jp/price_check.html` を開いて**読むだけ**にする。保存・削除はしない。
 - 出したばかりのときは、古いファイルが残っていることがある。URL に `?v=何か` を付けて開き直す。
 - アプリ内のブラウザ（Claude のブラウザの画面など）は、サインインのポップアップが止められたり、個人の Microsoft アカウントに進んだりしてサインインできないことがある。そのときは Chrome など、会社のアカウントでサインインしたブラウザを使う。
 - 確かめられなかったことは、そう伝える。

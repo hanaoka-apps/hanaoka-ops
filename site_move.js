@@ -13,7 +13,11 @@
    ============================================================ */
 /* SITE_MOVE_BEGIN */
 (function () {
-  var ON = false;   // 切り替えの日に true にする
+  var ON = true;   // 2026-12-08 切り替え（false にすると移さない）
+  // 移さない画面：設定の引っ越し・サインインの戻り先と、
+  // この端末にだけ記録がある画面（入金消込・EC売上・ふるさと納税。使う人への個別の案内が済んだら、ここから外す）
+  var STAY = ['hikkoshi.html', 'auth.html',
+              'nyukin_cockpit.html', 'ar_billing.html', 'ec_sales.html', 'furusato_sales.html'];
   try {
     if (!ON || location.hostname !== 'hanaoka-apps.github.io') return;
     var base = '/hanaoka-ops/';
@@ -21,7 +25,7 @@
     if (p === '/hanaoka-ops') p = base;
     if (p.indexOf(base) !== 0) return;
     var rest = p.slice(base.length);
-    if (rest === 'hikkoshi.html' || rest === 'auth.html') return;
+    if (STAY.indexOf(rest) >= 0) return;
     if (window.top !== window.self) return;
     window.__haMoving = true;
     location.replace('https://apps.hanaoka-corp.co.jp/' + rest + location.search + location.hash);
