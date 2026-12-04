@@ -420,7 +420,7 @@ function renderHelp() {
 <li>「当て込み」で、人 × 日のマスをなぞって選び、右の候補から仕事を押す。自分の班の工程が先、ほかの班（応援）はあと。</li>
 <li>1 人 1 日に 2 つの仕事は「└ 2つ目」の行に入れる。外作の工程は出ません。</li>
 <li>管理表のマスにマウスを乗せると、その日の担当が出ます。</li>
-<li><b>当て込みは管理表で</b>：計画か実績のマスを右クリック → 右の担当パネルで ☑。パネルを開いたままなら、マスを押すだけでその日・その工程に切り替わる。「›」で小さくできる。「保存」でパネルは閉じる。名前の横の札は、その日ほかに入っている仕事。「⟲ 前日と同じ人」で前の日と同じ人を入れる。1 人 1 日 2 つまで（2 つ目は確かめが出る）。パネルは × で閉じるまで出たまま、ほかの計画のマスを押すと切り替わる。</li><li><b>当て込み確認</b>：人ごとに並べて見る・直す。現場シートの印刷もここから。管理表の印刷は管理表の「🖨 現場用印刷」。</li>
+<li><b>当て込みは管理表で</b>：計画か実績のマスを右クリック → 右の担当パネルで ☑。パネルを開いたままなら、マスを押すだけでその日・その工程に切り替わる。「›」で小さくできる。「保存」でパネルは閉じる。名前の横の札は、その日ほかに入っている仕事。「⟲ 前日と同じ人」で前の日と同じ人を入れる。1 人 1 日 2 つまで（2 つ目は確かめが出る）。パネルは × で閉じるまで出たまま、ほかの計画のマスを押すと切り替わる。</li><li><b>工程の並べ替え</b>：並びが「会社・機種」のとき、工程の名前にマウスを乗せると ▲▼ が出る（同じ機種の中で上・下へ）。「＋ 工程を足す」は「入れる場所」で好きな位置に入れられる。並びは保存すると残る（Excel がなくなっても）。</li><li><b>当て込み確認</b>：人ごとに並べて見る・直す。現場シートの印刷もここから。管理表の印刷は管理表の「🖨 現場用印刷」。</li>
 <li>「担当・工程で探す」に名前を入れると、その人が入っている計画のマスがオレンジになり、近い日の一覧が出ます。</li>
 </ul>
 <h3>■ 印刷</h3>
@@ -724,6 +724,7 @@ function openRowEdit(ri) {
   box.innerHTML = `<div class="dlg"><h3>${r ? '行を直す' : '工程を足す'}</h3>
     ${r ? '' : `<label>案件（案件マスタ）<select id="rdAnken">${ank.map((a, i) => `<option value="${i}">${esc(a.co)} ／ ${esc(a.model)} ／ ${esc(a.spec || '')}</option>`).join('')}</select></label>`}
     ${r ? `<label>会社名<input id="rdCo" value="${esc(v.co)}"></label><label>機種<input id="rdModel" value="${esc(v.model)}"></label><label>仕様<input id="rdSpec" value="${esc(v.spec)}"></label>` : ''}
+    ${r ? '' : '<label>入れる場所<select id="rdPos"></select></label>'}
     <label>班<select id="rdHan">${opt(G.HAN_ORDER, v.han || G.HAN_ORDER[0])}</select></label>
     <label>工程<input id="rdProc" value="${esc(v.proc || '')}" placeholder="例：刻み、総組"></label>
     <label>状態<select id="rdState">${opt(['進行中', '終了'], v.state || '進行中')}</select></label>
@@ -731,6 +732,16 @@ function openRowEdit(ri) {
     <div class="sub">「終了」にすると、管理表・印刷・当て込みの候補から外れます（行は消えません）。</div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px"><button class="btn ghost" data-rd="cancel">やめる</button><button class="btn" data-rd="ok">${r ? '直す' : '足す'}</button></div></div>`;
   box.hidden = false; S.rdRi = ri; S.rdAnk = ank;
+  if (!r) { const fill = () => fillPos(ank[+$('rdAnken').value]); $('rdAnken').onchange = fill; fill(); }
+}
+/* 足す工程を入れる場所：その機種の今の工程の並びから選ぶ */
+function rdGroup(a) {
+  const K = S.K, mk = G.modelKey(a);
+  return G.sortByModel(K.rows, K.rows.map((x, i) => i).filter(i => G.modelKey(K.rows[i]) === mk), K.rowOrd);
+}
+function fillPos(a) {
+  const K = S.K, grp = rdGroup(a);
+  $('rdPos').innerHTML = (grp.length ? `<option value="first">いちばん上</option>` : '') + grp.map((i, n) => `<option value="${i}"${n === grp.length - 1 ? ' selected' : ''}>「${esc(K.rows[i].proc)}」${K.rows[i].han ? '（' + esc(K.rows[i].han) + '）' : ''} の下</option>`).join('') || '<option value="last">（まだ工程がない）</option>';
 }
 document.addEventListener('click', e => {
   const b = e.target.closest('#rowDlg [data-rd]'); if (!b) return;
@@ -743,9 +754,21 @@ document.addEventListener('click', e => {
       const maxX = Math.max(5, ...K.rows.map(x => x.xlRow));
       r = { xlRow: maxX + 2, co: a.co, model: a.model, spec: a.spec, order: a.order, before: null, staff: '', memo: '', cls: '', target: (K.rows.find(x => x.co === a.co && x.model === a.model) || {}).target || null,
             plan: Array(n).fill(null), rec: Array(n).fill(null), act: Array(n).fill(null), added: true };
+      var grp = rdGroup(a), pos = g('rdPos');
       K.rows.push(r);
-    } else { r = K.rows[S.rdRi]; r.co = g('rdCo'); r.model = g('rdModel'); r.spec = g('rdSpec'); }
+    } else { r = K.rows[S.rdRi]; var oldKey = G.rowKey(r), oldMk = G.modelKey(r); r.co = g('rdCo'); r.model = g('rdModel'); r.spec = g('rdSpec'); }
     r.han = g('rdHan'); r.cls = r.han.replace(/班$/, ''); r.proc = g('rdProc'); r.state = g('rdState') === '終了' ? '終了' : '進行中'; r.inout = g('rdInout');
+    if (S.rdRi == null && grp.length) {
+      /* 選んだ場所に入れる（その機種の並びを HTML で覚える） */
+      const ri = K.rows.length - 1, at = pos === 'first' ? 0 : grp.indexOf(+pos) + 1;
+      grp.splice(at < 0 ? grp.length : at, 0, ri);
+      K.rowOrd = Object.assign({}, K.rowOrd || {}); K.rowOrd[G.modelKey(r)] = grp.map(i => G.rowKey(K.rows[i]));
+    } else if (S.rdRi != null && K.rowOrd && K.rowOrd[oldMk]) {
+      /* 行を直して印が変わったら、並びの中の印も直す（機種を変えたらその機種の最後へ） */
+      K.rowOrd = Object.assign({}, K.rowOrd); const l = K.rowOrd[oldMk].slice(), n = l.indexOf(oldKey);
+      if (G.modelKey(r) === oldMk) { if (n >= 0) l[n] = G.rowKey(r); } else if (n >= 0) l.splice(n, 1);
+      K.rowOrd[oldMk] = l;
+    }
     S.rowEdits[r.xlRow] = S.rdRi == null ? '追加' : '変更';
     renderKanri(); updTrial();
   }
