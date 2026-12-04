@@ -360,10 +360,24 @@ footer b{color:var(--goldDark)}
 .rank-bar .bar-col{position:relative; height:22px; background:#eef1f8; border-radius:6px; overflow:hidden}
 .rank-bar .bar-col .b{position:absolute; left:0; top:0; height:100%; border-radius:6px; background:linear-gradient(90deg,var(--navy),var(--navy2)); transition:width 0.9s cubic-bezier(.4,0,.2,1)}
 
+/* 担当者別 売上達成率（単月・累計）: 列が多いので横にスクロールできるようにする */
+.ra-wrap{overflow-x:auto}
+.ra-head, .rank-bar.ra-row{
+  grid-template-columns: 36px minmax(130px,1.3fr) 84px 84px 72px 92px 92px 150px 110px;
+  min-width:950px; gap:10px;
+}
+.ra-head{display:grid; align-items:end; padding:0 12px 4px 12px; font-size:11px; color:var(--gray); font-weight:600}
+.ra-head span{text-align:right}
+.ra-head span.l{text-align:left}
+.ra-head span.sep, .rank-bar.ra-row .sep{border-left:1px solid var(--line); padding-left:10px}
+.rank-bar.ra-row .pct small{display:block; font-weight:500; font-size:10px; color:var(--gray)}
+
 @media (max-width:1100px){
   .tk-grid{grid-template-columns:1fr}
   .prod-grid{grid-template-columns:1fr}
   .rank-bar{grid-template-columns: 30px 1fr 90px 70px}
+  .ra-head, .rank-bar.ra-row{grid-template-columns: 30px 120px 74px 74px 66px 82px 82px 140px; min-width:790px}
+  .ra-head .ra-barh{display:none}
   .rank-bar.with-prev{grid-template-columns: 30px 1fr 90px 90px 70px}
   .rank-bar .bar-col{display:none}
 }
@@ -1364,7 +1378,7 @@ function _toggleNavSection(id) {
 </section>
 
 <section class="prod-section">
-  <h2 class="exp-title">担当者別 単月売上達成率 <span class="hint">対象月実績 ÷ 対象月計画（月は最上部の期間セレクタを使用）</span></h2>
+  <h2 class="exp-title">担当者別 売上達成率（単月・累計） <span class="hint">単月＝対象月実績 ÷ 対象月計画／累計達成率＝期間の月別達成率の平均（人事考課と同じ取り方）。月は最上部の期間セレクタを使用</span></h2>
   <div id="repAchiMonthLabel" style="font-size:12px; color:var(--gray); margin:4px 0 10px 0"></div>
   <div id="repAchiList"></div>
 </section>
@@ -3411,23 +3425,49 @@ function renderRepQtyRanking(){
 // 「在庫分」担当は人ではない枠のため末尾に配置
 // 拠点順: 本社→大阪→名古屋→ソリューション→その他, 在庫分は最後
 // 対象月は期間セレクタの singleYm を使用（年度累計モードでも rp.singleYm は直近完了月が入る）
+// 期間（YYYYMM〜YYYYMM）の月一覧
+function _ymListInRange(fromYm, toYm){
+  const out = [];
+  let y = parseInt(fromYm.slice(0,4)), m = parseInt(fromYm.slice(4,6));
+  const end = parseInt(toYm.slice(0,4))*100 + parseInt(toYm.slice(4,6));
+  while (y*100 + m <= end && out.length < 60){
+    out.push(String(y*100 + m));
+    m++; if (m > 12){ m = 1; y++; }
+  }
+  return out;
+}
 function renderRepAchievement(){
   const rp = reportingPeriod(curFY);
   const targetYm = rp.singleYm;
   const cur = rowsOfMonth(curFY, targetYm).filter(r=>!isInternalTransfer(r));
 
+  // 累計: 累計の期間（fromYm〜toYm）。担当×月の実績を作る
+  const months = _ymListInRange(rp.fromYm, rp.toYm);
+  const rangeRows = rowsOfRange(rp.fromYm, rp.toYm).filter(r=>!isInternalTransfer(r));
+
   // ラベル表示
   const lbl = document.getElementById("repAchiMonthLabel");
-  if (lbl) lbl.textContent = `対象月: ${targetYm.slice(0,4)}年${targetYm.slice(4,6)}月（${cur.length.toLocaleString()}明細）`;
+  const _ymTxt = ym => `${ym.slice(0,4)}年${parseInt(ym.slice(4,6))}月`;
+  if (lbl) lbl.textContent = `単月: ${_ymTxt(targetYm)}（${cur.length.toLocaleString()}明細）／ 累計: ${_ymTxt(rp.fromYm)}〜${_ymTxt(rp.toYm)}（${months.length}か月）`;
 
   const m = new Map();
-  for (const r of cur){
+  const addRep = (r)=>{
     const cd = r[IDX.rep_cd];
-    if (!cd) continue;
-    if (!m.has(cd)) m.set(cd, {nm:r[IDX.rep_nm]||cd, base:r[IDX.base]||"", sales_div:r[IDX.sales_div]||"", amt:0});
-    m.get(cd).amt += r[IDX.amount];
+    if (!cd) return null;
+    if (!m.has(cd)) m.set(cd, {nm:r[IDX.rep_nm]||cd, base:r[IDX.base]||"", sales_div:r[IDX.sales_div]||"", amt:0, byMonth:{}});
+    return m.get(cd);
+  };
+  for (const r of cur){
+    const o = addRep(r); if (!o) continue;
+    o.amt += r[IDX.amount];
   }
-  // 計画: 担当者別 単月計画（targetYm のみ）
+  for (const r of rangeRows){
+    const o = addRep(r); if (!o) continue;
+    const v = r[IDX.ym];
+    const ym = (typeof v === "number") ? String(v).padStart(6,"0") : String(v||"").padStart(6,"0");
+    o.byMonth[ym] = (o.byMonth[ym] || 0) + r[IDX.amount];
+  }
+  // 計画: 担当者別 月計画
   function repPlanMonth(cd, ym){
     const b = RAW.rep_budget || {};
     const months = b[cd];
@@ -3457,36 +3497,62 @@ function renderRepAchievement(){
     .map(([cd,o])=>{
       const plan = repPlanMonth(cd, targetYm);
       const pct = plan ? o.amt/plan*100 : null;
-      return {cd, nm:o.nm, base:o.base, sales_div:o.sales_div, amt:o.amt, plan, pct, _bo: baseOrder({nm:o.nm, base:o.base, sales_div:o.sales_div})};
+      // 累計: 月ごとの達成率（実績÷計画）を出して平均（人事考課と同じ）。計画のない月は数えない
+      let cumAmt = 0, cumPlan = 0, rateSum = 0, rateN = 0;
+      for (const ym of months){
+        const pl = repPlanMonth(cd, ym);
+        const ac = o.byMonth[ym] || 0;
+        cumAmt += ac; cumPlan += pl;
+        if (pl > 0){ rateSum += ac/pl*100; rateN++; }
+      }
+      const cumPct = rateN ? rateSum/rateN : null;            // 月別達成率の平均
+      const cumPctAmt = cumPlan ? cumAmt/cumPlan*100 : null;   // 参考: 累計実績÷累計目標
+      return {cd, nm:o.nm, base:o.base, sales_div:o.sales_div, amt:o.amt, plan, pct,
+              cumAmt, cumPlan, cumPct, cumPctAmt, rateN,
+              _bo: baseOrder({nm:o.nm, base:o.base, sales_div:o.sales_div})};
     })
-    .filter(x=>x.plan > 0)
+    .filter(x=>x.plan > 0 || x.cumPlan > 0)
     .sort((a,b)=>{
-      // 全担当を達成率の高い順に並べる (拠点でグループ分けしない)
+      // 全担当を単月達成率の高い順に並べる (拠点でグループ分けしない)
       // 在庫分の枠は人ではないので最後にまとめる
       const sa = (a._bo === 99) ? 1 : 0, sb = (b._bo === 99) ? 1 : 0;
       if (sa !== sb) return sa - sb;
-      if ((b.pct||0) !== (a.pct||0)) return (b.pct||0) - (a.pct||0);
+      const pa = (a.pct == null) ? -1 : a.pct, pb = (b.pct == null) ? -1 : b.pct;   // 単月計画なしは下へ
+      if (pb !== pa) return pb - pa;
+      if ((b.cumPct||0) !== (a.cumPct||0)) return (b.cumPct||0) - (a.cumPct||0);
       return b.amt - a.amt;  // 同率なら金額の大きい順
     })
     .slice(0, 30);
 
   const host = document.getElementById("repAchiList");
-  if (!arr.length){ host.innerHTML = `<div class="no-data">${targetYm.slice(0,4)}/${targetYm.slice(4,6)} の担当者単月計画が未設定です（目標_担当者目標出力.csv を確認）</div>`; return; }
-  const max = arr.length ? Math.max(...arr.map(x=>x.pct||0), 100) : 100;
-  host.innerHTML = arr.map((x,i)=>{
-    const cls = x.pct>=100 ? "up" : (x.pct>=80?"neutral":"down");
+  if (!arr.length){ host.innerHTML = `<div class="no-data">${targetYm.slice(0,4)}/${targetYm.slice(4,6)} の担当者計画が未設定です（目標_担当者目標出力.csv を確認）</div>`; return; }
+  const max = Math.max(...arr.map(x=>x.pct||0), 100);
+  const clsOf = v => v>=100 ? "up" : (v>=80 ? "neutral" : "down");
+  const head = `<div class="ra-head">
+      <span></span><span class="l">担当者</span>
+      <span>単月実績</span><span>単月目標</span><span>単月達成率</span>
+      <span class="sep">累計実績</span><span>累計目標</span><span>累計達成率<br>（月別の平均）</span>
+      <span class="ra-barh"></span></div>`;
+  host.innerHTML = `<div class="ra-wrap">` + head + arr.map((x,i)=>{
     const top3 = i<3 ? "top3" : "";
+    const single = x.pct == null
+      ? `<div class="amt">${fmtMan(x.amt)} 万</div><div class="amt" style="color:var(--gray); font-weight:500">―</div><div class="pct neutral">―</div>`
+      : `<div class="amt">${fmtMan(x.amt)} 万</div><div class="amt" style="color:var(--gray); font-weight:500">${fmtMan(x.plan)} 万</div><div class="pct ${clsOf(x.pct)}">${x.pct.toFixed(1)}%</div>`;
+    const cum = x.cumPct == null
+      ? `<div class="pct neutral">―</div>`
+      : `<div class="pct ${clsOf(x.cumPct)}">${x.cumPct.toFixed(1)}%<small>${x.rateN}か月 ／ 額ベース ${x.cumPctAmt.toFixed(1)}%</small></div>`;
     return `
-      <div class="rank-bar ${top3}">
+      <div class="rank-bar ra-row ${top3}">
         <div class="rk">${i+1}</div>
         <div class="name">${esc(x.nm)} <span style="color:var(--gray); font-size:11px; margin-left:6px">${esc(x.base)}</span></div>
-        <div class="amt">${fmtMan(x.amt)} 万</div>
-        <div class="amt" style="color:var(--gray); font-weight:500">目標 ${fmtMan(x.plan)} 万</div>
-        <div class="pct ${cls}">${x.pct.toFixed(1)}%</div>
-        <div class="bar-col"><div class="b" style="width:${Math.min(x.pct/max*100, 100)}%"></div></div>
+        ${single}
+        <div class="amt sep">${fmtMan(x.cumAmt)} 万</div>
+        <div class="amt" style="color:var(--gray); font-weight:500">${fmtMan(x.cumPlan)} 万</div>
+        ${cum}
+        <div class="bar-col"><div class="b" style="width:${Math.min((x.pct||0)/max*100, 100)}%"></div></div>
       </div>
     `;
-  }).join("");
+  }).join("") + `</div>`;
 }
 
 // ---------- ベース切替ボタン 配線 ----------
