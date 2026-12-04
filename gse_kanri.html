@@ -85,11 +85,16 @@
   .kp tr.hanTop td{border-top:3px solid var(--navy)}
   .kp tr.kpA td,.kp tr.kpC td{color:var(--sub);font-size:11px}
   .kp tr.kpC td{background:#f6f7fb}
-  .kg td.c3 .mv{display:none;float:right;margin-left:2px} .kg tr.pl:hover td.c3 .mv{display:inline-flex;gap:1px}
-  .kg td.c3 .mv button{font-size:9px;line-height:1;padding:2px 3px;border:1px solid var(--line-strong);border-radius:4px;background:#fff;color:var(--navy);cursor:pointer}
-  .kg td.c3 .mv button:hover{background:var(--navy-soft)}
+  .kg .grip{display:inline-block;width:14px;margin-right:3px;color:#9aa0b4;font-size:15px;line-height:1;vertical-align:-1px;cursor:grab;user-select:none}
+  .kg tr.pl:hover .grip{color:var(--navy)} .kg .grip:active{cursor:grabbing}
+  .kg tr.dragging td{opacity:.45}
+  .kg tr.dropT td{box-shadow:inset 0 3px 0 var(--orange)} .kg tr.dropB td{box-shadow:inset 0 -3px 0 var(--orange)}
   .kb{display:inline-block;font-size:10px;line-height:1.45;padding:0 5px;border-radius:8px;font-weight:700;white-space:nowrap}
-  .kbP{background:#e8ecff;color:var(--navy)} .kbA{background:#fff1c9;color:#8a5a00} .kbH{background:#eef0f4;color:#3c4257}
+  .kbP{background:#e8ecff;color:var(--navy)} .kbA{background:#fff1c9;color:#8a5a00} .kbH{background:#eef0f4;color:#3c4257;border:1px solid #d5d9e3;padding:1px 5px}
+  .kbH.h1{background:#dbe7ff;color:#1f3f9a;border-color:#a9c1f5} .kbH.h2{background:#d9f3ef;color:#0d6b5d;border-color:#9fdcd1}
+  .kbH.h3{background:#ffe9d1;color:#9a4b00;border-color:#f5c38b} .kbH.h4{background:#e3f5d8;color:#2f6b12;border-color:#b5e09b}
+  .kbH.h5{background:#efe3d6;color:#6b4423;border-color:#d6bc9f} .kbH.h6{background:var(--navy);color:#fff;border-color:var(--navy)}
+  .kbH.h7{background:#efe0ff;color:#5b2a99;border-color:#cfaef5}
   .kbG{background:var(--green-soft);color:var(--green-ink)} .kbE{background:#eceef4;color:var(--mute)} .kbN{background:#f3eaff;color:var(--purple)}
   .kg.as td,.kg.as th{border:1px solid var(--line-strong)} .kg.as tr.asA td{background:#fffdf3} .kg.as tr.asP td{border-top:2px solid var(--line-strong)}
   .kg.ms td,.kg.ms th{text-align:left} .kg.ms td.n{text-align:right} .kg.ms tr.tot td{font-weight:800;background:var(--navy-soft)}
@@ -687,15 +692,18 @@ function renderKanri() {
 }
 /* 班・区分・状態は小さな札で（列が狭いので） */
 const HAN_S = { 'フレーム': 'フレ', '機工': '機工', 'サブ組': 'サブ', '総組': '総組', 'タイヤ組': 'タイヤ', '完組': '完組', 'ロボット': 'ロボ' };
-function hanChip(h) { const k = String(h || '').replace(/班$/, ''); return k ? `<span class="kb kbH">${esc(HAN_S[k] || k.slice(0, 3))}</span>` : ''; }
+const HAN_C = { 'フレーム': 'h1', '機工': 'h2', 'サブ組': 'h3', '総組': 'h4', 'タイヤ組': 'h5', '完組': 'h6', 'ロボット': 'h7' };
+function hanChip(h) { const k = String(h || '').replace(/班$/, ''); return k ? `<span class="kb kbH ${HAN_C[k] || ''}">${esc(HAN_S[k] || k.slice(0, 3))}</span>` : ''; }
 function stChip(s) { s = String(s || ''); if (!s) return ''; const c = /終了/.test(s) ? 'kbE' : /進行/.test(s) ? 'kbG' : 'kbN'; return `<span class="kb ${c}">${esc(s.replace(/中$/, ''))}</span>`; }
 /* 工程の並べ替え（会社・機種の並びで、HTML で入れるとき）。同じ機種の中で 1 つ上・下へ */
 function canMove() { return S.order === 'model' && S.src === 'html' && !!S.kj; }
-function moveRow(ri, d) {
+/* ri の行を、tr の行の上（after=false）か下（after=true）へ動かす。同じ機種の中だけ */
+function moveRowTo(ri, tr, after) {
   const K = S.K, r = K.rows[ri], mk = G.modelKey(r);
-  const grp = G.sortByModel(K.rows, K.rows.map((x, i) => i).filter(i => G.modelKey(K.rows[i]) === mk), K.rowOrd);
-  const at = grp.indexOf(ri), to = at + d; if (to < 0 || to >= grp.length) return;
-  [grp[at], grp[to]] = [grp[to], grp[at]];
+  if (ri === tr || G.modelKey(K.rows[tr]) !== mk) return;
+  const grp = G.sortByModel(K.rows, K.rows.map((x, i) => i).filter(i => G.modelKey(K.rows[i]) === mk), K.rowOrd).filter(i => i !== ri);
+  let at = grp.indexOf(tr); if (at < 0) return; if (after) at++;
+  grp.splice(at, 0, ri);
   K.rowOrd = Object.assign({}, K.rowOrd || {}); K.rowOrd[mk] = grp.map(i => G.rowKey(K.rows[i]));
   S.rowEdits['ord:' + mk] = '並べ替え'; renderKanri(); updTrial();
 }
@@ -710,7 +718,7 @@ function rowHtml(ri, first) {
   const dl = c.delay == null ? '' : c.delay > 0 ? `<td class="s gD bR late${okc}"${ttl}>遅れ${fmt(c.delay)}${rcv}</td>` : c.delay < 0 ? `<td class="s gD bR ahead${okc}"${ttl}>先行${fmt(-c.delay)}${rcv}</td>` : `<td class="s gD bR"${ttl}></td>`;
   const gai = c.outside ? ' <span class="gai">外作</span>' : '';
   const cls = (first ? ' first' : '') + (c.ended ? ' ended' : '');
-  let p = `<tr class="pl${cls}" data-ri="${ri}"><td class="fx c0" title="${esc(r.co)}">${esc(r.co)}</td><td class="fx c1" title="${esc(r.model)}${r.spec ? '\n仕様：' + esc(r.spec) : ''}">${esc(r.model)}</td><td class="fx c2" title="${esc(r.han)}">${hanChip(r.han)}</td><td class="fx c3" title="${esc(r.proc)}">${canMove() ? `<span class="mv"><button data-mv="-1" title="上へ">▲</button><button data-mv="1" title="下へ">▼</button></span>` : ''}${esc(r.proc)}${gai}</td><td class="fx c4"><span class="kb kbP">計画</span></td><td class="fx c5" title="${esc(r.state)}">${stChip(r.state)}</td>
+  let p = `<tr class="pl${cls}" data-ri="${ri}"><td class="fx c0" title="${esc(r.co)}">${canMove() ? '<span class="grip" draggable="true" title="つかんで上下にドラッグすると、同じ機種の中で好きな位置へ動かせます">⠿</span>' : ''}${esc(r.co)}</td><td class="fx c1" title="${esc(r.model)}${r.spec ? '\n仕様：' + esc(r.spec) : ''}">${esc(r.model)}</td><td class="fx c2" title="${esc(r.han)}">${hanChip(r.han)}</td><td class="fx c3" title="${esc(r.proc)}">${esc(r.proc)}${gai}</td><td class="fx c4"><span class="kb kbP">計画</span></td><td class="fx c5" title="${esc(r.state)}">${stChip(r.state)}</td>
     <td class="s gA">${fmt(r.order)}</td><td class="s gA">${fmt(c.cumPlan)}</td><td class="s gA bR${c.diff < 0 ? ' neg' : ''}">${c.diff == null ? '' : fmt(c.diff)}</td>
     <td class="s gM">${fmt(c.mTarget)}</td><td class="s gM bR">${fmt(c.mLand)}</td>${c.delay == null ? '<td class="s gD bR"></td>' : dl}`;
   let a = `<tr class="ac${c.ended ? ' ended' : ''}" data-ri="${ri}"><td class="fx c0"></td><td class="fx c1"></td><td class="fx c2"></td><td class="fx c3" title="${esc(r.staff)}${r.memo ? '\n担当メモ：' + esc(r.memo) : ''}">${$('fStaff').checked ? esc(r.staff || r.memo) : ''}</td><td class="fx c4"><span class="kb kbA">実績</span></td><td class="fx c5"></td>
@@ -836,9 +844,36 @@ function commitEdit(dl, dc, cancel) {
   select(S.sel.li + dl, S.sel.ci + dc, true);
   $('kgWrap').focus({ preventScroll: true });
 }
-$('kgBody').addEventListener('click', e => { const b = e.target.closest('[data-mv]'); if (!b) return; e.stopPropagation(); moveRow(+b.closest('tr').dataset.ri, +b.dataset.mv); });
+/* 左端の ⋮⋮ をつかんでドラッグ → 落とした行の上か下（行の上半分なら上、下半分なら下）へ。違う機種の行には落とせない */
+function dropMark(tr, after) {
+  document.querySelectorAll('#kgBody tr.dropT, #kgBody tr.dropB').forEach(x => x.classList.remove('dropT', 'dropB'));
+  if (tr) tr.classList.add(after ? 'dropB' : 'dropT');
+}
+function dropTarget(e) {
+  let tr = e.target.closest && e.target.closest('#kgBody tr[data-ri]'); if (!tr || S.dragRi == null) return null;
+  const ri = +tr.dataset.ri; if (G.modelKey(S.K.rows[ri]) !== G.modelKey(S.K.rows[S.dragRi])) return null;
+  /* 計画と実績の 2 行で 1 つ。計画の行の上半分＝上、実績の行の下半分＝下 */
+  const pl = document.querySelector(`#kgBody tr.pl[data-ri="${ri}"]`) || tr, after = !tr.classList.contains('pl');
+  const last = after ? [...document.querySelectorAll(`#kgBody tr[data-ri="${ri}"]`)].pop() : pl;
+  return { ri, pl, last, after };
+}
+$('kgBody').addEventListener('dragstart', e => {
+  const g = e.target.closest && e.target.closest('.grip'); if (!g) { e.preventDefault(); return; }
+  S.dragRi = +g.closest('tr').dataset.ri; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(S.dragRi));
+  g.closest('tr').classList.add('dragging'); const ac = g.closest('tr').nextElementSibling; if (ac) ac.classList.add('dragging');
+});
+$('kgBody').addEventListener('dragover', e => {
+  const d = dropTarget(e); if (!d) { dropMark(null); return; }
+  e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+  dropMark(d.last, d.after);
+});
+$('kgBody').addEventListener('drop', e => {
+  const d = dropTarget(e); dropMark(null); if (!d) return; e.preventDefault();
+  const ri = S.dragRi; S.dragRi = null; moveRowTo(ri, d.ri, d.after);
+});
+$('kgBody').addEventListener('dragend', () => { S.dragRi = null; dropMark(null); document.querySelectorAll('#kgBody tr.dragging').forEach(x => x.classList.remove('dragging')); });
 $('kgBody').addEventListener('mousedown', e => {
-  if (e.target.closest('[data-mv]')) return;
+  if (e.target.closest('.grip')) return;
   const td = e.target.closest('td.d'); if (!td || S.editing && S.editing.c.td === td) return;
   const m = td.id.match(/^c-(\d+)-([pa])-(\d+)$/); if (!m) return;
   const li = S.vis.findIndex(v => v[0] === +m[1] && v[1] === m[2]), ci = S.cols.indexOf(+m[3]);
@@ -1008,7 +1043,7 @@ $('reloadBtn').onclick = () => S.sample ? startSample() : loadAll();
 window.addEventListener('beforeunload', e => { if (Object.keys(S.edits).length || Object.keys(S.ateEdits).length || Object.keys(S.tbEdits).length || Object.keys(S.rowEdits).length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
 <script src="gse_kanri_calc.js?v=20261203e"></script>
-<script src="gse_kanri_tabs.js?v=20261204c"></script>
+<script src="gse_kanri_tabs.js?v=20261204e"></script>
 <script>init();</script>
 </body>
 </html>
