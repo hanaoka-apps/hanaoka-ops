@@ -89,6 +89,7 @@
 
   .notes { font-size: 12.5px; color: var(--text-sub); line-height: 1.8; margin-top: 4px; }
   .notes p { margin: 0; }
+  .notes .stale { color: var(--orange); font-weight: 700; }
   .state { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow); padding: 40px 20px; text-align: center; color: var(--text-sub); font-weight: 600; }
   .state.error { color: var(--red); text-align: left; }
   .demo-banner { background: var(--amber-soft); color: var(--text-main); border-radius: 10px; padding: 10px 14px; font-size: 12.5px; font-weight: 700; margin-bottom: 16px; }
@@ -145,6 +146,7 @@
         <div class="notes">
           <p id="sourceNote"></p>
           <p id="forwardNote"></p>
+          <p id="swapStale" class="stale" hidden></p>
           <p>前月比＝当月−前月</p>
         </div>
       </div>
@@ -195,6 +197,7 @@ function toRow(f) {
     markupExport: num(f.MarkupExport), markupImport: num(f.MarkupImport),
     rateAsOf: f.RateAsOf || null,
     confirmedAt: f.ConfirmedAt || '',
+    swapAsOf: /^\d{4}-\d{2}$/.test(String(f.SwapAsOf || '').trim()) ? String(f.SwapAsOf).trim() : null,
     swap: {
       exp: { 1: num(f.Swap1mExp), 2: num(f.Swap2mExp), 3: num(f.Swap3mExp) },
       imp: { 1: num(f.Swap1mImp), 2: num(f.Swap2mImp), 3: num(f.Swap3mImp) },
@@ -269,8 +272,30 @@ function render(month) {
   $('tblExp').innerHTML = table('exp', cur, prev);
   $('tblImp').innerHTML = table('imp', cur, prev);
   $('sourceNote').textContent = '※' + CFG.sourceNote.replace(/^※/, '');
-  $('forwardNote').textContent = CFG.showForward ? CFG.forwardNote : '';
+  $('forwardNote').textContent = CFG.showForward ? forwardNoteText(month, cur) : '';
   $('forwardNote').hidden = !CFG.showForward;
+  $('swapStale').textContent = CFG.showForward ? swapStaleText(month, cur) : '';
+  $('swapStale').hidden = !$('swapStale').textContent;
+}
+
+/* スワップの時点（i-Deal で取った月）。表示している月の行のうち、いちばん古いもの（通貨ごとに違えば古いほうを出す） */
+function swapAsOfOf(cur) {
+  const list = CFG.currencies.map(c => cur.get(c.code)).filter(r => r && r.swapAsOf).map(r => r.swapAsOf).sort();
+  return list[0] || null;
+}
+function ymLabel(ym) { return `${ym.slice(0, 4)}年${Number(ym.slice(5))}月`; }
+function monthsBetween(a, b) { return (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5)) - Number(a.slice(5)); }
+function forwardNoteText(month, cur) {
+  const s = swapAsOfOf(cur);
+  const note = String(CFG.forwardNote || '');
+  return note.includes('{swapAsOf}') ? note.replace('{swapAsOf}', s ? ymLabel(s) : '時点不明') : note;
+}
+function swapStaleText(month, cur) {
+  const s = swapAsOfOf(cur);
+  const lim = Number(CFG.swapRefreshMonths) || 0;
+  if (!s || !lim) return '';
+  const age = monthsBetween(s, month);
+  return age >= lim ? `※スワップが${ymLabel(s)}時点のままです（${age}か月前）。i-Dealで取り直す時期です。` : '';
 }
 
 function showRates() {
@@ -331,6 +356,7 @@ function demoRows() {
     ExportRate: round2(ttb * 0.99), ImportRate: round2(tts * 1.01), MarkupExport: -0.01, MarkupImport: 0.01,
     RateAsOf: asof, ConfirmedAt: asof,
     Swap1mExp: swaps[0], Swap2mExp: swaps[1], Swap3mExp: swaps[2], Swap1mImp: swaps[3], Swap2mImp: swaps[4], Swap3mImp: swaps[5],
+    SwapAsOf: '2026-11',
   });
   return [
     mk('2026-11', 'USD', 150.00, 152.00, [-0.40, -0.80, -1.20, -0.30, -0.70, -1.10], '2026-11-02T11:00:00+09:00'),
@@ -346,7 +372,7 @@ function demoRows() {
 /* ---------- 起動 ---------- */
 async function start() {
   try {
-    const res = await fetch('exchange_rate_config.json?v=20261202', { cache: 'no-cache' });
+    const res = await fetch('exchange_rate_config.json?v=20261204', { cache: 'no-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     CFG = await res.json();
   } catch (e) {
