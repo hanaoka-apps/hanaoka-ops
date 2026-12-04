@@ -219,6 +219,7 @@ function curTabs() { return S.src === 'html' ? (S.tj && S.tj.js) : { sheets: tab
 function renderTabs() {
   const box = $('tbBody'), js = curTabs(), name = S.tbName || '案件マスタ';
   $('tbFy').hidden = name !== '案件サマリ';
+  $('tbLegend').hidden = name === '案件サマリ' || name === '工程一覧';
   $('tbTitle').textContent = (TAB_VIEW.find(n => n[0] === name) || [0, name])[1];
   if (name === '案件サマリ') { renderAnkenSum(); return; }
   const edit = S.src === 'html' && !!S.tj && !S.sample;
@@ -292,7 +293,7 @@ const FORM_VIEW = {
     const hd = l => l.map(c => `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('');
     const cg = '<colgroup>' + [...IN, ...CALC, ...LINK].map(c => `<col style="width:${c[2]}px">`).join('') + mon.map(() => '<col style="width:46px">').join('') + '</colgroup>';
     const tw = [...IN, ...CALC, ...LINK].reduce((s, c) => s + c[2], 0) + mon.length * 46;
-    let h = `<table class="kg xt tb mf" style="width:${tw}px">${cg}<thead><tr><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g gc" colspan="${CALC.length}">計算</th><th class="g" colspan="${LINK.length}">管理表・販売計画とのひも付け</th><th class="g gm" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th></tr>
+    let h = `<table class="kg xt tb mf" style="width:${tw}px">${cg}<thead><tr><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g mfC" colspan="${CALC.length}">計算</th><th class="g" colspan="${LINK.length}">管理表・販売計画とのひも付け</th><th class="g mfM" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th></tr>
       <tr>${hd(IN)}${hd(CALC)}${hd(LINK)}${mon.map(m => `<th style="min-width:44px">${m[1]}</th>`).join('')}</tr></thead><tbody>`;
     for (let r = 5; r <= last; r++) {
       h += '<tr>' + IN.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + CALC.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + LINK.map(c => fCell(name, sh, js, c[0] + r, edit)).join('');
@@ -320,7 +321,7 @@ const FORM_VIEW = {
     for (let r = 4; r <= 15; r++) if (tx('A' + r) || tx('B' + r)) top += `<tr><td class="${r === 4 ? 'mfH' : ''}">${esc(tx('A' + r).replace(/\s+/g, ' '))}</td>${fCell(name, sh, js, 'B' + r, edit, { num: 1 })}</tr>`;
     top += '</tbody></table>';
     let h = `<div class="mfBar"><label><input type="checkbox" id="mfMoney"${money ? ' checked' : ''}> 月ごとの金額も出す</label><span class="sub">台数の白いマスをダブルクリックで入れる。金額・計は計算。</span></div>${top}
-      <table class="kg xt tb mf" style="width:${tw}px"><colgroup>${cg}</colgroup><thead><tr><th class="g" colspan="${BASE.length}">客先・製品</th>${shown.map(g => `<th class="g${g.sum ? ' gc' : ' gm'}" colspan="${colsOf(g).length}">${esc(g.lb)}</th>`).join('')}</tr>
+      <table class="kg xt tb mf" style="width:${tw}px"><colgroup>${cg}</colgroup><thead><tr><th class="g" colspan="${BASE.length}">客先・製品</th>${shown.map(g => `<th class="g ${g.sum ? 'mfC' : 'mfM'}" colspan="${colsOf(g).length}">${esc(g.lb)}</th>`).join('')}</tr>
       <tr>${BASE.map(c => `<th>${c[1]}</th>`).join('')}${shown.map(g => colsOf(g).map(x => `<th>${x[0] === 'q' ? '台数' : '金額'}</th>`).join('')).join('')}</tr></thead><tbody>`;
     for (let r = 20; r <= Math.min(last + 3, R.e.r + 1); r++) {
       const sec = tx('A' + r) && !tx('B' + r) && !tx('C' + r);
