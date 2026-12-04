@@ -87,6 +87,7 @@ details summary{cursor:pointer;color:var(--teal);font-weight:700}
     <div class="msg" id="judgeMsg"></div>
     <details style="margin-top:8px"><summary>判定のしかた</summary><div class="note" style="margin-top:6px">
       ・品目コード×倉庫ごとにまとめて判定します。FUJIN数量はExcelのQ列ではなく、<b>アプリの棚卸登録（取消を除いた合計）</b>を使います。<br>
+      ・<b>倉庫は品目マスタの基準倉庫に寄せます</b>（Excelの行も、アプリの登録も）。寄せないのは デモ機置場・B品倉庫・外注先の倉庫だけです。寄せた品目を反映すると、元の倉庫の登録を基準倉庫へ移し替えます（元の倉庫は0になります）。<br>
       ・全行「FUJINが正しい」→ 直さない。行を合計するとアプリと一致 → 直さない。<br>
       ・「Excelが正しい」「両方誤り」だけ → Excel数量（両方誤りは訂正数量）の合計を確定数量にし、アプリと違えば<b>修正候補</b>。<br>
       ・未回答・確認中 → 保留。回答の食い違い・集計条件の違い・別品目・FUJIN管理外・単位違い・品目コードなし → 確認対象。<br>
@@ -195,6 +196,30 @@ async function readMasterCsv(name){
 
 // ==core-start==（判定の中身。画面に依存しない）
 const BASE_RULE_WH = new Set(['000105','000107']); // 鴻巣工場第一・第三は基準倉庫にしか登録しない（2026-10-01 花岡判断）
+// 2026-12-04 室長指示：取り込むときは品目マスタの基準倉庫に寄せる。
+// 寄せないのは デモ機置場・B品倉庫（倉庫名で判断）と、外注先の倉庫（外注先に預けている現物のため）。
+// Excelの行もアプリの登録も同じ考えで寄せ、アプリに反映するときは元の倉庫の登録を基準倉庫へ移し替える
+const KEEP_WH_NAME = /デモ機|B品|Ｂ品/;
+function keepWh(w){ return !!(w && KEEP_WH_NAME.test(w.name||'')); }
+// この品目をこの倉庫から基準倉庫へ寄せるなら基準倉庫のコード、寄せないなら ''
+function baseFor(ctx, code, wh){
+  const it = ctx.item.get(code), base = it && it.baseWh; if(!base || base===wh) return '';
+  const b = ctx.wh.get(base); if(!b || b.kind!=='社内' || keepWh(b)) return '';
+  if(!wh) return base;                       // 倉庫が空 → 基準倉庫
+  const w = ctx.wh.get(wh); if(!w || w.kind!=='社内' || keepWh(w)) return '';  // マスタに無い・外注先・デモ機・B品は寄せない
+  return base;
+}
+// アプリの登録を、Excelに出てくる品目だけ基準倉庫に寄せたものを作る（src＝寄せた元の倉庫と数量）
+function appToBase(ctx, codes){
+  const m = new Map();
+  for(const [k,a] of ctx.app){ const i=k.indexOf('|'), wh=k.slice(0,i), code=k.slice(i+1);
+    const base = codes.has(code) ? baseFor(ctx, code, wh) : '';
+    const key = (base||wh)+'|'+code; const o = m.get(key) || {total:0, n:0, name:a.name, own:0, ownN:0, src:[]};
+    o.total += a.total; o.n += a.n; if(!o.name) o.name=a.name;
+    if(base) o.src.push({wh, total:a.total, n:a.n}); else { o.own += a.total; o.ownN += a.n; }
+    m.set(key, o); }
+  return m;
+}
 const ANS = {'FUJINが正しい':'F','Excelが正しい':'E','両方誤り':'B','集計条件の違い':'S','別品目・コード違い':'C','FUJIN管理外':'X','確認中':'P'};
 const ST = {fix:'修正候補', none:'修正なし', hold:'保留', check:'確認対象', out:'対象外'};
 const ST_CLS = {fix:'t-fix', none:'t-none', hold:'t-hold', check:'t-check', out:'t-out'};
@@ -276,7 +301,10 @@ function judge(rows, ctx){
   for(const r of rows){
     const ov = ctx.rowOv[r.key]||{};
     r.code = ov.code!=null ? ov.code : r.code0;
-    r.wh = ov.wh!=null ? ov.wh : r.wh0;
+    r.manualWh = ov.wh!=null;
+    const auto = (!r.manualWh && r.code) ? baseFor(ctx, r.code, r.wh0) : '';
+    r.wh = r.manualWh ? ov.wh : (auto || r.wh0);
+    r.autoWh = !!auto;
     r.agCalc = calcAG(r);
     r.agBad = (r.ag!=null && r.ag!=='' && String(r.ag)!==String(r.agCalc));
     if(!r.code){ nocode.push(r); continue; }
@@ -287,7 +315,9 @@ function judge(rows, ctx){
   const out = [];
   // 画面で倉庫を変えた行の「移した元」。元の倉庫にExcelの行が残っていなければ、残る数量を決めるまとまりを作る
   const moved = new Map();
-  for(const r of rows){ if(r.code && r.wh!==r.wh0 && r.wh0){ const k=r.wh0+'|'+r.code; if(!moved.has(k)) moved.set(k,[]); moved.get(k).push(r); } }
+  for(const r of rows){ if(r.code && r.manualWh && r.wh!==r.wh0 && r.wh0){ const k=r.wh0+'|'+r.code; if(!moved.has(k)) moved.set(k,[]); moved.get(k).push(r); } }
+  // アプリの登録もExcelに出てくる品目は基準倉庫に寄せて比べる（画面で倉庫を直した行の品目も同じ）
+  ctx = Object.assign({}, ctx, {app: appToBase(ctx, new Set(rows.map(r=>r.code).filter(Boolean)))});
   for(const g of groups.values()) out.push(judgeGroup(g, ctx));
   for(const [k,rs] of moved){
     const g = out.find(x=>x.key===k);
@@ -301,13 +331,14 @@ function judge(rows, ctx){
   for(const [k,a] of ctx.app){ const [wh,code]=k.split('|'); if(seenWh.has(wh) && !used.has(k) && a.n>0) appOnly.push({wh, code, total:a.total, name:a.name||''}); }
   appOnly.sort((a,b)=>(a.code+a.wh).localeCompare(b.code+b.wh));
   out.sort((a,b)=> (a.code||'\uffff').localeCompare(b.code||'\uffff') || String(a.wh).localeCompare(String(b.wh)) || String(a.key).localeCompare(String(b.key)));
-  return {groups:out, appOnly};
+  return {groups:out, appOnly, app:ctx.app};
 }
 function itemInfo(ctx, code){ return ctx.item.get(code) || null; }
 function locOf(ctx, code, wh){ const w=ctx.wh.get(wh); if(w && w.kind==='外注') return ''; const it=itemInfo(ctx, code); const lo=it&&it.loc; return lo ? lo : '1'; }
 function judgeGroup(g, ctx){
   const rows=g.rows, warns=[], infos=[];
   const a = ctx.app.get(g.key); const app = a ? a.total : 0, hasApp = !!(a && a.n>0);
+  g.appSrc = a ? a.src.filter(s=>s.n>0) : []; g.appOwn = a ? a.own : 0; g.appOwnN = a ? a.ownN : 0;
   const it = itemInfo(ctx, g.code), w = ctx.wh.get(g.wh);
   g.name = (it&&it.name) || rows[0].fname || (a&&a.name) || '';
   g.app = app; g.hasApp = hasApp;
@@ -325,8 +356,15 @@ function judgeGroup(g, ctx){
     else infos.push(`基準倉庫（${it.baseWh}）と違う倉庫`);
   }
   g.baseDiff = !!(it && it.baseWh && g.wh && it.baseWh!==g.wh);
-  const qs = [...new Set(rows.map(r=>r.fq).filter(v=>v!=null))];
-  if(qs.some(q=>!near(q, app))) warns.push(`Excel作成後にアプリの登録が変わった（Excel FUJIN数量 ${qs.map(fmt).join('/')} → 今 ${fmt(app)}）`);
+  const autoRows = rows.filter(r=>r.autoWh);
+  if(autoRows.length) infos.push(`Excelの倉庫 ${[...new Set(autoRows.map(r=>r.wh0||'（空）'))].join('・')} を基準倉庫 ${g.wh} に寄せた（${autoRows.length} 行）`);
+  if(g.appSrc.length) infos.push(`アプリの登録 ${g.appSrc.map(s=>s.wh+'：'+fmt(s.total)).join('・')} を基準倉庫 ${g.wh} に寄せて比べた（反映すると移し替え）`);
+  // ExcelのFUJIN数量は元の倉庫ごとの数。寄せたときは元の倉庫ごとに1つずつ足して比べる
+  const fqBy = new Map(); for(const r of rows) if(r.fq!=null && !fqBy.has(r.wh0)) fqBy.set(r.wh0, r.fq);
+  const qs = (autoRows.length||g.appSrc.length) ? (fqBy.size ? [[...fqBy.values()].reduce((s,v)=>s+v,0)] : []) : [...new Set(rows.map(r=>r.fq).filter(v=>v!=null))];
+  if(qs.some(q=>!near(q, app))) warns.push((autoRows.length||g.appSrc.length)
+    ? `ExcelのFUJIN数量（元の倉庫の合計 ${qs.map(fmt).join('/')}）と、基準倉庫に寄せた後のアプリ合計 ${fmt(app)} が違う（Excelに無い倉庫の登録も寄せたか、Excel作成後に登録が変わった）`
+    : `Excel作成後にアプリの登録が変わった（Excel FUJIN数量 ${qs.map(fmt).join('/')} → 今 ${fmt(app)}）`);
   if(rows.some(r=>r.agBad)) infos.push('Excelの確定数量（AG列）が回答と合わない行あり（この画面で計算し直しました）');
   if(rows.length>1) infos.push(`同じ品目・倉庫がExcelに ${rows.length} 行（${g.facs.join('・')}）`);
   if(it && rows.some(r=>r.fu && it.unit && normUnit(r.fu)!==normUnit(it.unit))) infos.push(`品目マスタの単位は「${it.unit}」`);
@@ -357,7 +395,10 @@ function judgeGroup(g, ctx){
   g.autoSt = st; g.autoTarget = target; g.why = why;
   if(go.qty!=null && go.qty!==''){ target = Number(go.qty); g.manual = true; if(st==='hold'||st==='check'||st==='out') why = why+' → 画面で確定数量を入力'; }
   g.target = target;
-  if(target!=null){ g.diff = target - app; st = near(g.diff,0) ? 'none' : 'fix'; } else g.diff = null;
+  // 寄せた元の倉庫に数量が残っていれば、差が0でも「移し替え」が要る
+  g.moveOnly = false;
+  if(target!=null){ g.diff = target - app; st = near(g.diff,0) ? 'none' : 'fix';
+    if(st==='none' && g.appSrc.some(s=>!near(s.total,0))){ st='fix'; g.moveOnly=true; why=why+'（数は同じ・基準倉庫への移し替えのみ）'; } } else g.diff = null;
   g.st = st; g.whyLabel = why;
   g.warns = warns; g.infos = infos;
   // 承認は「その時の確定数量とアプリ合計」と一緒に覚え、どちらかが変わったら外す
@@ -368,7 +409,7 @@ function judgeGroup(g, ctx){
 function judgeMoveSrc(k, rs, ctx){
   const [wh, code] = [k.slice(0,k.indexOf('|')), k.slice(k.indexOf('|')+1)];
   const a = ctx.app.get(k), app = a ? a.total : 0, it = itemInfo(ctx, code);
-  const g = {key:k, code, wh, rows:[], moveSrc:true, name:(it&&it.name)||(a&&a.name)||rs[0].fname||'', app, hasApp:!!(a&&a.n>0), loc:locOf(ctx, code, wh), base:it?it.baseWh:'', facs:[], sumX:{}, warns:[], infos:[`${rs.map(r=>r.key).join('・')} を ${[...new Set(rs.map(r=>r.wh))].join('・')} に移した元の倉庫`]};
+  const g = {key:k, code, wh, rows:[], moveSrc:true, appSrc:a?a.src.filter(s=>s.n>0):[], appOwn:a?a.own:0, appOwnN:a?a.ownN:0, name:(it&&it.name)||(a&&a.name)||rs[0].fname||'', app, hasApp:!!(a&&a.n>0), loc:locOf(ctx, code, wh), base:it?it.baseWh:'', facs:[], sumX:{}, warns:[], infos:[`${rs.map(r=>r.key).join('・')} を ${[...new Set(rs.map(r=>r.wh))].join('・')} に移した元の倉庫`]};
   const go = ctx.grpOv[k]||{};
   g.autoSt='check'; g.autoTarget=null; g.why='倉庫を移した元：ここに残る数量を確定数量に入れてください';
   let target=null, st='check', why=g.why;
@@ -383,7 +424,7 @@ function judgeMoveSrc(k, rs, ctx){
   return g;
 }
 function judgeNoCode(r, ctx){
-  const g = {key:'#'+r.key, code:'', wh:r.wh, rows:[r], name:r.fname||r.memo||'', app:null, hasApp:false, loc:'', base:'', facs:[r.fac], sumX:{[r.fac||'?']:r.xq||0}, warns:[], infos:[], target:null, diff:null};
+  const g = {key:'#'+r.key, code:'', wh:r.wh, rows:[r], appSrc:[], name:r.fname||r.memo||'', app:null, hasApp:false, loc:'', base:'', facs:[r.fac], sumX:{[r.fac||'?']:r.xq||0}, warns:[], infos:[], target:null, diff:null};
   if(r.az) g.infos.push('AZコード：'+r.az+(ctx.item.has(r.az)?'（品目マスタにあり）':''));
   if(r.judge) g.infos.push('AI判定：'+r.judge);
   if(!r.ans){ g.st='hold'; g.whyLabel='未回答'; }
@@ -519,7 +560,7 @@ function renderTable(){
     const ok = g.st==='fix' ? `<label style="white-space:nowrap"><input type="checkbox" data-ok="${esc(g.key)}" ${g.approved?'checked':''}> 承認</label>${g.approvalStale?'<div class="orig" style="color:var(--warn)">内容が変わったので承認を外しました</div>':''}` : '';
     return `<tr class="g" data-k="${esc(g.key)}">
       <td>${codeCell}</td><td>${esc(g.name)}</td>
-      <td>${g.wh?`${esc(g.wh)}<div class="orig">${esc(whN)}</div>`:'<span style="color:var(--bad)">なし</span>'}</td>
+      <td>${g.wh?`${esc(g.wh)}<div class="orig">${esc(whN)}</div>`:'<span style="color:var(--bad)">なし</span>'}${(g.rows.some(r=>r.autoWh)||(g.appSrc||[]).length)?'<div class="orig" style="color:#0f766e">基準倉庫に寄せた</div>':''}</td>
       <td>${esc(g.loc)}</td><td>${g.base?esc(g.base):''}</td>
       <td class="num">${facQ(g,'第一')}</td><td class="num">${facQ(g,'第二')}</td><td class="num">${facQ(g,'第三')}</td>
       <td class="num">${g.code?fmt(g.app):''}${g.code&&!g.hasApp?'<div class="orig">登録なし</div>':''}</td>
@@ -536,7 +577,7 @@ function detailRows(g){
   return `<tr class="d"><td colspan="16"><table><tr><th>工場#原本行</th><th>覚書</th><th>場所</th><th>AZコード</th><th class="num">Excel数量</th><th>単位</th><th>FUJINコード</th><th>倉庫</th><th class="num">ExcelのFUJIN数量</th><th>単位</th><th>回答</th><th class="num">訂正数量</th><th class="num">確定数量（計算）</th><th>回答者</th></tr>`+
     g.rows.map(r=>{ const ov=S.rowOv[r.key]||{}; return `<tr><td>${esc(r.key)}</td><td>${esc(r.memo)}</td><td>${esc(r.place)}</td><td>${esc(r.az)}</td><td class="num">${fmt(r.xq)}</td><td>${esc(r.xu)}</td>
       <td><input class="c ${ov.code!=null?'ov':''}" data-rc="${esc(r.key)}" value="${esc(ov.code!=null?ov.code:r.code0)}">${ov.code!=null?`<div class="orig">元：${esc(r.code0)||'（空）'}</div>`:''}</td>
-      <td><input class="c ${ov.wh!=null?'ov':''}" data-rw="${esc(r.key)}" value="${esc(ov.wh!=null?ov.wh:r.wh0)}" style="width:80px">${ov.wh!=null?`<div class="orig">元：${esc(r.wh0)||'（空）'}</div>`:''}</td>
+      <td><input class="c ${ov.wh!=null?'ov':''}" data-rw="${esc(r.key)}" value="${esc(r.wh)}" style="width:80px">${ov.wh!=null?`<div class="orig">元：${esc(r.wh0)||'（空）'}</div>`:r.autoWh?`<div class="orig">Excel：${esc(r.wh0)||'（空）'} → 基準倉庫</div>`:''}</td>
       <td class="num">${fmt(r.fq)}</td><td>${esc(r.fu)}</td><td>${ansLabel(r)}</td><td class="num">${fmt(r.fixq)}</td><td class="num">${esc(typeof r.agCalc==='number'?fmt(r.agCalc):r.agCalc)}${r.agBad?`<div class="orig" style="color:var(--warn)">Excel：${esc(r.ag)}</div>`:''}</td><td>${esc(r.who)}</td></tr>`; }).join('')+
     `</table></td></tr>`;
 }
@@ -569,8 +610,8 @@ const srcOf = g => g.rows.map(r=>r.key).join(' ');
 function exportPlan(){
   const L=S.res.groups.filter(g=>g.st==='fix'&&g.approved);
   if(!L.length) return toast('承認済みの修正候補がありません', true);
-  download(`棚卸差異_修正候補_${S.period}_${stamp()}.csv`, [['倉庫コード','倉庫名','ロケーション','品目コード','品目名','アプリ合計','確定数量','差（訂正数）','判定の理由','画面で数量を直した','Excelの行','回答者','差異の理由','警告','承認した人','承認日時']].concat(
-    L.map(g=>{ const go=S.grpOv[g.key]||{}; return [g.wh, whName(g.wh), g.loc, g.code, g.name, g.app, g.target, g.diff, g.whyLabel, g.manual?'はい':'', srcOf(g), [...new Set(g.rows.map(r=>r.who).filter(Boolean))].join('・'), g.rows.map(r=>r.why).filter(Boolean).join(' ／ '), g.warns.join(' ／ '), go.ok&&go.ok.by||'', go.ok&&go.ok.at||'']; })));
+  download(`棚卸差異_修正候補_${S.period}_${stamp()}.csv`, [['倉庫コード','倉庫名','ロケーション','品目コード','品目名','アプリ合計','確定数量','差（訂正数）','判定の理由','画面で数量を直した','Excelの行','回答者','差異の理由','警告','承認した人','承認日時','移し替え元（アプリの登録）']].concat(
+    L.map(g=>{ const go=S.grpOv[g.key]||{}; return [g.wh, whName(g.wh), g.loc, g.code, g.name, g.app, g.target, g.diff, g.whyLabel, g.manual?'はい':'', srcOf(g), [...new Set(g.rows.map(r=>r.who).filter(Boolean))].join('・'), g.rows.map(r=>r.why).filter(Boolean).join(' ／ '), g.warns.join(' ／ '), go.ok&&go.ok.by||'', go.ok&&go.ok.at||'', (g.appSrc||[]).map(s=>s.wh+' '+whName(s.wh)+'：'+fmt(s.total)).join(' ／ ')]; })));
   $('outMsg').textContent = `修正候補（承認済み）${L.length} 件を出力しました。`;
 }
 function exportCheck(){
@@ -581,9 +622,9 @@ function exportCheck(){
   $('outMsg').textContent = `確認が必要な ${L.length} 件を出力しました。`;
 }
 function exportLog(){
-  const out=[['工場','原本行','覚書','場所','AZコード','Excel数量','Excel単位','FUJINコード（Excel）','FUJINコード（画面で直した値）','倉庫（Excel）','倉庫（画面で直した値）','ExcelのFUJIN数量','FUJIN単位','回答','回答者','差異の理由','訂正数量','確定数量（Excel）','確定数量（計算）','まとまりの判定','まとまりの理由','アプリ合計','まとまりの確定数量','差','承認']];
+  const out=[['工場','原本行','覚書','場所','AZコード','Excel数量','Excel単位','FUJINコード（Excel）','FUJINコード（画面で直した値）','倉庫（Excel）','倉庫（画面で直した値）','倉庫（使った値）','ExcelのFUJIN数量','FUJIN単位','回答','回答者','差異の理由','訂正数量','確定数量（Excel）','確定数量（計算）','まとまりの判定','まとまりの理由','アプリ合計','まとまりの確定数量','差','承認']];
   for(const g of S.res.groups) for(const r of g.rows){ const ov=S.rowOv[r.key]||{};
-    out.push([r.fac, r.line, r.memo, r.place, r.az, r.xq, r.xu, r.code0, ov.code!=null?ov.code:'', r.wh0, ov.wh!=null?ov.wh:'', r.fq, r.fu, r.ansRaw, r.who, r.why, r.fixq, r.ag, r.agCalc, g.st==='fix'?(g.approved?'修正候補（承認済み）':'修正候補（未承認）'):ST[g.st], g.whyLabel, g.code?g.app:'', g.target, g.diff, g.approved?'承認':'']); }
+    out.push([r.fac, r.line, r.memo, r.place, r.az, r.xq, r.xu, r.code0, ov.code!=null?ov.code:'', r.wh0, ov.wh!=null?ov.wh:'', r.wh+(r.autoWh?'（基準倉庫に寄せた）':''), r.fq, r.fu, r.ansRaw, r.who, r.why, r.fixq, r.ag, r.agCalc, g.st==='fix'?(g.approved?'修正候補（承認済み）':'修正候補（未承認）'):ST[g.st], g.whyLabel, g.code?g.app:'', g.target, g.diff, g.approved?'承認':'']); }
   download(`棚卸差異_判断記録_${S.period}_${stamp()}.csv`, out);
   $('outMsg').textContent = `判断記録 ${out.length-1} 行を出力しました。`;
 }
@@ -620,16 +661,24 @@ function renderApply(){
   const L = approvedFix(), ok = canReflect(), open = periodOpen();
   $('apGo').disabled = !(ok && open && L.length);
   $('apGo').textContent = `承認済みをアプリに反映（${L.length} 件）`;
-  $('apInfo').innerHTML = !ok ? '反映できるのは決められた人だけです（この画面を開いている人には反映の権限がありません）' : !open ? '<span class="e">この棚卸期間は受付中ではないため反映できません（管理者画面の「棚卸期間」で受付を再開してください）</span>' : (L.length ? `増やす ${L.filter(g=>g.diff>0).length} 件・減らす ${L.filter(g=>g.diff<0).length} 件` : '承認済みの修正候補がありません（③で承認してください）');
+  $('apInfo').innerHTML = !ok ? '反映できるのは決められた人だけです（この画面を開いている人には反映の権限がありません）' : !open ? '<span class="e">この棚卸期間は受付中ではないため反映できません（管理者画面の「棚卸期間」で受付を再開してください）</span>' : (L.length ? `増やす ${L.filter(g=>g.diff>0).length} 件・減らす ${L.filter(g=>g.diff<0).length} 件${L.filter(g=>g.moveOnly).length?`・移し替えのみ ${L.filter(g=>g.moveOnly).length} 件`:''}` : '承認済みの修正候補がありません（③で承認してください）');
   renderHistory();
 }
 function batchId(){ const d=new Date(), p=n=>String(n).padStart(2,'0'); return `R${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; }
-function recFor(g, batch){
+// 1つのまとまりから登録を作る。基準倉庫に寄せた品目は「元の倉庫を0にする登録」＋「基準倉庫の訂正」になる
+function recsFor(g, batch){
   const who=[...new Set(g.rows.map(r=>r.who).filter(Boolean))].join('・'), why=g.rows.map(r=>r.why).filter(Boolean).join('／');
   const src = g.moveSrc ? '倉庫移動の元' : g.rows.map(r=>r.key).join(' ');
-  const memo = `${RECON_TAG}${batch}] ${src}${who?' 回答者:'+who:''}${g.manual?' 画面で数量入力':''}${why?' 理由:'+why:''}`.slice(0,200);
-  const type = g.hasApp ? 'adjust' : (near(g.target,0) ? 'zero' : 'scan');
-  return {Title:g.code, WhCode:g.wh, WhName:(S.wh.get(g.wh)||{}).name||'', Loc:g.loc, ItemName:g.name||'', Qty:g.hasApp?g.diff:g.target, PeriodId:S.period, EntryType:type, Canceled:false, Memo:memo, ClientId:`recon|${batch}|${S.period}|${g.wh}|${g.code}`};
+  const memo = extra => `${RECON_TAG}${batch}] ${extra}${src}${who?' 回答者:'+who:''}${g.manual?' 画面で数量入力':''}${why?' 理由:'+why:''}`.slice(0,200);
+  const rec = (wh, qty, type, m) => ({Title:g.code, WhCode:wh, WhName:(S.wh.get(wh)||{}).name||'', Loc:locOf({wh:S.wh, item:S.item}, g.code, wh), ItemName:g.name||'', Qty:qty, PeriodId:S.period, EntryType:type, Canceled:false, Memo:m, ClientId:`recon|${batch}|${S.period}|${wh}|${g.code}`});
+  const out = [];
+  const srcs = (g.appSrc||[]).filter(s=>!near(s.total,0));
+  for(const s of srcs) out.push(rec(s.wh, -s.total, 'adjust', memo(`基準倉庫${g.wh}へ移し替え `)));
+  // 基準倉庫：確定数量 − 基準倉庫にもともとある登録
+  const ownHas = (g.appOwnN!=null ? g.appOwnN>0 : g.hasApp), own = g.appOwn!=null ? g.appOwn : g.app;
+  const q = ownHas ? g.target-own : g.target;
+  if(!(near(q,0) && (ownHas || srcs.length))) out.push(rec(g.wh, q, ownHas ? 'adjust' : (near(g.target,0) ? 'zero' : 'scan'), memo(srcs.length?`${srcs.map(s=>s.wh).join('・')}から移し替え `:'')));
+  return out;
 }
 $('apGo').onclick = async ()=>{
   if(!canReflect()) return toast('反映の権限がありません', true);
@@ -638,16 +687,18 @@ $('apGo').onclick = async ()=>{
   catch(e){ $('apMsg').innerHTML=`<span class="e">${esc(e.message)}</span>`; renderApply(); return; }
   const L = approvedFix();
   if(!L.length){ $('apMsg').innerHTML='<span class="w">反映できる承認済みの修正候補がありません。アプリの登録が変わって承認が外れたものは、③で確かめて承認し直してください。</span>'; renderApply(); return; }
-  const byWh = {}; for(const g of L){ const k=g.wh+' '+((S.wh.get(g.wh)||{}).name||''); byWh[k]=(byWh[k]||0)+g.diff; }
-  if(!confirm(`期間「${S.period}」のアプリの棚卸登録に、訂正を ${L.length} 件登録します。\n\n倉庫ごとの増減：\n${Object.entries(byWh).map(([k,v])=>'・'+k+'：'+fmtD(v)).join('\n')}\n\n反映した回はあとでまとめて取り消せます。よろしいですか？`)){ $('apMsg').textContent=''; renderApply(); return; }
-  const batch = batchId(); let ok=0; const ng=[];
-  for(let i=0;i<L.length;i++){
-    const g=L[i], rec=recFor(g, batch);
-    $('apMsg').textContent = `登録しています… ${i+1} / ${L.length}`;
+  const batch = batchId(), R = L.flatMap(g=>recsFor(g, batch).map(rec=>({g, rec})));
+  const byWh = {}; for(const {rec} of R){ const k=rec.WhCode+' '+(rec.WhName||''); byWh[k]=(byWh[k]||0)+rec.Qty; }
+  const mv = L.filter(g=>(g.appSrc||[]).some(s=>!near(s.total,0))).length;
+  if(!confirm(`期間「${S.period}」のアプリの棚卸登録に、訂正を ${R.length} 件登録します（修正候補 ${L.length} 件${mv?`・うち基準倉庫への移し替え ${mv} 品目`:''}）。\n\n倉庫ごとの増減：\n${Object.entries(byWh).map(([k,v])=>'・'+k+'：'+fmtD(v)).join('\n')}\n\n反映した回はあとでまとめて取り消せます。よろしいですか？`)){ $('apMsg').textContent=''; renderApply(); return; }
+  let ok=0; const ng=[];
+  for(let i=0;i<R.length;i++){
+    const {g, rec}=R[i];
+    $('apMsg').textContent = `登録しています… ${i+1} / ${R.length}`;
     try{
       const r = await gfetch(`/sites/${TANA.site}/lists/${TANA.inputList}/items`, {method:'POST', body:JSON.stringify({fields:rec})});
-      if(r.status===201) ok++; else ng.push(`${g.code}（${g.wh}）：${r.status}`);
-    }catch(e){ ng.push(`${g.code}（${g.wh}）：${e.message}`); }
+      if(r.status===201) ok++; else ng.push(`${g.code}（${rec.WhCode}）：${r.status}`);
+    }catch(e){ ng.push(`${g.code}（${rec.WhCode}）：${e.message}`); }
   }
   try{ await loadApp(); recompute(); }catch(_){}
   $('apMsg').innerHTML = `反映しました：${ok} 件（回：${esc(batch)}）` + (ng.length?`<br><span class="e">登録できなかったもの ${ng.length} 件：${ng.map(esc).join('、')}</span><br>もう一度「反映」を押すと、残りの分だけ登録し直します。`:'') + '<br>次は管理者画面の「SMILEフォーム突合・出力」から取込ファイルを出してください。';
