@@ -300,6 +300,34 @@ const FORM_VIEW = {
     }
     return h + '</tbody></table><div class="sub" style="padding:8px 4px">下の空いている行に入れると、案件が増えます。「💾 マスタを保存」で確定。</div>';
   },
+  /* 〇〇 2026年度（営業の販売計画）：上に予算のまとめ、下に客先・製品ごとの月の台数。金額の列は「金額も出す」で */
+  '〇〇 2026年度'(sh, js, edit, name) {
+    const C = XLSX.utils.decode_col, E = XLSX.utils.encode_col, tx = a => { const x = sh.cells[a]; return x ? String(x.t).trim() : ''; };
+    const R = XLSX.utils.decode_range(sh.ref);
+    let last = 20; for (let r = 20; r <= R.e.r + 1; r++) if (tx('A' + r) || tx('B' + r) || tx('C' + r)) last = r;
+    const BASE = [['A', '区分', 80], ['B', '客先', 110], ['C', '製品', 120], ['D', '仕向地', 70], ['E', '単価', 85, 1], ['F', 'ロット', 50, 1], ['G', '納期他', 110]];
+    /* 18 行目の見出し（4月・上期計 など）と 19 行目（台数・合計・金額）から列の組を作る */
+    const grp = []; for (let c = C('H'); c <= C('AN'); c++) {
+      const top = tx(E(c) + '18'), sub = tx(E(c) + '19'); if (!top) continue;
+      if (sub === '台数') grp.push({ lb: top, q: E(c), m: E(c + 1), sum: /計/.test(top) }); else grp.push({ lb: top, m: E(c), avg: true });
+    }
+    const money = !!S.mfMoney, shown = grp.filter(g => money || !g.avg);
+    const colsOf = g => g.q ? (money || g.sum ? [['q', g.q], ['m', g.m]] : [['q', g.q]]) : [['m', g.m]];
+    const cg = BASE.map(c => `<col style="width:${c[2]}px">`).join('') + shown.map(g => colsOf(g).map(x => `<col style="width:${x[0] === 'q' ? 46 : 96}px">`).join('')).join('');
+    const tw = BASE.reduce((s, c) => s + c[2], 0) + shown.reduce((s, g) => s + colsOf(g).reduce((s2, x) => s2 + (x[0] === 'q' ? 46 : 96), 0), 0);
+    /* 予算のまとめ（A4:B15） */
+    let top = '<table class="kg xt tb mf" style="width:420px;margin-bottom:12px"><colgroup><col style="width:220px"><col style="width:200px"></colgroup><tbody>';
+    for (let r = 4; r <= 15; r++) if (tx('A' + r) || tx('B' + r)) top += `<tr><td class="${r === 4 ? 'mfH' : ''}">${esc(tx('A' + r).replace(/\s+/g, ' '))}</td>${fCell(name, sh, js, 'B' + r, edit, { num: 1 })}</tr>`;
+    top += '</tbody></table>';
+    let h = `<div class="mfBar"><label><input type="checkbox" id="mfMoney"${money ? ' checked' : ''}> 月ごとの金額も出す</label><span class="sub">台数の白いマスをダブルクリックで入れる。金額・計は計算。</span></div>${top}
+      <table class="kg xt tb mf" style="width:${tw}px"><colgroup>${cg}</colgroup><thead><tr><th class="g" colspan="${BASE.length}">客先・製品</th>${shown.map(g => `<th class="g${g.sum ? ' gc' : ' gm'}" colspan="${colsOf(g).length}">${esc(g.lb)}</th>`).join('')}</tr>
+      <tr>${BASE.map(c => `<th>${c[1]}</th>`).join('')}${shown.map(g => colsOf(g).map(x => `<th>${x[0] === 'q' ? '台数' : '金額'}</th>`).join('')).join('')}</tr></thead><tbody>`;
+    for (let r = 20; r <= Math.min(last + 3, R.e.r + 1); r++) {
+      const sec = tx('A' + r) && !tx('B' + r) && !tx('C' + r);
+      h += `<tr${sec ? ' class="mfSec"' : ''}>` + BASE.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + shown.map(g => colsOf(g).map(x => fCell(name, sh, js, x[1] + r, edit, { num: 1, cls: g.sum ? 'mfSum' : '' })).join('')).join('') + '</tr>';
+    }
+    return h + '</tbody></table>';
+  },
   '人員'(sh, js, edit, name) {
     const R = XLSX.utils.decode_range(sh.ref), last = Math.min(fLastRow(sh, 'A', 2) + 5, R.e.r + 1), lastH = fLastRow(sh, 'H', 2);
     const P = [['A', '氏名', 90], ['B', '所属班', 90], ['C', '在籍開始', 85], ['D', '在籍終了', 85], ['E', '区分', 60], ['F', '備考', 140]];
@@ -391,7 +419,7 @@ function renderHelp() {
 <li>「当て込み」で、人 × 日のマスをなぞって選び、右の候補から仕事を押す。自分の班の工程が先、ほかの班（応援）はあと。</li>
 <li>1 人 1 日に 2 つの仕事は「└ 2つ目」の行に入れる。外作の工程は出ません。</li>
 <li>管理表のマスにマウスを乗せると、その日の担当が出ます。</li>
-<li><b>当て込みは管理表で</b>：計画のマスを右クリック（または選んで「👷 担当」）→ 右の担当パネルで ☑。名前の横の札は、その日ほかに入っている仕事。「⟲ 前日と同じ人」で前の日と同じ人を入れる。1 人 1 日 2 つまで（2 つ目は確かめが出る）。パネルは × で閉じるまで出たまま、ほかの計画のマスを押すと切り替わる。</li><li><b>当て込み確認</b>：人ごとに並べて見る・直す。現場シートの印刷もここから。管理表の印刷は管理表の「🖨 印刷」。</li>
+<li><b>当て込みは管理表で</b>：計画か実績のマスを右クリック → 右の担当パネルで ☑。パネルを開いたままなら、マスを押すだけでその日・その工程に切り替わる。「›」で小さくできる。「保存」でパネルは閉じる。名前の横の札は、その日ほかに入っている仕事。「⟲ 前日と同じ人」で前の日と同じ人を入れる。1 人 1 日 2 つまで（2 つ目は確かめが出る）。パネルは × で閉じるまで出たまま、ほかの計画のマスを押すと切り替わる。</li><li><b>当て込み確認</b>：人ごとに並べて見る・直す。現場シートの印刷もここから。管理表の印刷は管理表の「🖨 現場用印刷」。</li>
 <li>「担当・工程で探す」に名前を入れると、その人が入っている計画のマスがオレンジになり、近い日の一覧が出ます。</li>
 </ul>
 <h3>■ 印刷</h3>
@@ -556,7 +584,7 @@ document.addEventListener('dblclick', e => {
 });
 
 /* ---------- 管理表の中で当て込み（計画のマスから担当を選ぶ） ----------
-   計画のマスを右クリック（または選んで「👷 担当」）→ その日のその工程に入る人に ☑。
+   計画・実績のマスを右クリック → その日のその工程に入る人に ☑。
    1 人 1 日 2 つまで（Excel の当て込みと同じ）。2 つ目を入れるときは確かめる */
 function ateIdxOfK(K, j) { const ate = S.K && S.K.ate; if (!ate) return null; const iso = G.isoDay(K.dates[j]); const x = ate.dates.findIndex(d => G.isoDay(d) === iso); return x < 0 ? null : x; }
 function recAte(p, aj, slot, before) {
@@ -583,7 +611,7 @@ function openAsg(ri, j, anchor) {
   const nowP = ppl.filter(x => x.on).map(x => x.p.name);
   if (S.asgOnly) ppl = ppl.filter(x => x.on);
   let last = null;
-  box.innerHTML = `<div class="pkHead"><button class="x" data-asgclose title="閉じる（Esc）">×</button>
+  box.innerHTML = `<button class="asgFold" data-asgfold title="${S.asgMini ? '広げる' : '小さくする'}">${S.asgMini ? '‹' : '›'}</button><div class="pkHead"><button class="x" data-asgclose title="閉じる（Esc）">×</button>
     <b style="color:var(--navy)">${mdS(K.dates[j])}（${WD[K.dates[j].getDay()]}）</b> ${esc(r.model)} <b>${esc(r.proc)}</b><br><small class="sub">${esc(r.co)}　計画 ${r.plan[j] == null ? '—' : fmt(r.plan[j])}台</small></div>
     <div class="asgTools">${past ? '<span class="sub">過ぎた日（見るだけ）</span>' : '<button class="btn ghost" data-asgprev title="前の稼働日にこの工程に入っていた人を、この日も入れる">⟲ 前日と同じ人</button>'}
       <button class="btn ghost${S.asgOnly ? ' on' : ''}" data-asgonly title="☑ の人だけ出す／全員出す">${S.asgOnly ? '👥 全員を出す' : '👤 入れた人だけ'}</button></div>
@@ -598,7 +626,7 @@ function openAsg(ri, j, anchor) {
   document.querySelectorAll('#kgBody td.asgCur').forEach(x => x.classList.remove('asgCur'));
   const cur = document.getElementById(`c-${ri}-p-${j}`); if (cur) cur.classList.add('asgCur');
 }
-function closeAsg() { $('asgPop').hidden = true; document.body.classList.remove('asgOpen'); document.querySelectorAll('#kgBody td.asgCur').forEach(x => x.classList.remove('asgCur')); }
+function closeAsg() { $('asgPop').hidden = true; document.body.classList.remove('asgOpen', 'asgMini'); S.asgMini = false; document.querySelectorAll('#kgBody td.asgCur').forEach(x => x.classList.remove('asgCur')); }
 function asgToggle(pi, on) {
   const K = S.K, a = S.asg, r = K.rows[a.ri], p = K.ate.people[pi], lb = G.parseLabel(G.labelOf(r));
   const has = s => { const l = (s === 1 ? p.t1 : p.t2)[a.aj]; return l && l.xlRow === r.xlRow; };
@@ -628,6 +656,7 @@ function afterAsg() {
   if (a) { redrawRow(a.ri); openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`) || document.body); if (msg) { S.asgMsg = msg; const b = $('asgPop').querySelector('.asgNow'); if (b) b.insertAdjacentHTML('afterend', `<div class="asgMsg">${esc(msg)}（保存で確定）</div>`); } }
   updTrial(); paintSel(); markHits();
 }
+document.addEventListener('change', e => { if (e.target.id === 'mfMoney') { S.mfMoney = e.target.checked; renderTabs(); } });
 document.addEventListener('change', e => { const c = e.target.closest('#asgPop [data-asgp]'); if (c) asgToggle(+c.dataset.asgp, c.checked); });
 /* 前日と同じ人：前の稼働日にこの工程に入っていた人を、この日にも入れる */
 function asgPrev() {
@@ -651,11 +680,16 @@ document.addEventListener('click', e => {
   if (e.target.closest('#asgPop [data-asgprev]')) asgPrev();
   else if (e.target.closest('#asgPop [data-asgonly]')) { S.asgOnly = !S.asgOnly; const a = S.asg; if (a) openAsg(a.ri, a.j, null); }
   else if (e.target.closest('#asgPop [data-asgclose]')) closeAsg();
+  else if (e.target.closest('#asgPop [data-asgfold]') || (S.asgMini && e.target.closest('#asgPop'))) {
+    S.asgMini = !S.asgMini; document.body.classList.toggle('asgMini', S.asgMini);
+    const b = $('asgPop').querySelector('.asgFold'); if (b) { b.textContent = S.asgMini ? '‹' : '›'; b.title = S.asgMini ? '広げる' : '小さくする'; }
+  }
 });
+/* 右クリック：計画・実績のどちらの行のマスでも、その日のその工程の担当を開く */
 document.addEventListener('contextmenu', e => {
-  const td = e.target.closest('#kgBody tr.pl td.d'); if (!td) return;
-  const m = td.id.match(/^c-(\d+)-p-(\d+)$/); if (!m) return;
-  e.preventDefault(); openAsg(+m[1], +m[2], td);
+  const td = e.target.closest('#kgBody td.d'); if (!td) return;
+  const m = td.id.match(/^c-(\d+)-[pa]-(\d+)$/); if (!m) return;
+  e.preventDefault(); S.asgMini = false; document.body.classList.remove('asgMini'); openAsg(+m[1], +m[2], td);
 });
 /* 担当・工程で探す：名前（または工程・機種）を入れると、その人が入っている計画のマスに印 */
 function markHits() {
@@ -772,15 +806,25 @@ function renderAnkenSum() {
   if (!$('tbFy').options.length) $('tbFy').innerHTML = [fy0 - 1, fy0, fy0 + 1].map(y => `<option value="${y}"${y === fy0 ? ' selected' : ''}>${y}年度（${y}/4〜${y + 1}/3）</option>`).join('');
   const fy = +$('tbFy').value, list = G.ankenSummary(K, fy, S.today, hopeOf), mons = []; for (let i = 0; i < 12; i++) mons.push(((3 + i) % 12) + 1);
   const ds = d => d ? `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}` : '';
-  let h = `<table class="kg ms as"><thead><tr><th>会社名</th><th>機種</th><th>仕様</th><th>受注数</th><th>希望納期</th><th>完成見込み</th><th>判定</th><th>${fy}年度より前</th>${mons.map(m => `<th>${m}月</th>`).join('')}<th>${fy + 1}年度以降</th><th>合計</th><th>受注との差</th><th>${fy}年度の分</th></tr></thead><tbody>`;
-  const tot = { order: 0, prev: 0, next: 0, total: 0, fy: 0, m: Array(12).fill(0) };
+  const n0 = x => x ? fmt(x) : '';
+  const sum = a => a.reduce((x, y) => x + y, 0);
+  /* 1 案件 2 行（計画・実績）。合計は年度に関係ない累計。受注との差＝見込み（今日までの実績＋明日からの計画）− 受注 */
+  const T = { order: 0, diff: 0, p: { prev: 0, m: Array(12).fill(0), next: 0, tot: 0 }, a: { prev: 0, m: Array(12).fill(0), next: 0, tot: 0 } };
+  let body = '';
   list.forEach(g => {
-    const fyv = g.months.reduce((a, b) => a + b, 0), cross = g.prevFy > 0 || g.nextFy > 0;
+    const pTot = g.prevPlan + sum(g.mPlan) + g.nextPlan, cross = g.prevFy > 0 || g.nextFy > 0;
     const judge = g.order == null ? '' : g.diff < 0 ? `<span class="ng">計画が ${fmt(-g.diff)} 台足りない</span>` : g.diff > 0 ? `<span class="ng">受注より ${fmt(g.diff)} 台多い</span>` : g.late > 0 ? `<span class="ng">希望納期より ${g.late} 日遅れ</span>` : g.hope && g.finish ? '<span class="ok">間に合う</span>' : '<span class="ok">受注どおり</span>';
-    h += `<tr><td>${esc(g.co)}</td><td>${esc(g.model)}</td><td>${esc(g.spec || '')}</td><td class="n">${fmt(g.order)}</td><td>${ds(g.hope)}</td><td>${ds(g.finish)}</td><td>${judge}</td><td class="n">${g.prevFy ? fmt(g.prevFy) : ''}</td>${g.months.map(x => `<td class="n">${x ? fmt(x) : ''}</td>`).join('')}<td class="n">${g.nextFy ? fmt(g.nextFy) : ''}</td><td class="n">${fmt(g.total)}</td><td class="n ${g.diff === 0 ? 'ok' : 'ng'}">${g.diff == null ? '' : (g.diff > 0 ? '+' : '') + fmt(g.diff)}</td><td class="n"><b>${fmt(fyv)}</b>${cross ? '<br><small class="sub">年度またぎ</small>' : ''}</td></tr>`;
-    tot.order += g.order || 0; tot.prev += g.prevFy; tot.next += g.nextFy; tot.total += g.total; tot.fy += fyv; g.months.forEach((x, i) => { tot.m[i] += x; });
+    const L = `<td rowspan="2">${esc(g.co)}</td><td rowspan="2">${esc(g.model)}</td><td rowspan="2">${esc(g.spec || '')}</td><td class="n" rowspan="2">${fmt(g.order)}</td><td rowspan="2">${ds(g.hope)}</td><td rowspan="2">${ds(g.finish)}</td><td rowspan="2">${judge}</td>`;
+    const dif = `<td class="n ${g.diff === 0 ? 'ok' : 'ng'}" rowspan="2" title="見込み（今日までの実績＋明日からの計画）− 受注">${g.diff == null ? '' : (g.diff > 0 ? '+' : '') + fmt(g.diff)}</td>`;
+    body += `<tr class="asP">${L}<td><span class="kb kbP">計画</span></td><td class="n">${n0(g.prevPlan)}</td>${g.mPlan.map(x => `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${fmt(pTot)}</b></td>${dif}<td class="n"><b>${n0(sum(g.mPlan))}</b>${cross ? '<br><small class="sub">年度またぎ</small>' : ''}</td><td class="n">${n0(g.nextPlan)}</td></tr>`;
+    body += `<tr class="asA"><td><span class="kb kbA">実績</span></td><td class="n">${n0(g.prevAct)}</td>${g.mAct.map(x => `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${fmt(g.actTotal)}</b></td><td class="n"><b>${n0(sum(g.mAct))}</b></td><td class="n">${n0(g.nextAct)}</td></tr>`;
+    T.order += g.order || 0; T.diff += g.diff || 0;
+    T.p.prev += g.prevPlan; T.p.next += g.nextPlan; T.p.tot += pTot; g.mPlan.forEach((x, i) => { T.p.m[i] += x; });
+    T.a.prev += g.prevAct; T.a.next += g.nextAct; T.a.tot += g.actTotal; g.mAct.forEach((x, i) => { T.a.m[i] += x; });
   });
-  h += `<tr class="tot"><td colspan="3">合計</td><td class="n">${fmt(tot.order)}</td><td></td><td></td><td></td><td class="n">${fmt(tot.prev)}</td>${tot.m.map(x => `<td class="n">${fmt(x)}</td>`).join('')}<td class="n">${fmt(tot.next)}</td><td class="n">${fmt(tot.total)}</td><td class="n">${fmt(tot.total - tot.order)}</td><td class="n"><b>${fmt(tot.fy)}</b></td></tr></tbody></table>`;
+  const tr = (k, o, first) => `<tr class="tot">${first ? `<td colspan="3" rowspan="2">合計</td><td class="n" rowspan="2">${fmt(T.order)}</td><td rowspan="2"></td><td rowspan="2"></td><td rowspan="2"></td>` : ''}<td><span class="kb ${k === '計画' ? 'kbP' : 'kbA'}">${k}</span></td><td class="n">${n0(o.prev)}</td>${o.m.map(x => `<td class="n">${fmt(x)}</td>`).join('')}<td class="n"><b>${fmt(o.tot)}</b></td>${first ? `<td class="n" rowspan="2">${(T.diff > 0 ? '+' : '') + fmt(T.diff)}</td>` : ''}<td class="n"><b>${fmt(sum(o.m))}</b></td><td class="n">${n0(o.next)}</td></tr>`;
+  let h = `<table class="kg ms as"><thead><tr><th>会社名</th><th>機種</th><th>仕様</th><th>受注数</th><th>希望納期</th><th>完成見込み</th><th>判定</th><th>区分</th><th>${fy - 1}年度まで</th>${mons.map(m => `<th>${m}月</th>`).join('')}<th title="年度に関係ない累計">合計</th><th>受注との差</th><th>${fy}年度</th><th>${fy + 1}年度以降</th></tr></thead><tbody>`;
+  h += tr('計画', T.p, true) + tr('実績', T.a, false) + body + '</tbody></table>';
   box.innerHTML = h;
-  $('tbInfo').innerHTML = `完組（完成）の台数。過ぎた日は実績、今日から先は計画。<b>${fy}年度の分</b>＝この年度に作る台数（年度をまたぐ案件は「より前」「以降」に分けて出す）。希望納期は案件マスタの「納期」の欄に入れると、完成見込みと比べます。`;
+  $('tbInfo').innerHTML = `完組（完成）の台数。<b>計画</b>＝管理表の完組の計画、<b>実績</b>＝完組の実績。<b>合計</b>は年度に関係ない累計。<b>受注との差</b>と<b>完成見込み</b>は、今日までの実績＋明日からの計画で見ます。上の 2 行が月ごとの合計。希望納期は案件マスタの「納期」の欄。`;
 }
