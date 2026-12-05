@@ -25,11 +25,12 @@ function run(code, url, opt) {
   new Function('location', 'window', code)(loc, win);
   return { moved, flag: !!win.__haMoving };
 }
-const on = a.replace('var ON = false;', 'var ON = true;');
-assert.notStrictEqual(on, a, 'var ON = false; が見つからない');
+const on = a;
+const off = a.replace('var ON = true;', 'var ON = false;');
+assert.notStrictEqual(off, a, 'var ON = true; が見つからない');
 
-// 切り替え前（ON = false）は何もしない
-assert.strictEqual(run(a, 'https://hanaoka-apps.github.io/hanaoka-ops/hanaoka_hub.html').moved, null);
+// ON = false なら何もしない
+assert.strictEqual(run(off, 'https://hanaoka-apps.github.io/hanaoka-ops/hanaoka_hub.html').moved, null);
 
 // 切り替え後
 const N = 'https://apps.hanaoka-corp.co.jp/';
@@ -42,6 +43,10 @@ assert.ok(run(on, 'https://hanaoka-apps.github.io/hanaoka-ops/case_management.ht
 // 移さないもの
 assert.strictEqual(run(on, 'https://hanaoka-apps.github.io/hanaoka-ops/hikkoshi.html').moved, null, '引っ越しページは移さない');
 assert.strictEqual(run(on, 'https://hanaoka-apps.github.io/hanaoka-ops/auth.html#code=1').moved, null, 'サインインの戻り先は移さない');
+for (const f of ['nyukin_cockpit.html', 'ar_billing.html', 'ec_sales.html', 'furusato_sales.html']) {
+  assert.strictEqual(run(on, 'https://hanaoka-apps.github.io/hanaoka-ops/' + f).moved, null, f + ' は個別の案内が済むまで移さない');
+}
+assert.strictEqual(run(on, 'https://hanaoka-apps.github.io/hanaoka-ops/ec_viewer.html').moved, N + 'ec_viewer.html', '端末に記録が無い画面は移す');
 assert.strictEqual(run(on, 'https://hanaoka-apps.github.io/hanaoka-ops/fujin/value_analysis.html', { iframe: true }).moved, null, 'iframe の中は移さない');
 assert.strictEqual(run(on, 'https://apps.hanaoka-corp.co.jp/hanaoka_hub.html').moved, null, '新しい住所では何もしない');
 assert.strictEqual(run(on, 'https://hanaoka-apps.github.io/other-repo/x.html').moved, null, 'ほかのリポジトリは移さない');
