@@ -3184,7 +3184,7 @@ function formSummary(f) {
     if (fd.type === 'section') return `### ${fd.label}`;
     if (fd.type === 'note') return `（説明）${fd.text}`;
     if (['tabs', 'calc'].includes(fd.type) || !fd.label) return fd.type === 'calc' ? `- ${fd.label}：自動で計算（入れない）` : '';
-    const o = ['select', 'radio', 'checkbox'].includes(fd.type) ? opts(fd) : [];
+    const o = ['select', 'radio', 'checkbox'].includes(fd.type) ? optsForAi(fd, lab) : [];
     return `- ${fd.key}「${fd.label}」${fd.required ? '［必須］' : fd.requiredIf ? `［${cond(fd.requiredIf)} のとき必須］` : ''}${o.length ? ' 選択肢：' + o.join('／') : ''}${fd.type === 'table' ? ' 表（列：' + fd.columns.map(c => c.label).join('・') + '）' : ''}${fd.type === 'file' ? ' 添付（この画面の「書類を置く」で）' : ''}${fd.showIf ? `（${cond(fd.showIf)} のときだけ）` : ''}${fd.help ? ' ※' + fd.help : ''}`;
   }).filter(Boolean).join('\n');
 }
@@ -3445,6 +3445,7 @@ function aiProp(fd) {
   } else if (fd.type === 'checkbox') { p = { type: 'array', items: { type: 'string' } }; if (o.length) d += '（次の中から当てはまるものだけ：' + o.join('／') + '）'; }
   else if (o.length) p = { type: 'string', enum: [...o, ''] };
   else p = { type: 'string' };
+  if (!o.length && fd.optionsBy && fd.type !== 'table') { const g = optsForAi(fd); if (g.length) d += '（選択肢：' + g.join('／') + '）'; }
   if (fd.type === 'date') d += '（YYYY-MM-DD）';
   if (['number', 'currency'].includes(fd.type)) d += '（数字だけ。円・カンマは付けない）';
   if (fd.patternMsg) d += `（書き方：${fd.patternMsg}）`;
@@ -3663,6 +3664,22 @@ function opts(fd, data) {
     o = o[key] ?? o['*'];
   }
   return Array.isArray(o) ? o : (o && typeof o === 'object' ? Object.keys(o) : []);
+}
+/* AI に渡す選択肢。ほかの欄の値で変わる選択肢（optionsBy）は、その欄の値ごとに全部書く
+   （相談の画面では申請書の値がまだ無いので、opts だと空になる）。lab は欄の key → 名前 */
+function optsForAi(fd, lab = {}) {
+  let o = fd.options || [];
+  if (!fd.optionsBy || (typeof o === 'string' && !o.startsWith('@setting:'))) return opts(fd);
+  if (typeof o === 'string') o = pj(st.M.settings[o.slice(9)], []);
+  const list = x => Array.isArray(x) ? x : (x && typeof x === 'object' ? Object.keys(x) : []);
+  const walk = (o, ks, pre) => {
+    if (!o || Array.isArray(o) || !ks.length) { const l = list(o); return l.length ? [(pre ? pre + '：' : '') + l.map(x => `「${x}」`).join('')] : []; }
+    const [k, ...rest] = ks;
+    if (k.startsWith('=')) return walk(o[k.slice(1)] ?? o['*'], rest, pre);
+    if (k.startsWith('@applicant.')) return walk(o[(edApplicant() || {})[k.slice(11)]] ?? o['*'], rest, pre);
+    return Object.keys(o).flatMap(v => walk(o[v], rest, (pre ? pre + '・' : '') + `${lab[k] || k}が${v === '*' ? 'そのほか' : '「' + v + '」'}なら`));
+  };
+  return walk(o, fd.optionsBy, '');
 }
 /* 選択肢が入力内容で変わる項目（optionsBy）を作り直す（選んでいた値は、新しい候補にあれば残す） */
 function refreshOptions(fd) {
