@@ -3180,12 +3180,16 @@ function startConsult(key, firstText, file, cand) {   // file：書類（1つか
 function formSummary(f) {
   const lab = Object.fromEntries(f.fields.filter(x => x.key).map(x => [x.key, x.label]));
   const cond = c => !c ? '' : c.all ? c.all.map(cond).join(' かつ ') : c.any ? c.any.map(cond).join(' または ') : c.not ? `「${cond(c.not)}」でない` : `${lab[c.field] || c.field} ${c.op} ${Array.isArray(c.value) ? c.value.join('・') : c.value ?? ''}`;
+  // 表の列の条件（"@row.列キー" は「この行の〇〇」と書く）
+  const colCond = (fd, c) => { const cl = Object.fromEntries(fd.columns.map(x => ['@row.' + x.key, `この行の${x.label}`]));
+    const w = x => !x ? '' : x.all ? x.all.map(w).join(' かつ ') : x.any ? '（' + x.any.map(w).join(' または ') + '）' : x.not ? `「${w(x.not)}」でない` : `${cl[x.field] || lab[x.field] || x.field} ${x.op} ${Array.isArray(x.value) ? x.value.join('・') : x.value ?? ''}`;
+    return w(c); };
   return f.fields.filter(fd => !fd.stepOnly).map(fd => {
     if (fd.type === 'section') return `### ${fd.label}`;
     if (fd.type === 'note') return `（説明）${fd.text}`;
     if (['tabs', 'calc'].includes(fd.type) || !fd.label) return fd.type === 'calc' ? `- ${fd.label}：自動で計算（入れない）` : '';
-    const o = ['select', 'radio', 'checkbox'].includes(fd.type) ? opts(fd) : [];
-    return `- ${fd.key}「${fd.label}」${fd.required ? '［必須］' : fd.requiredIf ? `［${cond(fd.requiredIf)} のとき必須］` : ''}${o.length ? ' 選択肢：' + o.join('／') : ''}${fd.type === 'table' ? ' 表（列：' + fd.columns.map(c => c.label).join('・') + '）' : ''}${fd.type === 'file' ? ' 添付（この画面の「書類を置く」で）' : ''}${fd.showIf ? `（${cond(fd.showIf)} のときだけ）` : ''}${fd.help ? ' ※' + fd.help : ''}`;
+    const o = ['select', 'radio', 'checkbox'].includes(fd.type) ? optsForAi(fd, lab) : [];
+    return `- ${fd.key}「${fd.label}」${fd.required ? '［必須］' : fd.requiredIf ? `［${cond(fd.requiredIf)} のとき必須］` : ''}${o.length ? ' 選択肢：' + o.join('／') : ''}${fd.type === 'table' ? ' 表（列：' + fd.columns.map(c => c.label + (c.required ? '［必須］' : c.requiredIf ? `［${colCond(fd, c.requiredIf)} の行で必須］` : '')).join('・') + '）' : ''}${fd.type === 'file' ? ' 添付（この画面の「書類を置く」で）' : ''}${fd.showIf ? `（${cond(fd.showIf)} のときだけ）` : ''}${fd.help ? ' ※' + fd.help : ''}`;
   }).filter(Boolean).join('\n');
 }
 async function consultTurn(text, file, hidden) {   // hidden：入口で見せた受け答えの続き（社員の文はもう出ているので、ここでは出さない）
@@ -3445,6 +3449,7 @@ function aiProp(fd) {
   } else if (fd.type === 'checkbox') { p = { type: 'array', items: { type: 'string' } }; if (o.length) d += '（次の中から当てはまるものだけ：' + o.join('／') + '）'; }
   else if (o.length) p = { type: 'string', enum: [...o, ''] };
   else p = { type: 'string' };
+  if (!o.length && fd.optionsBy && fd.type !== 'table') { const g = optsForAi(fd); if (g.length) d += '（選択肢：' + g.join('／') + '）'; }
   if (fd.type === 'date') d += '（YYYY-MM-DD）';
   if (['number', 'currency'].includes(fd.type)) d += '（数字だけ。円・カンマは付けない）';
   if (fd.patternMsg) d += `（書き方：${fd.patternMsg}）`;
@@ -3664,6 +3669,22 @@ function opts(fd, data) {
   }
   return Array.isArray(o) ? o : (o && typeof o === 'object' ? Object.keys(o) : []);
 }
+/* AI に渡す選択肢。ほかの欄の値で変わる選択肢（optionsBy）は、その欄の値ごとに全部書く
+   （相談の画面では申請書の値がまだ無いので、opts だと空になる）。lab は欄の key → 名前 */
+function optsForAi(fd, lab = {}) {
+  let o = fd.options || [];
+  if (!fd.optionsBy || (typeof o === 'string' && !o.startsWith('@setting:'))) return opts(fd);
+  if (typeof o === 'string') o = pj(st.M.settings[o.slice(9)], []);
+  const list = x => Array.isArray(x) ? x : (x && typeof x === 'object' ? Object.keys(x) : []);
+  const walk = (o, ks, pre) => {
+    if (!o || Array.isArray(o) || !ks.length) { const l = list(o); return l.length ? [(pre ? pre + '：' : '') + l.map(x => `「${x}」`).join('')] : []; }
+    const [k, ...rest] = ks;
+    if (k.startsWith('=')) return walk(o[k.slice(1)] ?? o['*'], rest, pre);
+    if (k.startsWith('@applicant.')) return walk(o[(edApplicant() || {})[k.slice(11)]] ?? o['*'], rest, pre);
+    return Object.keys(o).flatMap(v => walk(o[v], rest, (pre ? pre + '・' : '') + `${lab[k] || k}が${v === '*' ? 'そのほか' : '「' + v + '」'}なら`));
+  };
+  return walk(o, fd.optionsBy, '');
+}
 /* 選択肢が入力内容で変わる項目（optionsBy）を作り直す（選んでいた値は、新しい候補にあれば残す） */
 function refreshOptions(fd) {
   const el = document.querySelector(`.fld[data-k="${fd.key}"]`); if (!el) return;
@@ -3795,12 +3816,19 @@ function validate(ed, dry) {
       const rows = Array.isArray(v) ? v : [];
       if (!rows.some(r => n.col ? String(r[n.col] ?? '') === String(n.value) : true)) mark(fd, n.msg || `${fd.label}：${n.value || ''}の行を入れてください`);
     });
-    // 表の必須の列
-    if (fd.type === 'table' && Array.isArray(v)) v.forEach((r, i) => fd.columns.filter(c => c.required).forEach(c => {
+    // 表の必須の列（required ＝いつも、requiredIf ＝条件に合う行だけ）
+    if (fd.type === 'table' && Array.isArray(v)) v.forEach((r, i) => fd.columns.filter(c => isColRequired(c, r, ed.data)).forEach(c => {
       if (r[c.key] == null || r[c.key] === '') mark(fd, `${fd.label}の${i + 1}行目「${c.label}」`);
     }));
   });
   return bad;
+}
+/* 表の列の必須。requiredIf の条件には、申請書の項目（"field": "items"）と、その行の列（"field": "@row.列キー"）の両方を使える */
+function isColRequired(c, row, data) {
+  if (c.required) return true;
+  if (!c.requiredIf) return false;
+  const rowVals = Object.fromEntries(Object.entries(row || {}).map(([k, x]) => ['@row.' + k, x]));
+  return WFEngine.evalCond(c.requiredIf, condCtx({ ...data, ...rowVals }));
 }
 /* ---------- 条件で出す項目・条件付きの必須・注意（定義: showIf / requiredIf / warn。書き方は経路の条件と同じ） ---------- */
 const condCtx = data => ({ data, applicant: edApplicant() });
