@@ -1,0 +1,325 @@
+/* ============================================================
+   輸入品の発注計画（import_planning.html）の計算部分
+   ------------------------------------------------------------
+   画面に依存しない計算だけをここに置く（テスト：tests/test_import_planning_core.cjs）。
+   ・売上・注残は Sales HUB と同じ SharedMasters の dashboard_facts.json から読む
+     （rows＝売上、order_rows＝受注。列の位置は regenerate_facts.py と同じ）
+   ・発注・入荷・現在庫は SMILE の CSV（確定済_購買発注一覧／受入明細出力／有効在庫一覧表）から読む
+   ・製品の設定（品目コード・原価の版・発注点など）は SharedMasters の import_planning.json。
+     リポジトリは公開なので、実際の値はここに入れない（sample/ に架空の見本だけ置く）
+   ・このファイルは読むだけ。SharedMasters も SharePoint も書き換えない
+   ============================================================ */
+(function (root) {
+  'use strict';
+  var IP = {};
+
+  /* ---------- 文字・日付 ---------- */
+  IP.nk = function (s) { return String(s == null ? '' : s).normalize('NFKC').replace(/﻿/g, '').trim(); };
+  IP.num = function (s) {
+    var t = IP.nk(s).replace(/,/g, '');
+    if (t === '' || t === '-') return 0;
+    var n = Number(t);
+    return isFinite(n) ? n : 0;
+  };
+  // 20261201 / 2026/12/1 / 2026-12-01 / Date → {y,m,d}。読めなければ null
+  IP.parseDate = function (v) {
+    if (v == null || v === '') return null;
+    if (v instanceof Date) return isNaN(v) ? null : { y: v.getFullYear(), m: v.getMonth() + 1, d: v.getDate() };
+    var t = IP.nk(v);
+    var m = /^(\d{4})(\d{2})(\d{2})$/.exec(t) || /^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/.exec(t);
+    if (!m) return null;
+    var y = +m[1], mo = +m[2], d = +m[3];
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    return { y: y, m: mo, d: d };
+  };
+  IP.ymOf = function (dt) { return dt ? dt.y * 100 + dt.m : 0; };
+  IP.addMonths = function (ym, n) {
+    var y = Math.floor(ym / 100), m = ym % 100 - 1 + n;
+    y += Math.floor(m / 12); m = ((m % 12) + 12) % 12;
+    return y * 100 + m + 1;
+  };
+  IP.ymLabel = function (ym) { return Math.floor(ym / 100) + '/' + String(ym % 100).padStart(2, '0'); };
+  IP.dateLabel = function (dt) { return dt ? dt.y + '/' + String(dt.m).padStart(2, '0') + '/' + String(dt.d).padStart(2, '0') : ''; };
+  IP.todayJst = function (now) {
+    var t = new Date((now || new Date()).getTime() + 9 * 3600 * 1000);   // JST
+    return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate() };
+  };
+  IP.daysBetween = function (a, b) {   // b - a（日）
+    return Math.round((Date.UTC(b.y, b.m - 1, b.d) - Date.UTC(a.y, a.m - 1, a.d)) / 86400000);
+  };
+
+  /* ---------- CSV ---------- */
+  // 区切り（カンマ・タブ）を自動判定。引用符内の改行・区切り・"" に対応
+  IP.parseCsv = function (text) {
+    text = String(text || '').replace(/^﻿/, '');
+    var first = text.split(/\r?\n/, 1)[0] || '';
+    var delim = (first.split('\t').length > first.split(',').length) ? '\t' : ',';
+    var rows = [], row = [], cur = '', q = false, i = 0, n = text.length;
+    while (i < n) {
+      var c = text[i];
+      if (q) {
+        if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i += 2; continue; } q = false; i++; continue; }
+        cur += c; i++; continue;
+      }
+      if (c === '"') { q = true; i++; continue; }
+      if (c === delim) { row.push(cur); cur = ''; i++; continue; }
+      if (c === '\r') { i++; continue; }
+      if (c === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; i++; continue; }
+      cur += c; i++;
+    }
+    if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+    return rows;
+  };
+  // 見出し行を探して、見出しの名前（NFKC）→値 の配列にする。headKey＝見出し行に必ずある列名
+  IP.toObjects = function (rows, headKey) {
+    var hi = 0;
+    if (headKey) {
+      hi = rows.findIndex(function (r) { return r.some(function (c) { return IP.nk(c) === headKey; }); });
+      if (hi < 0) return [];
+    }
+    var head = (rows[hi] || []).map(IP.nk);
+    var out = [];
+    for (var i = hi + 1; i < rows.length; i++) {
+      var r = rows[i];
+      if (!r || !r.some(function (c) { return String(c).trim() !== ''; })) continue;
+      var o = {};
+      for (var j = 0; j < head.length; j++) if (head[j] && !(head[j] in o)) o[head[j]] = r[j] == null ? '' : String(r[j]).trim();
+      out.push(o);
+    }
+    return out;
+  };
+  IP.pick = function (o) {   // 候補の列名のうち最初に値があるもの
+    for (var i = 1; i < arguments.length; i++) {
+      var k = IP.nk(arguments[i]);
+      if (k in o && o[k] !== '') return o[k];
+    }
+    return '';
+  };
+
+  /* ---------- 製品 ---------- */
+  IP.codeSet = function (p) {
+    var s = Object.create(null);
+    (p.codes || []).forEach(function (c) { s[IP.nk(c)] = true; });
+    return s;
+  };
+
+  /* ---------- 売上（dashboard_facts.json の rows） ----------
+     列：0=年月度 18=品目コード 19=品目名 20=数量（regenerate_facts.py の transform_sales）*/
+  var S = { ym: 0, code: 18, name: 19, qty: 20 };
+  IP.salesByMonth = function (rows, codes) {
+    var out = {};
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (!codes[IP.nk(r[S.code])]) continue;
+      var ym = +r[S.ym];
+      if (!ym) continue;
+      out[ym] = (out[ym] || 0) + IP.num(r[S.qty]);
+    }
+    return out;
+  };
+  IP.itemNames = function (rows, codes) {   // 品目コード→品目名（有効在庫一覧表を品目名で探すため）
+    var out = {};
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i], c = IP.nk(r[S.code]);
+      if (codes[c] && !out[c] && IP.nk(r[S.name])) out[c] = IP.nk(r[S.name]);
+    }
+    return out;
+  };
+
+  /* ---------- 注残（dashboard_facts.json の order_rows） ----------
+     列：18=品目コード 19=品目名 20=数量 27=納期 28=受注No 29=売上状況
+     build_meta.order_status.kind … 'remain'＝受注残数 / 'flag'＝完納区分名（空＝注残・完納＝出荷済・取消）
+     判定できる列がなければ usable=false（注残は出さず、画面に理由を出す）*/
+  var O = { cust: 3, code: 18, name: 19, qty: 20, due: 27, no: 28, st: 29 };
+  IP.openOrders = function (orderRows, codes, orderStatus) {
+    var res = { usable: false, list: [], total: 0, byYm: {}, reason: '' };
+    var kind = orderStatus && orderStatus.kind;
+    if (kind !== 'remain' && kind !== 'flag') {
+      res.reason = '受注データに「注残」を判定できる列（完納区分・受注残数）がありません。RPA専用機での再集計後に表示されます。';
+      return res;
+    }
+    res.usable = true;
+    for (var i = 0; i < orderRows.length; i++) {
+      var r = orderRows[i];
+      if (!codes[IP.nk(r[O.code])]) continue;
+      var v = r[O.st], qty = IP.num(r[O.qty]), remain = qty;
+      if (kind === 'remain') {
+        if (v === '' || v == null) continue;
+        remain = IP.num(v);
+        if (remain <= 0) continue;
+      } else {
+        var t = IP.nk(v);
+        if (/取消|取り消し|キャンセル/.test(t)) continue;
+        if (t !== '') continue;   // 空＝注残。「完納」などは出荷済み
+      }
+      var due = IP.parseDate(r[O.due]);
+      res.list.push({ no: IP.nk(r[O.no]), cust: IP.nk(r[O.cust]), item: IP.nk(r[O.code]), qty: remain, due: due });
+      res.total += remain;
+      var ym = due ? IP.ymOf(due) : 0;   // 納期なしは 0（今月扱い）
+      res.byYm[ym] = (res.byYm[ym] || 0) + remain;
+    }
+    res.list.sort(function (a, b) { return (IP.ymOf(a.due) * 100 + (a.due ? a.due.d : 0)) - (IP.ymOf(b.due) * 100 + (b.due ? b.due.d : 0)); });
+    return res;
+  };
+
+  /* ---------- 発注済み・未入荷（確定済_購買発注一覧.csv） ----------
+     build_item_history.py と同じ条件：入出庫区分＝入庫、発注区分＝購買、強制完納でない、数量>0 */
+  IP.openPurchases = function (objs, codes, today, backDays) {
+    var out = [];
+    for (var i = 0; i < objs.length; i++) {
+      var o = objs[i];
+      var nyuko = IP.pick(o, '入出庫区分');
+      if (nyuko && !(nyuko.charAt(0) === '1' || nyuko.indexOf('入庫') >= 0)) continue;
+      var hk = IP.pick(o, '発注区分');
+      if (hk && !(hk.charAt(0) === '1' || hk.indexOf('購買') >= 0)) continue;
+      var forced = IP.pick(o, '強制完納区分');
+      if (forced && forced.indexOf('未完') < 0 && (forced.indexOf('完納') >= 0 || /^[12]/.test(forced))) continue;
+      var code = IP.nk(IP.pick(o, '商品コード', '品目コード'));
+      if (!codes[code]) continue;
+      var qty = IP.num(IP.pick(o, '発注数量'));
+      if (qty <= 0) continue;
+      var due = IP.parseDate(IP.pick(o, '納期日'));
+      if (!due) continue;
+      if (today && IP.daysBetween(due, today) > (backDays == null ? 180 : backDays)) continue;   // 古い未入荷は残骸とみなす
+      out.push({
+        no: IP.pick(o, '発注番号'), orderDate: IP.parseDate(IP.pick(o, '発注日')), ship: IP.parseDate(IP.pick(o, '入出荷予定日')),
+        due: due, item: code, qty: qty, supplier: IP.pick(o, '仕入先略称', '仕入先名略称'), status: 'open'
+      });
+    }
+    out.sort(function (a, b) { return IP.daysBetween(b.due, a.due); });
+    return out;
+  };
+
+  /* ---------- 入荷（受入明細出力.csv） ---------- */
+  IP.receipts = function (objs, codes, sinceYm) {
+    var list = [], byYm = {};
+    for (var i = 0; i < objs.length; i++) {
+      var o = objs[i];
+      var code = IP.nk(IP.pick(o, '品目コード'));
+      if (!codes[code]) continue;
+      var d = IP.parseDate(IP.pick(o, '伝票日付'));
+      if (!d) continue;
+      var ym = IP.ymOf(d);
+      if (sinceYm && ym < sinceYm) continue;
+      var q = IP.num(IP.pick(o, '受入数量'));
+      byYm[ym] = (byYm[ym] || 0) + q;
+      list.push({ no: IP.pick(o, '発注№'), date: d, item: code, qty: q, supplier: IP.pick(o, '仕入先名略称', '仕入先名１'), status: 'received' });
+    }
+    list.sort(function (a, b) { return IP.daysBetween(b.date, a.date); });
+    return { list: list, byYm: byYm };
+  };
+
+  /* ---------- 現在庫（有効在庫一覧表.csv。品目名で突き合わせ） ---------- */
+  IP.stockByName = function (objs) {
+    var m = {};
+    objs.forEach(function (o) {
+      var n = IP.nk(o['品目名']);
+      if (n) m[n] = (m[n] || 0) + IP.num(o['現在庫数']);
+    });
+    return m;
+  };
+  IP.currentStock = function (stockMap, names) {   // names: {コード:品目名}。見つからなければ null
+    var sum = 0, hit = 0, miss = [];
+    Object.keys(names).forEach(function (c) {
+      var n = IP.nk(names[c]);
+      if (n in stockMap) { sum += stockMap[n]; hit++; } else miss.push(c);
+    });
+    return { value: hit ? sum : null, hit: hit, miss: miss };
+  };
+
+  /* ---------- 月販・予測 ---------- */
+  IP.avgMonthly = function (salesYm, curYm, n) {
+    n = n || 6;
+    var s = 0;
+    for (var i = 1; i <= n; i++) s += Math.max(salesYm[IP.addMonths(curYm, -i)] || 0, 0);
+    return Math.round(s / n);
+  };
+  IP.forecastFor = function (p, ym, avg) {   // 月ごとの計画があればそれ、なければ月販（設定の monthly があれば優先）
+    var plan = p.plan && p.plan[IP.ymLabel(ym).replace('/', '-')];
+    if (plan != null && plan !== '') return +plan;
+    return p.monthly != null ? +p.monthly : avg;
+  };
+
+  /* ---------- 在庫の推移 ----------
+     過去：今の在庫から逆算（前月末＝月末−入荷＋出荷）。今月：今の在庫＋入荷予定−残りの予測出荷。先の月：前月末＋入荷予定−予測出荷。
+     「注残控除後」＝発注の目安。今の在庫から注残を引き、その後は入荷予定を足し、予測出荷を引く
+     （予測のうち、すでに注残になっている分は二重に引かない）。*/
+  IP.project = function (a) {
+    var cur = a.curYm, back = a.back == null ? 6 : a.back, fwd = a.fwd == null ? 12 : a.fwd;
+    var sales = a.sales || {}, rec = a.receipts || {}, poBy = a.poByYm || {}, ordBy = a.ordersByYm || {};
+    var stockNow = a.stockNow;
+    var fc = a.forecast;   // fc(ym)→予測出荷
+    var months = [], i;
+    for (i = -back; i <= fwd; i++) months.push(IP.addMonths(cur, i));
+    var rowOf = {};
+    months.forEach(function (ym) { rowOf[ym] = { ym: ym, kind: ym < cur ? 'past' : ym === cur ? 'cur' : 'future', sales: sales[ym] || 0, receipt: rec[ym] || 0, arrival: 0, forecast: 0, end: null, free: null, orders: 0 }; });
+    // 期限切れの入荷予定・注残は今月に寄せる
+    function bucket(map, ym) { var s = 0; Object.keys(map).forEach(function (k) { k = +k; if (k === ym || (ym === cur && k < cur)) s += map[k]; }); return s; }
+    months.forEach(function (ym) {
+      var r = rowOf[ym];
+      if (ym >= cur) { r.arrival = bucket(poBy, ym); r.orders = bucket(ordBy, ym); r.forecast = fc(ym); }
+    });
+    if (stockNow == null) return { rows: months.map(function (m) { return rowOf[m]; }), hasStock: false, free0: null };
+    // 過去を逆算
+    var e = stockNow - rowOf[cur].receipt + rowOf[cur].sales;   // 先月末
+    for (i = months.indexOf(cur) - 1; i >= 0; i--) {
+      var r = rowOf[months[i]];
+      r.end = e;
+      e = e - r.receipt + r.sales;
+    }
+    // 今月以降
+    var prev = stockNow, free = stockNow - (a.ordersTotal || 0);
+    var free0 = free;
+    months.forEach(function (ym) {
+      var r = rowOf[ym];
+      if (ym < cur) return;
+      var remainFc = ym === cur ? Math.max(r.forecast - r.sales, 0) : r.forecast;
+      r.end = prev + r.arrival - remainFc;
+      prev = r.end;
+      var fcEff = Math.max(remainFc - r.orders, 0);
+      free = free + r.arrival - fcEff;
+      r.free = free;
+    });
+    return { rows: months.map(function (m) { return rowOf[m]; }), hasStock: true, free0: free0 };
+  };
+
+  /* 発注点を切る月（注残控除後の在庫で判定）。切っていなければ null */
+  IP.orderTrigger = function (proj, orderPoint) {
+    if (!proj || !proj.hasStock || orderPoint == null) return null;
+    for (var i = 0; i < proj.rows.length; i++) {
+      var r = proj.rows[i];
+      if (r.kind === 'past' || r.free == null) continue;
+      if (r.free < orderPoint) return { ym: r.ym, now: r.kind === 'cur' };
+    }
+    return null;
+  };
+
+  /* ---------- 原価 ---------- */
+  IP.freightTotal = function (freight, rate) {   // 40FT 1本あたりの諸掛（円）
+    var s = 0;
+    ((freight && freight.items) || []).forEach(function (it) { s += (it.usd ? it.usd * rate : 0) + (it.jpy || 0); });
+    return s;
+  };
+  IP.landed = function (v) { return Math.round(((+v.fob || 0) * (+v.rate || 1) + (+v.freightPerUnit || 0)) * 100) / 100; };
+  IP.currentCost = function (p, fx, freight) {   // 最新の仕入値を、今の社内レートと今の諸掛で試算
+    var vs = p.costVersions || [];
+    if (!vs.length) return null;
+    var last = vs[vs.length - 1];
+    var rate = p.currency === 'JPY' ? 1 : fx.rate;
+    var fpu = (p.freight && p.containerQty) ? IP.freightTotal(freight, fx.rate) / p.containerQty : 0;
+    return { fob: last.fob, rate: rate, freightPerUnit: Math.round(fpu * 100) / 100, landed: IP.landed({ fob: last.fob, rate: rate, freightPerUnit: fpu }) };
+  };
+  IP.margin = function (cost, minPrice) { return (cost == null || !minPrice) ? null : 1 - cost / minPrice; };
+
+  /* ---------- 発注状況（発注済み未入荷＋最近の入荷） ---------- */
+  IP.orderStatusLines = function (open, received, today, receivedDays) {
+    var lines = open.map(function (x) { return x; });
+    (received || []).forEach(function (x) {
+      if (x.no && IP.daysBetween(x.date, today) <= (receivedDays == null ? 120 : receivedDays)) lines.push(x);
+    });
+    return lines;
+  };
+
+  root.ImportPlanningCore = IP;
+  if (typeof module !== 'undefined' && module.exports) module.exports = IP;
+})(typeof window !== 'undefined' ? window : globalThis);
