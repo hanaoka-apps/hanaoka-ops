@@ -99,11 +99,21 @@ print(f"テンプレ: {TEMPLATE_PATH.name} ({len(html):,} chars)")
 import json as _json
 _meta_path = ROOT / "data" / "fujin_build_meta.json"
 _meta_path.parent.mkdir(parents=True, exist_ok=True)
+# 当日入力率の「ひと目でわかる数字」（上部の小さな表示用。割合だけ。2026-12）。失敗してもシェルのビルドは止めない
+try:
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from same_day_summary import build as _build_same_day
+    _same_day = _build_same_day(ROOT / "data")
+except Exception as _e:
+    print(f"[WARN] 当日入力率のまとめを作れませんでした（上部の表示は出ません）: {_e}")
+    _same_day = None
 _meta_path.write_text(_json.dumps({
     "lastUpdate": last_update,
     "dataBasis": data_basis_full,
     "stockBasis": stock_basis_full,
     "genTime": now,
+    "sameDay": _same_day,
 }, ensure_ascii=False), encoding="utf-8")
 print(f"最終更新: {last_update} / データ基準日: {data_basis_full} / 現在庫基準日: {stock_basis_full} / 生成: {now} → {_meta_path.name}")
 
