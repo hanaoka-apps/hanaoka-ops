@@ -129,4 +129,26 @@ assert.equal(sm.SHUNHE[202610], undefined);          // 範囲外（2か月前�
 assert.equal(sm.SHUNHE[202706], undefined);
 assert.equal(sm.RIDE[202702].total, 920000);
 
+// ---- 実棚と帳簿 ----
+const cs = IP.codeSet({ codes: ['TC'] });
+const tp = IP.tanaByPeriod([
+  { period: '2026-09', code: 'TC', wh: '000010', whName: '本社', qty: 300, at: '2026-09-30T05:00:00Z' },
+  { period: '2026-09', code: 'TC', wh: '000010', whName: '本社', qty: 20, at: '2026-09-30T06:00:00Z' },
+  { period: '2026-09', code: 'TC', wh: '000020', qty: 99, canceled: true },
+  { period: '2026-09', code: 'XX', wh: '000010', qty: 5 },
+  { period: '2026-10', code: 'TC', wh: '10', qty: 100, at: '2026-10-31T00:00:00Z' }
+], [
+  { period: '2026-09', ts: '20260930', wh: '000010', code: 'TC', qty: 1 },
+  { period: '2026-09', ts: '20260930100000', wh: '000010', code: 'TC', qty: 330 },
+  { period: '2026-09', ts: '20260930100000', wh: '000030', code: 'TC', qty: 10 }
+], cs);
+assert.equal(tp.length, 2);
+assert.equal(tp[0].jisseki, 320);
+assert.equal(tp[0].book, 340);          // 最新の取り込み分だけ
+assert.equal(tp[0].diff, -20);
+assert.equal(tp[1].book, null);          // 帳簿のない期間
+assert.equal(tp[0].whList.length, 2);
+assert.equal(IP.adjustedStock(500, tp[0]), 320 + (500 - 340));
+assert.equal(IP.adjustedStock(500, tp[1]), null);
+
 console.log('OK: import_planning_core');

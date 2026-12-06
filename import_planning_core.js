@@ -344,6 +344,38 @@
     return res;
   };
 
+  /* ---------- 実棚（FUJIN_棚卸入力）と帳簿（FUJIN_棚卸期間の BOOK 行）----------
+     inputs:[{period,code,wh,whName,qty,canceled,at}]  books:[{period,ts,wh,code,qty}]
+     期間ごとに「実棚の合計」と「同じ期間の帳簿（SMILE）の合計」を出す。帳簿は期間内で最新の取り込み分だけ使う。 */
+  var whKey = function (w) { return String(w == null ? '' : w).replace(/^0+(?=\d)/, ''); };
+  IP.tanaByPeriod = function (inputs, books, codes) {
+    var per = Object.create(null), latestTs = Object.create(null);
+    (books || []).forEach(function (b) { if (codes[IP.nk(b.code)] && (!latestTs[b.period] || b.ts > latestTs[b.period])) latestTs[b.period] = b.ts; });
+    function slot(p) { return per[p] || (per[p] = { period: p, jisseki: 0, book: null, n: 0, lastAt: '', wh: Object.create(null) }); }
+    function whSlot(s, w, name) { var k = whKey(w); return s.wh[k] || (s.wh[k] = { wh: w, name: name || '', jisseki: 0, book: 0, counted: false }); }
+    (inputs || []).forEach(function (x) {
+      if (x.canceled || !codes[IP.nk(x.code)]) return;
+      var s = slot(x.period), q = +x.qty || 0; s.jisseki += q; s.n++;
+      if (String(x.at || '') > s.lastAt) s.lastAt = String(x.at || '');
+      var w = whSlot(s, x.wh, x.whName); w.jisseki += q; w.counted = true; if (x.whName) w.name = x.whName;
+    });
+    (books || []).forEach(function (b) {
+      if (!codes[IP.nk(b.code)] || b.ts !== latestTs[b.period] || !per[b.period]) return;   // 実棚のない期間は対象外
+      var s = per[b.period], q = +b.qty || 0; s.book = (s.book || 0) + q; whSlot(s, b.wh).book += q;
+    });
+    return Object.keys(per).sort().map(function (k) {
+      var s = per[k]; s.diff = s.book == null ? null : s.jisseki - s.book;
+      s.whList = Object.keys(s.wh).map(function (w) { var x = s.wh[w]; x.diff = x.jisseki - x.book; return x; })
+        .filter(function (x) { return x.counted || x.book; }).sort(function (a, b) { return String(a.wh).localeCompare(String(b.wh)); });
+      delete s.wh; return s;
+    });
+  };
+  /* 実棚補正後の在庫＝最新の実棚 ＋（今の SMILE 在庫 − 実棚時点の帳簿）。実棚のあとの出荷・入荷は SMILE の動きをそのまま使う */
+  IP.adjustedStock = function (smileNow, last) {
+    if (smileNow == null || !last || last.book == null) return null;
+    return last.jisseki + (smileNow - last.book);
+  };
+
   root.ImportPlanningCore = IP;
   if (typeof module !== 'undefined' && module.exports) module.exports = IP;
 })(typeof window !== 'undefined' ? window : globalThis);
