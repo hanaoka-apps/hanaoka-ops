@@ -100,6 +100,7 @@
     <button class="tab" data-tab="cost">原価の推移</button>
     <button class="tab" data-tab="orders">注残</button>
     <button class="tab" data-tab="status">発注状況</button>
+    <button class="tab" data-tab="shiire">月次の仕入</button>
     <button class="tab" data-tab="find">品目を探す</button>
   </div>
   <main>
@@ -217,9 +218,15 @@ function compute() {
     c.status = statusOf(c, curYm);
     out.products.push(c);
   });
+  out.shiire = IP.shiireMonthly(out.products.filter(c => c.hasCodes).map(c => ({ ledger: ledgerOf(c.p), rcv: c.rcv.list, pos: c.pos, unit: c.cost ? c.cost.fob * c.cost.rate : 0 })), curYm, 1, 2);
   CALC = out;
   if (!STATE.product || !out.products.some(c => c.p.key === STATE.product)) STATE.product = out.products.length ? out.products[0].p.key : null;
   if (!STATE.groups) STATE.groups = new Set(out.products.map(c => c.p.group || 'その他'));
+}
+function ledgerOf(p) {   // 月次の仕入表の行（SHUNHE／SW上海／RIDE）。設定に ledger があればそれを使う
+  if (p.ledger) return p.ledger;
+  const s = String(p.supplier || '').toUpperCase();
+  return s.indexOf('SHUNHE') >= 0 ? 'SHUNHE' : s.indexOf('SW') >= 0 ? 'SW上海' : (s.indexOf('MINDX') >= 0 || String(p.group || '').toUpperCase() === 'RIDE') ? 'RIDE' : (p.supplier || 'その他');
 }
 function monthsAhead(from, to) { return (Math.floor(to / 100) - Math.floor(from / 100)) * 12 + (to % 100 - from % 100); }
 function statusOf(c, curYm) {
@@ -304,7 +311,7 @@ function render() {
     return;
   }
   if (!CALC) { view.innerHTML = '<div class="card"><span class="spin"></span> 読み込み中…</div>'; return; }
-  ({ overview: vOverview, stock: vStock, cost: vCost, orders: vOrders, status: vStatus, find: vFind }[STATE.tab] || vOverview)(view);
+  ({ overview: vOverview, stock: vStock, cost: vCost, orders: vOrders, status: vStatus, shiire: vShiire, find: vFind }[STATE.tab] || vOverview)(view);
   bindProductSelect();
 }
 
@@ -412,6 +419,23 @@ function statusLines() {
   });
   lines.sort((a, b) => (a.status === '入荷済') - (b.status === '入荷済') || IP.daysBetween(b.due, a.due));
   return lines;
+}
+function vShiire(view) {
+  const yms = [-1, 0, 1, 2].map(n => IP.addMonths(CALC.curYm, n)), sh = CALC.shiire || {};
+  const names = ['SHUNHE', 'SW上海', 'RIDE'].concat(Object.keys(sh).filter(k => !['SHUNHE', 'SW上海', 'RIDE'].includes(k)));
+  const cell = (l, ym, f) => ((sh[l] || {})[ym] || { actual: 0, plan: 0, total: 0 })[f];
+  const yen = v => v ? '¥' + fmt(Math.round(v)) : '—';
+  const head = '<tr><th rowspan="2">仕入項目</th>' + yms.map(ym => `<th colspan="3" style="text-align:center">${IP.ymLabel(ym)}${ym === CALC.curYm ? '（当月）' : ''}</th>`).join('') + '</tr><tr>' + yms.map(() => '<th class="num">入荷済</th><th class="num">入荷予定</th><th class="num">合計</th>').join('') + '</tr>';
+  const rows = names.map(l => '<tr><td>' + esc(l) + '</td>' + yms.map(ym => `<td class="num">${yen(cell(l, ym, 'actual'))}</td><td class="num">${yen(cell(l, ym, 'plan'))}</td><td class="num"><b>${yen(cell(l, ym, 'total'))}</b></td>`).join('') + '</tr>').join('');
+  const tot = '<tr><td><b>合計</b></td>' + yms.map(ym => ['actual', 'plan', 'total'].map(f => `<td class="num"><b>${yen(names.reduce((s, l) => s + cell(l, ym, f), 0))}</b></td>`).join('')).join('') + '</tr>';
+  view.innerHTML = `<div class="card"><h2>月次の仕入（入荷月で数えます・商品代だけ）</h2>
+    <div class="scroll"><table><thead>${head}</thead><tbody>${rows}${tot}</tbody></table></div>
+    <p class="note">「入荷済」は受入明細の金額、「入荷予定」は発注済みで未入荷のものを納期の月に入れた金額です（納期を過ぎて未入荷のものは当月に入れています）。運賃・通関などの諸掛は含みません。発注の金額が取れないときは、設定の仕入れ値（円換算）×数量で補います。まだ発注していない分（今後の発注）は入っていません。</p>
+    <div class="row"><button class="btn sec" id="shCp">コピー（Excelに貼れる形）</button></div></div>`;
+  document.getElementById('shCp').onclick = async () => {
+    const t = ['仕入項目\t' + yms.map(ym => IP.ymLabel(ym) + '入荷済\t' + IP.ymLabel(ym) + '入荷予定\t' + IP.ymLabel(ym) + '合計').join('\t')].concat(names.map(l => l + '\t' + yms.map(ym => ['actual', 'plan', 'total'].map(f => Math.round(cell(l, ym, f))).join('\t')).join('\t'))).join('\n');
+    try { await navigator.clipboard.writeText(t); alert('コピーしました。Excelに貼り付けてください。'); } catch (e) { alert('コピーできませんでした：' + e.message); }
+  };
 }
 function vStatus(view) {
   const groups = [...new Set(CALC.products.map(c => c.p.group || 'その他'))];

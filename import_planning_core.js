@@ -181,8 +181,9 @@
       var due = IP.parseDate(IP.pick(o, '納期日'));
       if (!due) continue;
       if (today && IP.daysBetween(due, today) > (backDays == null ? 180 : backDays)) continue;   // 古い未入荷は残骸とみなす
+      var amt = IP.num(IP.pick(o, '発注金額', '発注額', '金額')) || qty * IP.num(IP.pick(o, '発注単価', '単価'));
       out.push({
-        no: IP.pick(o, '発注番号'), orderDate: IP.parseDate(IP.pick(o, '発注日')), ship: IP.parseDate(IP.pick(o, '入出荷予定日')),
+        amount: amt, no: IP.pick(o, '発注番号'), orderDate: IP.parseDate(IP.pick(o, '発注日')), ship: IP.parseDate(IP.pick(o, '入出荷予定日')),
         due: due, item: code, qty: qty, supplier: IP.pick(o, '仕入先略称', '仕入先名略称'), status: 'open'
       });
     }
@@ -203,7 +204,8 @@
       if (sinceYm && ym < sinceYm) continue;
       var q = IP.num(IP.pick(o, '受入数量'));
       byYm[ym] = (byYm[ym] || 0) + q;
-      list.push({ no: IP.pick(o, '発注№'), date: d, item: code, qty: q, supplier: IP.pick(o, '仕入先名略称', '仕入先名１'), status: 'received' });
+      var amt = IP.num(IP.pick(o, '受入金額', '仕入金額', '金額')) || q * IP.num(IP.pick(o, '受入単価', '仕入単価', '単価'));
+      list.push({ amount: amt, no: IP.pick(o, '発注№'), date: d, item: code, qty: q, supplier: IP.pick(o, '仕入先名略称', '仕入先名１'), status: 'received' });
     }
     list.sort(function (a, b) { return IP.daysBetween(b.date, a.date); });
     return { list: list, byYm: byYm };
@@ -318,6 +320,28 @@
       if (x.no && IP.daysBetween(x.date, today) <= (receivedDays == null ? 120 : receivedDays)) lines.push(x);
     });
     return lines;
+  };
+
+  /* ---------- 月次の仕入（入荷月で数える・商品代だけ） ----------
+     items: [{ ledger:'SHUNHE'|'SW上海'|'RIDE', rcv:入荷の行[], pos:未入荷の発注[], unit:金額が取れないときの商品1個の円 }]
+     返り値：{ ledger: { ym: { actual:入荷済, plan:入荷予定（未入荷の発注）, total } } } */
+  IP.shiireMonthly = function (items, curYm, back, fwd) {
+    var res = {}, lo = IP.addMonths(curYm, -(back == null ? 1 : back)), hi = IP.addMonths(curYm, fwd == null ? 2 : fwd);
+    function slot(l, ym) { res[l] = res[l] || {}; return (res[l][ym] = res[l][ym] || { actual: 0, plan: 0, total: 0 }); }
+    items.forEach(function (it) {
+      var l = it.ledger || 'その他', u = +it.unit || 0;
+      (it.rcv || []).forEach(function (x) {
+        var ym = IP.ymOf(x.date); if (ym < lo || ym > hi) return;
+        slot(l, ym).actual += (x.amount || x.qty * u || 0);
+      });
+      (it.pos || []).forEach(function (x) {
+        var ym = IP.ymOf(x.due); if (ym < lo) ym = curYm;   // 納期を過ぎた未入荷は当月に入る見込みとして数える
+        if (ym > hi) return;
+        slot(l, ym).plan += (x.amount || x.qty * u || 0);
+      });
+    });
+    Object.keys(res).forEach(function (l) { Object.keys(res[l]).forEach(function (ym) { var s = res[l][ym]; s.total = s.actual + s.plan; }); });
+    return res;
   };
 
   root.ImportPlanningCore = IP;
