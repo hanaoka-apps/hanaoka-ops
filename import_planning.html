@@ -145,9 +145,10 @@ function showApp() {
   document.getElementById('app').style.display = 'flex';
   document.getElementById('userName').textContent = DEMO ? '' : (account.name || account.username);
 }
-async function getToken() {
-  try { return (await msal_.acquireTokenSilent({ scopes: SCOPES, account })).accessToken; }
-  catch (e) { return (await msal_.acquireTokenPopup({ scopes: SCOPES })).accessToken; }
+async function getToken(scopes) {
+  const sc = scopes || SCOPES;
+  try { return (await msal_.acquireTokenSilent({ scopes: sc, account })).accessToken; }
+  catch (e) { return (await msal_.acquireTokenPopup({ scopes: sc })).accessToken; }
 }
 
 /* ---------- SharedMasters から読む（読むだけ） ---------- */
@@ -194,10 +195,32 @@ async function loadTana() {
   });
   DATA.tana = { inputs, books };
 }
+/* 工場に電話などで確認した在庫数（専用リスト。リストの場所は設定ファイルの confirmList に書く） */
+const S_LIST = ['https://graph.microsoft.com/Lists.SelectedOperations.Selected'];
+function confirmListId() { const c = DATA && DATA.config && DATA.config.confirmList; return c && c.listId ? c.listId : ''; }
+async function loadConfirms() {
+  DATA.confirms = [];
+  const id = confirmListId(); if (!id) return;
+  let url = `https://graph.microsoft.com/v1.0/sites/${TANA.site}/lists/${id}/items?$expand=fields&$top=999`;
+  while (url) {
+    const r = await fetch(url, { cache: 'no-store', headers: { Authorization: 'Bearer ' + await getToken() } });
+    if (!r.ok) throw new Error('確認数リスト取得 ' + r.status);
+    const j = await r.json();
+    (j.value || []).forEach(i => { const f = i.fields || {}, u = (i.createdBy && i.createdBy.user) || {}; if (!f.Canceled) DATA.confirms.push({ key: f.Title, qty: Number(f.Qty), smile: f.SmileQty == null ? null : Number(f.SmileQty), memo: f.Memo || '', at: i.createdDateTime, by: u.displayName || '' }); });
+    url = j['@odata.nextLink'] || null;
+  }
+}
+async function saveConfirm(c, qty, memo) {
+  const id = confirmListId(); if (!id) throw new Error('確認数のリストが設定されていません');
+  const tk = await getToken(S_LIST);
+  const r = await fetch(`https://graph.microsoft.com/v1.0/sites/${TANA.site}/lists/${id}/items`, { method: 'POST', headers: { Authorization: 'Bearer ' + tk, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: { Title: c.p.key, ProductName: c.p.name, Qty: qty, SmileQty: c.stock.value, Memo: memo || '', Canceled: false } }) });
+  if (r.status !== 201) throw new Error('登録できません（' + r.status + '）');
+}
 
 async function loadAll() {
   if (DEMO) { loadDemo(); return; }
-  STATE.loaded = {}; STATE.errs = {}; DATA = { config: null, facts: null, po: [], rcv: [], stock: [], tana: { inputs: [], books: [] } };
+  STATE.loaded = {}; STATE.errs = {}; DATA = { config: null, facts: null, po: [], rcv: [], stock: [], tana: { inputs: [], books: [] }, confirms: [] };
   renderStatus();
   const jobs = [
     ['config', async () => { DATA.config = JSON.parse((await fetchMasters(FILES.config)).text); }],
@@ -207,7 +230,7 @@ async function loadAll() {
     ['stock', async () => { const f = await fetchMasters(FILES.stock); DATA.stock = IP.toObjects(IP.parseCsv(f.text), '品目名'); STATE.stockAt = f.modified; }],
   ];
   const loadT = (async () => {   // 実棚は設定（品目コード）を読んだあと。失敗しても他の画面は止めない
-    try { await jobs[0][1](); STATE.loaded.config = true; await loadTana(); STATE.loaded.tana = true; }
+    try { await jobs[0][1](); STATE.loaded.config = true; await loadTana(); try { await loadConfirms(); } catch (e2) { STATE.errs.confirm = e2.message; } STATE.loaded.tana = true; }
     catch (e) { if (!STATE.loaded.config) STATE.errs.config = e.notFound ? 'SharedMasters にありません' : e.message; else STATE.errs.tana = e.message; }
     renderStatus();
   })();
@@ -245,6 +268,11 @@ function compute() {
     c.pos.forEach(x => { const k = IP.ymOf(x.due); poBy[k] = (poBy[k] || 0) + x.qty; });
     c.poTotal = c.pos.reduce((s, x) => s + x.qty, 0);
     c.tana = (hasCodes && STATE.loaded.tana && DATA.tana) ? IP.tanaByPeriod(DATA.tana.inputs, DATA.tana.books, codes) : [];
+    (DATA.confirms || []).filter(x => x.key === p.key && isFinite(x.qty)).forEach(x => {
+      const d = new Date(x.at), lab = '確認 ' + d.toLocaleDateString('ja-JP');
+      c.tana.push({ period: lab, jisseki: x.qty, book: x.smile, diff: x.smile == null ? null : x.qty - x.smile, n: 1, lastAt: x.at, whList: [], confirm: true, memo: x.memo, by: x.by });
+    });
+    c.tana.sort((a, b) => String(a.lastAt || a.period).localeCompare(String(b.lastAt || b.period)));
     c.tanaLast = c.tana.length ? c.tana[c.tana.length - 1] : null;
     c.stockAdj = IP.adjustedStock(c.stock.value, c.tanaLast);
     c.avg = IP.avgMonthly(c.sales, curYm, 6);
@@ -483,6 +511,9 @@ function vTana(view) {
   let h = `<div class="row">${productSelect()}<span class="muted">FUJINの棚卸（FUJIN_棚卸入力）を読み取り専用で使っています。ここからは何も書き込みません。</span></div>`;
   if (STATE.errs.tana) h += `<div class="warn">実棚を読めませんでした：${esc(STATE.errs.tana)}</div>`;
   else if (!STATE.loaded.tana) h += '<div class="card"><span class="spin"></span> 実棚を読み込み中…</div>';
+  const cid = confirmListId();
+  h += `<div class="card"><h2>工場に確認した在庫数を入れる</h2><div class="row"><label>${esc(c.p.name)}　確認した数 <input type="number" id="cfQty" style="width:110px"></label><label>メモ <input type="text" id="cfMemo" style="width:220px" placeholder="例：○○さんに確認"></label><button class="btn" id="cfBtn" ${cid && !DEMO ? '' : 'disabled'}>登録</button></div>
+    <p class="note">${cid ? 'いまのSMILE在庫（' + fmt(c.stock.value) + '）も一緒に記録します。登録すると、下の履歴と「実棚補正後の在庫」に使われます。' : '登録先のリストがまだ設定されていません（設定ファイルの confirmList）。'}${STATE.errs.confirm ? '<br>確認数を読めませんでした：' + esc(STATE.errs.confirm) : ''}</p></div>`;
   const last = c.tanaLast;
   if (STATE.loaded.tana && !last) h += '<div class="warn">この製品の実棚の登録がまだありません（棚卸の期間に、この品目コードで入力されたものがありません）。</div>';
   if (last) {
@@ -493,17 +524,26 @@ function vTana(view) {
       <div class="kpi"><div class="v${dcls(last.diff)}">${dd(last.diff)}</div><div class="l">差（実棚−帳簿）</div></div>
       <div class="kpi"><div class="v">${fmt(c.stock.value)}</div><div class="l">いまのSMILE在庫</div></div>
       <div class="kpi"><div class="v">${fmt(c.stockAdj)}</div><div class="l">実棚補正後の在庫</div></div></div>`;
-    const trs = c.tana.slice().reverse().map(x => `<tr><td>${esc(x.period)}</td><td class="num">${fmt(x.jisseki)}</td><td class="num">${fmt(x.book)}</td><td class="num${dcls(x.diff)}">${dd(x.diff)}</td><td class="num">${x.n}</td><td>${x.lastAt ? esc(new Date(x.lastAt).toLocaleDateString('ja-JP')) : '—'}</td></tr>`).join('');
-    h += `<div class="card"><h2>棚卸ごとの実棚と帳簿（${esc(c.p.name)}）</h2><div class="scroll"><table><thead><tr><th>期間</th><th class="num">実棚</th><th class="num">帳簿（SMILE）</th><th class="num">差</th><th class="num">入力件数</th><th>最後の入力日</th></tr></thead><tbody>${trs}</tbody></table></div>
+    const trs = c.tana.slice().reverse().map(x => `<tr><td>${esc(x.period)}</td><td class="num">${fmt(x.jisseki)}</td><td class="num">${fmt(x.book)}</td><td class="num${dcls(x.diff)}">${dd(x.diff)}</td><td class="num">${x.n}</td><td>${x.lastAt ? esc(new Date(x.lastAt).toLocaleDateString('ja-JP')) : '—'}${x.memo ? '　' + esc(x.memo) : ''}</td></tr>`).join('');
+    h += `<div class="card"><h2>棚卸・確認ごとの実棚と帳簿（${esc(c.p.name)}）</h2><div class="scroll"><table><thead><tr><th>期間</th><th class="num">実棚</th><th class="num">帳簿（SMILE）</th><th class="num">差</th><th class="num">入力件数</th><th>最後の入力日</th></tr></thead><tbody>${trs}</tbody></table></div>
       <p class="note">差がマイナス＝SMILEの方が多い（現物が足りない）、プラス＝現物の方が多い。帳簿は、各期間の棚卸フォーム（SMILE）を FUJIN に取り込んだ時点の数です。</p></div>`;
     const wr = last.whList.map(x => `<tr><td>${esc(x.name || x.wh)}</td><td class="num">${x.counted ? fmt(x.jisseki) : '未入力'}</td><td class="num">${fmt(x.book)}</td><td class="num${dcls(x.counted ? x.diff : null)}">${x.counted ? dd(x.diff) : '—'}</td></tr>`).join('');
-    h += `<div class="card"><h2>最新の棚卸（${esc(last.period)}）の倉庫別</h2><div class="scroll"><table><thead><tr><th>倉庫</th><th class="num">実棚</th><th class="num">帳簿</th><th class="num">差</th></tr></thead><tbody>${wr}</tbody></table></div>
+    if (last.whList.length) h += `<div class="card"><h2>最新の棚卸（${esc(last.period)}）の倉庫別</h2><div class="scroll"><table><thead><tr><th>倉庫</th><th class="num">実棚</th><th class="num">帳簿</th><th class="num">差</th></tr></thead><tbody>${wr}</tbody></table></div>
       <p class="note">差がどの倉庫に出ているかで、数え漏れ（未入力）か、SMILEの入力ミスかを見分けます。</p></div>`;
   }
   const all = CALC.products.filter(x => x.tanaLast).map(x => `<tr><td>${esc(x.p.name)}</td><td>${esc(x.tanaLast.period)}</td><td class="num">${fmt(x.tanaLast.jisseki)}</td><td class="num">${fmt(x.tanaLast.book)}</td><td class="num${dcls(x.tanaLast.diff)}">${dd(x.tanaLast.diff)}</td><td class="num">${fmt(x.stock.value)}</td><td class="num">${fmt(x.stockAdj)}</td></tr>`).join('');
   if (all) h += `<div class="card"><h2>全製品：最新の実棚とSMILEのずれ</h2><div class="scroll"><table><thead><tr><th>製品</th><th>期間</th><th class="num">実棚</th><th class="num">帳簿</th><th class="num">差</th><th class="num">いまのSMILE</th><th class="num">実棚補正後</th></tr></thead><tbody>${all}</tbody></table></div>
     <p class="note">実棚補正後の在庫＝最新の実棚＋（いまのSMILE在庫−実棚の時の帳簿）。実棚のあとの出荷・入荷はSMILEの動きをそのまま使います。差がずっと大きい品目は、SMILEの在庫がずれている可能性があります。</p></div>`;
   view.innerHTML = h;
+  const bt = document.getElementById('cfBtn');
+  if (bt) bt.onclick = async () => {
+    const q = parseFloat(document.getElementById('cfQty').value);
+    if (!isFinite(q)) { alert('確認した数を入れてください'); return; }
+    if (c.stock.value == null && !confirm('いまのSMILE在庫が取れていません。補正ができなくなりますが、登録しますか？')) return;
+    bt.disabled = true;
+    try { await saveConfirm(c, q, document.getElementById('cfMemo').value.trim()); await loadConfirms(); compute(); render(); }
+    catch (e) { alert(e.message); bt.disabled = false; }
+  };
 }
 function vStatus(view) {
   const groups = [...new Set(CALC.products.map(c => c.p.group || 'その他'))];
@@ -584,6 +624,7 @@ function loadDemo() {
     rcv: [{ '品目コード': 'DEMO-A', '伝票日付': String(dd(-45)), '受入数量': '1500', '発注№': 'DEMO-PO0', '仕入先名略称': '架空商事' }],
     stock: [{ '品目名': 'ｻﾝﾌﾟﾙｶｰﾄA', '現在庫数': '1100' }, { '品目名': 'ｻﾝﾌﾟﾙｶｰﾄB', '現在庫数': '700' }, { '品目名': 'ｻﾝﾌﾟﾙﾚﾍﾞﾗｰ', '現在庫数': '60' }, { '品目名': 'ｻﾝﾌﾟﾙﾚﾍﾞﾗｰ用ｽﾌﾟﾘﾝｸﾞ', '現在庫数': '45' }]
   };
+  DATA.confirms = [{ key: 'a', qty: 1090, smile: 1130, memo: '架空', at: new Date().toISOString() }];
   DATA.tana = { inputs: [{ period: '2026-09', code: 'DEMO-A', wh: '000010', whName: '架空倉庫', qty: 1050, at: '2026-09-30T05:00:00Z' }, { period: '2026-10', code: 'DEMO-A', wh: '000010', whName: '架空倉庫', qty: 1180, at: '2026-10-31T05:00:00Z' }], books: [{ period: '2026-09', ts: '20260930', wh: '000010', code: 'DEMO-A', qty: 1100 }, { period: '2026-10', ts: '20261031', wh: '000010', code: 'DEMO-A', qty: 1160 }] };
   STATE.loaded = { tana: true, config: true, facts: true, po: true, rcv: true, stock: true }; STATE.errs = {}; STATE.at = new Date();
   renderStatus(); compute(); render();
