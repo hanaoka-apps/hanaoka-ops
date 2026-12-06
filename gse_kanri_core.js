@@ -594,7 +594,7 @@
   }
   function salesRule(co, model, ov) {
     if (ov && (ov.cust || ov.code)) return { cust: ov.cust || '', code: ov.code || '' };
-    var m = String(model || '').normalize('NFKC').replace(/\(.*\)|（.*）/g, '').trim();
+    var m = String(model || '').normalize('NFKC').replace(/\(.*\)|（.*）/g, '').replace(/(フル)?メッキ$/, '').trim();
     return { cust: CO_ALIAS[co] || co, code: MODEL_CODE[m] || MODEL_CODE[nfk(m)] || m };
   }
   /* 案件の売上：{ ym: { '202612': { q, a } }, cust, code, hits: [得意先社名…] } */
