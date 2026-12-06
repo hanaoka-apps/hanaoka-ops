@@ -566,6 +566,76 @@
     });
   }
 
+  /* 会社の年間休日：SharedMasters の「calendar202604-202703.PDF」（SMILE のカレンダーマスターリスト）から読む。
+     1 ページに 1 年分。月ごとの段に「1日 2日…」と「(水)(木)…」が並び、休みの日の下に「休」と出ている。
+     PDF の中の文字と位置を取り出して、「休」がどの日の下にあるかで休みの日を決める。
+     返すもの：{ off: { '2026-04-04': true, … }, months: ['2026-04', …] }（読めた月の休み。土日でも「休」がなければ出勤日） */
+  async function parseCalendarPdf(u8) {
+    var bin = ''; for (var i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+    var inflate = async function (bytes) {
+      var ds = new DecompressionStream('deflate'), w = ds.writable.getWriter();
+      w.write(bytes).catch(function () {}); w.close().catch(function () {});
+      var buf = new Uint8Array(await new Response(ds.readable).arrayBuffer()), s = '';
+      for (var k = 0; k < buf.length; k++) s += String.fromCharCode(buf[k]);
+      return s;
+    };
+    var streamOf = async function (dictRe) {
+      var re = /(\d+) 0 obj\s*<<((?:(?!\d+ 0 obj)[\s\S])*?)>>\s*stream\r?\n/g, m, out = [];
+      while ((m = re.exec(bin))) {
+        var len = (m[2].match(/\/Length (\d+)/) || [])[1]; if (!len || !dictRe.test(m[2]) || !/FlateDecode/.test(m[2])) continue;
+        out.push(await inflate(u8.slice(re.lastIndex, re.lastIndex + +len)));
+      }
+      return out;
+    };
+    /* 文字の対応表（ToUnicode）と、ページの中身（文字を置く命令） */
+    var cmaps = (await streamOf(/^(?![\s\S]*Subtype)[\s\S]*$/)).filter(function (s) { return /beginbfchar|beginbfrange/.test(s); });
+    var map = {};
+    cmaps.forEach(function (cm) {
+      (cm.match(/beginbfchar[\s\S]*?endbfchar/g) || []).forEach(function (b) { b.replace(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g, function (_, a, v) { map[a.toUpperCase()] = String.fromCharCode(parseInt(v, 16)); }); });
+      (cm.match(/beginbfrange[\s\S]*?endbfrange/g) || []).forEach(function (b) { b.replace(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g, function (_, a, e, v) { for (var k = parseInt(a, 16); k <= parseInt(e, 16); k++) map[('0000' + k.toString(16).toUpperCase()).slice(-a.length)] = String.fromCharCode(parseInt(v, 16) + k - parseInt(a, 16)); }); });
+    });
+    var dec = function (h) { var s = ''; for (var k = 0; k < h.length; k += 4) s += map[h.slice(k, k + 4).toUpperCase()] || ''; return s; };
+    var pages = (await streamOf(/^(?![\s\S]*Subtype)[\s\S]*$/)).filter(function (s) { return /\bT[jJ]\b/.test(s) && /\bBT\b/.test(s); });
+    var items = [];
+    pages.forEach(function (c) {
+      var re = /([\d.\-]+) ([\d.\-]+) Td|<([0-9A-Fa-f]+)>\s*Tj|\[([^\]]*)\]\s*TJ|[\d.\-]+ [\d.\-]+ [\d.\-]+ [\d.\-]+ ([\d.\-]+) ([\d.\-]+) Tm/g, m, x = 0, y = 0;
+      while ((m = re.exec(c))) {
+        if (m[5] != null) { x = +m[5]; y = +m[6]; }
+        else if (m[1] != null) { x += +m[1]; y += +m[2]; }
+        else { var s = m[3] ? dec(m[3]) : (m[4].match(/<([0-9A-Fa-f]+)>/g) || []).map(function (z) { return dec(z.slice(1, -1)); }).join(''); items.push([x, y, s]); }
+      }
+    });
+    var z2h = function (s) { return String(s).replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); }); };
+    /* 月の見出し：「2026」「年」「4」「月」が同じ高さに並ぶ */
+    var months = [];
+    items.forEach(function (it, n) {
+      if (it[2] !== '年') return;
+      var row = items.filter(function (o) { return Math.abs(o[1] - it[1]) < 1.5 && Math.abs(o[0] - it[0]) < 30; });
+      var yy = row.filter(function (o) { return /^\d{4}$/.test(z2h(o[2])) && o[0] < it[0]; })[0], mm = row.filter(function (o) { return /^\d{1,2}$/.test(z2h(o[2])) && o[0] > it[0]; })[0];
+      if (yy && mm) months.push({ y: +z2h(yy[2]), m: +z2h(mm[2]), top: it[1] });
+    });
+    months.sort(function (a, b) { return b.top - a.top; });
+    var off = {}, got = [];
+    months.forEach(function (mo, i) {
+      var below = i + 1 < months.length ? months[i + 1].top : -Infinity;
+      /* その月の曜日の文字（日ごとに 1 つ）。一番上の曜日の段を使う */
+      var wd = items.filter(function (o) { return /^[月火水木金土日]$/.test(o[2]) && o[1] < mo.top + 2 && o[1] > below; });
+      if (!wd.length) return;
+      var wy = Math.max.apply(null, wd.map(function (o) { return o[1]; }));
+      wd = wd.filter(function (o) { return Math.abs(o[1] - wy) < 1.5; }).sort(function (a, b) { return a[0] - b[0]; });
+      var dim = new Date(mo.y, mo.m, 0).getDate();
+      if (wd.length !== dim) return;   // 日の数が合わない月は読まない
+      if ('日月火水木金土'[new Date(mo.y, mo.m - 1, 1).getDay()] !== wd[0][2]) return;   // 1 日の曜日が合わないときも読まない
+      got.push(mo.y + '-' + ('0' + mo.m).slice(-2));
+      items.forEach(function (o) {
+        if (!/休/.test(o[2]) || !(o[1] < wy) || !(o[1] > below)) return;
+        var bi = 0; wd.forEach(function (w, k) { if (Math.abs(w[0] - o[0]) < Math.abs(wd[bi][0] - o[0])) bi = k; });
+        if (Math.abs(wd[bi][0] - o[0]) > 12) return;
+        off[isoDay(new Date(mo.y, mo.m - 1, bi + 1))] = true;
+      });
+    });
+    return { off: off, months: got };
+  }
   /* 表の日付を、その年度の次の年度末（3/31）まで延ばす（本番で年度をまたいで使うため） */
   function extendDates(K, until) {
     var last = K.dates[K.dates.length - 1], add = 0;
@@ -698,7 +768,7 @@
     return { dates: dates, off: off, rows: rows, ate: { dates: dates, people: people } };
   }
 
-  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, sortByModel: sortByModel, modelKey: modelKey, cumActs: cumActs,
+  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, sortByModel: sortByModel, modelKey: modelKey, parseCalendarPdf: parseCalendarPdf, cumActs: cumActs,
            norm: norm, num: num, day0: day0, addDays: addDays, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, fromSheetJS: fromSheetJS,
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
