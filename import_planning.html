@@ -186,7 +186,7 @@ async function loadTana() {
   if (!codes.length) { DATA.tana = { inputs: [], books: [] }; return; }
   const filter = codes.map(c => `fields/Title eq '${String(c).replace(/'/g, "''")}'`).join(' or ');
   const [inp, per] = await Promise.all([graphList(TANA.inputList, filter), graphList(TANA.periodList)]);
-  const inputs = inp.map(i => { const f = i.fields || {}; return { period: f.PeriodId || '', code: f.Title, wh: f.WhCode, whName: f.WhName || '', qty: Number(f.Qty) || 0, canceled: !!f.Canceled, at: i.createdDateTime }; });
+  const inputs = inp.map(i => { const f = i.fields || {}; return { period: f.PeriodId || '', code: f.Title, name: f.ItemName || '', wh: f.WhCode, whName: f.WhName || '', qty: Number(f.Qty) || 0, canceled: !!f.Canceled, at: i.createdDateTime }; });
   const want = new Set(codes.map(c => IP.nk(c))), books = [];
   per.forEach(i => {
     const f = i.fields || {}, t = String(f.Title || '').split('|');
@@ -258,9 +258,9 @@ function compute() {
     const c = { p, hasCodes, notes: [] };
     if (hasCodes && STATE.loaded.facts) {
       c.sales = IP.salesByMonth(facts.rows || [], codes);
-      c.names = Object.assign(IP.itemNames(facts.rows || [], codes), p.stockNames || {});
+      c.names = Object.assign(IP.itemNames(facts.rows || [], codes), tanaNames(codes), p.stockNames || {});
       c.open = IP.openOrders(facts.order_rows || [], codes, (facts.build_meta || {}).order_status);
-    } else { c.sales = {}; c.names = Object.assign({}, p.stockNames || {}); c.open = { usable: false, list: [], total: 0, byYm: {}, reason: hasCodes ? '売上・受注データが読めません' : '' }; }
+    } else { c.sales = {}; c.names = Object.assign({}, tanaNames(codes), p.stockNames || {}); c.open = { usable: false, list: [], total: 0, byYm: {}, reason: hasCodes ? '売上・受注データが読めません' : '' }; }
     c.stock = STATE.loaded.stock ? IP.currentStock(stockMap, c.names) : { value: null, hit: 0, miss: [] };
     c.pos = (hasCodes && STATE.loaded.po) ? IP.openPurchases(DATA.po, codes, today) : [];
     c.rcv = (hasCodes && STATE.loaded.rcv) ? IP.receipts(DATA.rcv, codes, IP.addMonths(curYm, -10)) : { list: [], byYm: {} };
@@ -287,6 +287,11 @@ function compute() {
   CALC = out;
   if (!STATE.product || !out.products.some(c => c.p.key === STATE.product)) STATE.product = out.products.length ? out.products[0].p.key : null;
   if (!STATE.groups) STATE.groups = new Set(out.products.map(c => c.p.group || 'その他'));
+}
+function tanaNames(codes) {   // 棚卸の入力にある品目名（SMILEの品目マスタの名前）。有効在庫一覧表を品目名で探すのに使う
+  const out = {};
+  ((DATA.tana && DATA.tana.inputs) || []).forEach(x => { const k = IP.nk(x.code); if (codes[k] && !out[k] && IP.nk(x.name)) out[k] = IP.nk(x.name); });
+  return out;
 }
 function ledgerOf(p) {   // 月次の仕入表の行（SHUNHE／SW上海／RIDE）。設定に ledger があればそれを使う
   if (p.ledger) return p.ledger;
