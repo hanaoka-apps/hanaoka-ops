@@ -368,7 +368,7 @@
     return {
       kind: 'gse_kanri', version: 1, savedAt: meta && meta.savedAt || null, savedBy: meta && meta.savedBy || null,
       from: iso[0], to: iso[iso.length - 1],
-      off: iso.filter(function (x, i) { return K.off[i]; }), offOv: K.offOv || undefined, rowOrd: K.rowOrd || undefined, month: K.month || null, anken: K.anken || null,
+      off: iso.filter(function (x, i) { return K.off[i]; }), offOv: K.offOv || undefined, rowOrd: K.rowOrd || undefined, salesMap: K.salesMap || undefined, month: K.month || null, anken: K.anken || null,
       rows: K.rows.map(function (r) {
         return { xlRow: r.xlRow, co: r.co, model: r.model, han: r.han, proc: r.proc, cls: r.cls, state: r.state,
                  order: r.order, before: r.before, spec: r.spec, inout: r.inout, staff: r.staff, memo: r.memo || '', target: r.target || null,
@@ -391,7 +391,7 @@
                spec: r.spec || '', inout: r.inout || '', staff: r.staff || '', memo: r.memo || '', target: r.target || null,
                plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act), added: !!r.added };
     });
-    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, offOv: js.offOv || null, rowOrd: js.rowOrd || null, month: js.month || null, anken: js.anken || null, ate: ateFromJson(js.ate) };
+    return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, offOv: js.offOv || null, rowOrd: js.rowOrd || null, salesMap: js.salesMap || null, month: js.month || null, anken: js.anken || null, ate: ateFromJson(js.ate) };
   }
   /* ---------- Excel から同期（Excel と HTML を同時に使う間） ----------
      ・形（行・日付・受注数など）と数字は Excel に合わせる
@@ -415,6 +415,7 @@
     if (prev && prev.offOv) { out.offOv = prev.offOv; out.off = applyOffOv(xl.dates, xl.off, prev.offOv); }
     /* HTML で並べ替えた工程の順（rowOrd）も残す */
     if (prev && prev.rowOrd) out.rowOrd = prev.rowOrd;
+    if (prev && prev.salesMap) out.salesMap = prev.salesMap;
     var pIdx = {}, pIso = {};
     if (prev) {
       prev.dates.forEach(function (d, j) { pIso[isoDay(d)] = j; });
@@ -566,6 +567,48 @@
     });
   }
 
+  /* ---------- 売上（SMILE の売上明細出力.csv）を案件ごとに：台数と金額 ----------
+     「台」の行だけ。得意先社名・品目コード・年月度ごとに足しておき、案件（会社名・機種）にひも付けて出す。
+     ひも付けは、会社名 → 得意先社名、機種 → 品目コード（下の表）。合わないときは案件ごとに直せる（salesMap） */
+  var CO_ALIAS = { 'JAL': '日本航空', 'ANA': '全日本空輸', '西鉄AIR': '西鉄エアサービス', '日新電送': '日新電装', '下水道局': '下水道' };
+  var MODEL_CODE = { 'DLE2': 'DLE', 'EEP': 'EE15', 'HDLCR': 'HDLC/R', 'HDLC-R': 'HDLC/R', 'BCC-W': 'BCCW', 'トレーラー': 'ID.TRAILER' };
+  function nfk(s) { return String(s == null ? '' : s).normalize('NFKC').replace(/株式会社|\(株\)|㈱|\s/g, '').toUpperCase(); }
+  function csvFields(l) {
+    var o = [], cur = '', q = false;
+    for (var i = 0; i < l.length; i++) { var ch = l[i]; if (ch === '"') { q = !q; continue; } if (ch === ',' && !q) { o.push(cur); cur = ''; continue; } cur += ch; }
+    o.push(cur); return o;
+  }
+  function salesAggregate(text) {
+    var lines = text.split(/\r?\n/), H = csvFields(lines[0]), ix = function (n) { return H.indexOf(n); };
+    var iYm = ix('年月度'), iCo = ix('得意先社名名'), iCode = ix('品目ｺｰﾄﾞ'), iU = ix('数量単位'), iQ = ix('数量'), iA = ix('金額');
+    if (iYm < 0 || iCo < 0 || iCode < 0 || iQ < 0 || iA < 0) throw new Error('売上明細の列が見つかりません');
+    var agg = {}, from = null, to = null;
+    for (var k = 1; k < lines.length; k++) {
+      var l = lines[k]; if (!l || l.indexOf('"台"') < 0) continue;
+      var f = csvFields(l); if (f[iU] !== '台') continue;
+      var key = nfk(f[iCo]) + '|' + nfk(f[iCode]), ym = f[iYm], o = agg[key] || (agg[key] = { co: f[iCo], code: f[iCode], ym: {} });
+      var c = o.ym[ym] || (o.ym[ym] = { q: 0, a: 0 }); c.q += +f[iQ] || 0; c.a += +f[iA] || 0;
+      if (!from || ym < from) from = ym; if (!to || ym > to) to = ym;
+    }
+    return { agg: agg, from: from, to: to };
+  }
+  function salesRule(co, model, ov) {
+    if (ov && (ov.cust || ov.code)) return { cust: ov.cust || '', code: ov.code || '' };
+    var m = String(model || '').normalize('NFKC').replace(/\(.*\)|（.*）/g, '').trim();
+    return { cust: CO_ALIAS[co] || co, code: MODEL_CODE[m] || MODEL_CODE[nfk(m)] || m };
+  }
+  /* 案件の売上：{ ym: { '202612': { q, a } }, cust, code, hits: [得意先社名…] } */
+  function salesOf(S2, co, model, ov) {
+    var rule = salesRule(co, model, ov), c = nfk(rule.cust), d = nfk(rule.code), out = { ym: {}, cust: rule.cust, code: rule.code, hits: [] };
+    if (!S2 || !c || !d) return out;
+    Object.keys(S2.agg).forEach(function (k) {
+      var o = S2.agg[k], p = k.split('|');
+      if (p[1] !== d || p[0].indexOf(c) < 0) return;
+      if (out.hits.indexOf(o.co) < 0) out.hits.push(o.co);
+      Object.keys(o.ym).forEach(function (ym) { var t = out.ym[ym] || (out.ym[ym] = { q: 0, a: 0 }); t.q += o.ym[ym].q; t.a += o.ym[ym].a; });
+    });
+    return out;
+  }
   /* 会社の年間休日：SharedMasters の「calendar202604-202703.PDF」（SMILE のカレンダーマスターリスト）から読む。
      1 ページに 1 年分。月ごとの段に「1日 2日…」と「(水)(木)…」が並び、休みの日の下に「休」と出ている。
      PDF の中の文字と位置を取り出して、「休」がどの日の下にあるかで休みの日を決める。
@@ -770,7 +813,7 @@
     return { dates: dates, off: off, rows: rows, ate: { dates: dates, people: people } };
   }
 
-  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, sortByModel: sortByModel, modelKey: modelKey, parseCalendarPdf: parseCalendarPdf, cumActs: cumActs,
+  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, sortByModel: sortByModel, modelKey: modelKey, parseCalendarPdf: parseCalendarPdf, salesAggregate: salesAggregate, salesOf: salesOf, salesRule: salesRule, cumActs: cumActs,
            norm: norm, num: num, day0: day0, addDays: addDays, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, fromSheetJS: fromSheetJS,
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,

@@ -91,6 +91,7 @@
   .kg tr.dropT td{box-shadow:inset 0 3px 0 var(--orange)} .kg tr.dropB td{box-shadow:inset 0 -3px 0 var(--orange)}
   .kb{display:inline-block;font-size:10px;line-height:1.45;padding:0 5px;border-radius:8px;font-weight:700;white-space:nowrap}
   .kg small.ovp{display:block;font-size:9.5px;color:#9a4b00;font-weight:700;white-space:nowrap} .kg small.tgt{font-size:9px;color:var(--sub);margin-left:2px}
+  .kbS{background:#e6f6ee;color:#17603a;cursor:pointer} .kg.as td small{display:block;font-size:9.5px;color:var(--sub);font-weight:400} .kg.as tr.asS td{background:#f6fbf8}
   .kbP{background:#e8ecff;color:var(--navy)} .kbA{background:#fff1c9;color:#8a5a00} .kbH{background:#eef0f4;color:#3c4257;border:1px solid #d5d9e3;padding:1px 5px}
   .kbH.h1{background:#dbe7ff;color:#1f3f9a;border-color:#a9c1f5} .kbH.h2{background:#d9f3ef;color:#0d6b5d;border-color:#9fdcd1}
   .kbH.h3{background:#ffe9d1;color:#9a4b00;border-color:#f5c38b} .kbH.h4{background:#e3f5d8;color:#2f6b12;border-color:#b5e09b}
@@ -312,7 +313,7 @@
           <span><i style="background:#fffbe3"></i>実績（黄色の行に入れる）</span>
           <span><i style="background:var(--red-soft)"></i>計画があるのに実績が空</span>
           <span><i style="background:#fff;box-shadow:inset 0 -3px 0 #3b63d6"></i>青の下線＝挽回を足した日（太字は足したあとの計画。中身はマウスで）</span><span><i style="background:#fff;box-shadow:inset 0 -3px 0 #2f9e62"></i>緑の下線＝先行で減らした日</span>
-          <span><i style="background:#eceef4"></i>休み</span>
+          <span id="holLeg" title="今日から先は SharedMasters の会社の年間休日（calendar…PDF）。日付の見出しをダブルクリックで工場だけの休み・出勤に切り替え"><i style="background:#eceef4"></i>休み（会社の年間休日）</span>
           <span style="color:var(--purple);font-weight:700;text-decoration:underline dotted">8</span><span>HTML だけで入れた値（Excel と違う）</span>
           <span>マスにマウスを乗せると、その日の担当（当て込み）が出ます</span>
         </div>
@@ -389,7 +390,7 @@
   </main>
 </div>
 
-<script src="gse_kanri_core.js?v=20261204e"></script>
+<script src="gse_kanri_core.js?v=20261207b"></script>
 <script>
 const G = GseCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -466,7 +467,8 @@ async function loadAll() {
   await loadXlsxLib().catch(() => {});
   await Promise.all([
     retry(loadKj).catch(e => { S.kj = null; S.kjFail = true; S.errs.push('HTML の保存ファイルを読めませんでした：' + e.message + '（通信の不具合のことが多いです。右上の「読み直す」を押してください。「Excel から作成」は押さないでください）'); }),
-    loadTabs()
+    loadTabs(),
+    loadCalPdf().catch(e => { S.calPdf = null; S.errs.push('会社の年間休日（SharedMasters の calendar…PDF）を読めませんでした：' + e.message); })
   ]);
   /* 本番（Excel をやめた）では Excel を読まない */
   S.honban = !!(S.kj && S.kj.js.honban);
@@ -524,6 +526,8 @@ function useData() {
     if ((last - G.day0(S.today)) / 864e5 < 120) G.extendDates(S.K, new Date(last.getMonth() >= 3 ? last.getFullYear() + 1 : last.getFullYear() + 1, 2, 31));
     S.tcalc = null; applyHonban(S.K); applyHolidays(S.K, S.holSet); S.tcalc = null;
   }
+  /* 会社の年間休日（PDF）を今日から先に当てる（HTML で入れるとき） */
+  if (S.src === 'html' && S.K && S.calPdf) applyPdfHolidays(S.K, S.calPdf);
   S.staff = G.staffByRow(ateData());
 }
 
@@ -552,7 +556,7 @@ async function save() {
   });
   const edited = Object.assign({}, S.kj && S.kj.js.edited || {});
   keys.forEach(key => { const [ri, k, j] = key.split(':'); G.markEdited(edited, S.xl, K.rows[+ri], +j, k, at, by, G.isoDay(K.dates[+j])); });
-  rkeys.forEach(x => { if (x.startsWith('off:')) { log.push({ at, by, kind: '休日', day: x.slice(4), to: S.rowEdits[x] }); return; } if (x.startsWith('ord:')) { log.push({ at, by, kind: '工程の並べ替え', model: x.slice(4) }); return; } const r = K.rows.find(y => String(y.xlRow) === x); if (r) log.push({ at, by, kind: '行の' + S.rowEdits[x], row: r.xlRow, co: r.co, model: r.model, han: r.han, proc: r.proc, state: r.state }); });
+  rkeys.forEach(x => { if (x.startsWith('off:')) { log.push({ at, by, kind: '休日', day: x.slice(4), to: S.rowEdits[x] }); return; } if (x.startsWith('ord:')) { log.push({ at, by, kind: '工程の並べ替え', model: x.slice(4) }); return; } if (x.startsWith('sales:')) { log.push({ at, by, kind: '売上のひも付け', key: x.slice(6) }); return; } const r = K.rows.find(y => String(y.xlRow) === x); if (r) log.push({ at, by, kind: '行の' + S.rowEdits[x], row: r.xlRow, co: r.co, model: r.model, han: r.han, proc: r.proc, state: r.state }); });
   /* 当て込み：変えたマスを履歴に。Excel の当て込みと違うマスは印を付けて、Excel から同期しても残す */
   const xAte = S.xl && S.xl.ate ? G.ateToJson(S.xl.ate).cells : {};
   akeys.forEach(key => {
@@ -1056,7 +1060,7 @@ $('reloadBtn').onclick = () => S.sample ? startSample() : loadAll();
 window.addEventListener('beforeunload', e => { if (Object.keys(S.edits).length || Object.keys(S.ateEdits).length || Object.keys(S.tbEdits).length || Object.keys(S.rowEdits).length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
 <script src="gse_kanri_calc.js?v=20261203e"></script>
-<script src="gse_kanri_tabs.js?v=20261206a"></script>
+<script src="gse_kanri_tabs.js?v=20261207b"></script>
 <script>init();</script>
 </body>
 </html>
