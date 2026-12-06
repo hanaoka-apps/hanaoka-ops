@@ -133,11 +133,21 @@
   <section id="tab-check">
     <div id="masterWarn" class="banner warn hide"></div>
     <div id="drop" class="no-print">
-      <p style="margin:0 0 8px;">勤怠CSV（本社事業場・鴻巣工場のどちらでも。事業場は自動で判定します）をここにドラッグ、または <button class="btn ghost" id="pickBtn">ファイルを選ぶ</button></p>
+      <div id="kintaiBox" style="margin:0 0 10px;">
+        <div class="row" style="justify-content:center;gap:8px;">
+          <b>勤怠フォルダから取得</b>
+          <select id="kintaiYm"></select>
+          <button class="btn" data-kintai="本社">本社事業場を取得</button>
+          <button class="btn" data-kintai="工場">鴻巣工場を取得</button>
+        </div>
+        <div id="kintaiMsg" class="note" style="margin-top:4px;"></div>
+      </div>
+      <p class="note" style="margin:0 0 8px;">手元の勤怠CSV（本社事業場・鴻巣工場のどちらでも。事業場は自動で判定します）をここにドラッグ、または <button class="btn ghost" id="pickBtn">ファイルを選ぶ</button></p>
       <div style="margin:10px auto 10px;max-width:760px;text-align:left;font-size:13px;line-height:1.8;background:color-mix(in srgb, var(--accent) 7%, var(--panel));border:1px solid var(--border);border-radius:8px;padding:10px 14px;">
         <b>勤怠CSVの出力範囲（備忘）</b>　<b id="otRange"></b><br>
         <span class="note">賃金計算期間（16日〜翌月15日）の全日を出力します。締日までの残りの所定労働日数で見込みを出すため、まだ来ていない日も含めて出してください。
-          定期確認日（毎月28日・5日・10日）に出力すると、前日までの打刻が入ります。本社事業場と鴻巣工場は別々に出力してください。</span>
+          勤怠CSVは WEB・FAX専用機が毎朝、総務のサイトの「generalmasters ＞ 勤怠」フォルダに事業場ごとに出力しています。
+          定期確認日（毎月28日・5日・10日）に「取得」を押すと、前日までの打刻が入ったCSVを読み込めます。</span>
       </div>
       <p class="note" style="margin:0;">CSVの計算はこのブラウザの中だけで行います。「SharePointに保存」を押すと、元のCSVと確認結果を総務のサイトの「時間外確認」フォルダに保存します（外部には送信しません）。</p>
       <input type="file" id="fCsv" accept=".csv,text/csv" class="hide">
@@ -505,6 +515,91 @@ async function migrateFromPayroll() {
   return log;
 }
 
+// ---------------- 勤怠フォルダから取得 ----------------
+// WEB・FAX専用機が毎朝、勤怠システムの勤怠CSVを総務のサイトのライブラリ「generalmasters」の「勤怠」フォルダに出力している。
+// ファイル名は「勤務表_本社_2026年12月度.csv」「勤務表_工場_2026年12月度.csv」の形（○月度＝給与月）。
+const KINTAI_DIR = '勤怠';
+const KINTAI_RE = /^勤務表_(本社|工場)_(\d{4})年(\d{1,2})月度\.csv$/i;
+let _kintaiDriveId, _kintaiFiles = null;
+async function kintaiDriveId() {
+  if (_kintaiDriveId) return _kintaiDriveId;
+  const data = await graphGet('/sites/' + OT_SITE_PATH + ':/drives?$select=id,name,webUrl&$top=100');
+  const list = data.value || [];
+  const hit = list.find(d => /\/generalmasters\/?$/i.test(d.webUrl || '')) || list.find(d => /generalmasters/i.test(d.name || ''));
+  if (!hit) throw new Error('総務のサイトに「generalmasters」のライブラリが見つかりません。');
+  _kintaiDriveId = hit.id;
+  return hit.id;
+}
+/** 勤怠フォルダの勤怠CSVの一覧：{ '2026-12': { 本社: item, 工場: item }, ... } */
+async function listKintai() {
+  const id = await kintaiDriveId();
+  const data = await graphGet('/drives/' + id + '/root:/' + encodeURIComponent(KINTAI_DIR) + ':/children?$top=500', { allow404: true });
+  if (!data) throw new Error('「generalmasters ＞ 勤怠」フォルダが見つかりません。');
+  const out = {};
+  (data.value || []).forEach(it => {
+    const m = KINTAI_RE.exec(it.name || '');
+    if (!m || !it.file) return;
+    const ym = m[2] + '-' + pad2(Number(m[3]));
+    (out[ym] = out[ym] || {})[m[1]] = it;
+  });
+  return out;
+}
+/** 今の賃金計算期間の給与月（16日以降なら翌月分、15日以前なら今月分） */
+function currentPayYm() {
+  const t = new Date(), d = new Date(t.getFullYear(), t.getMonth() + (t.getDate() >= 16 ? 1 : 0), 1);
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1);
+}
+function renderKintaiInfo() {
+  const ym = $('kintaiYm').value, files = (_kintaiFiles || {})[ym] || {};
+  const line = site => {
+    const it = files[site], label = site === '工場' ? '鴻巣工場' : '本社事業場';
+    return it ? `${label}：${esc(localTime(it.lastModifiedDateTime))} 更新` : `${label}：ファイルなし`;
+  };
+  $('kintaiMsg').innerHTML = line('本社') + '　／　' + line('工場');
+  document.querySelectorAll('[data-kintai]').forEach(b => { b.disabled = !files[b.dataset.kintai]; });
+}
+async function initKintai() {
+  $('kintaiMsg').textContent = '勤怠フォルダを確認しています…';
+  try {
+    _kintaiFiles = await listKintai();
+    const cur = currentPayYm();
+    const yms = [...new Set([cur, ...Object.keys(_kintaiFiles)])].sort().reverse();
+    $('kintaiYm').innerHTML = yms.map(ym => `<option value="${ym}">${Number(ym.slice(5))}月分（${ym.slice(0, 4)}年）</option>`).join('');
+    $('kintaiYm').value = cur;
+    renderKintaiInfo();
+  } catch (e) {
+    _kintaiFiles = null;
+    document.querySelectorAll('[data-kintai]').forEach(b => { b.disabled = true; });
+    $('kintaiMsg').innerHTML = '<span class="err">勤怠フォルダを読めませんでした（' + esc(e.message) + '）。手元のCSVを選んで読み込んでください。</span>';
+  }
+}
+async function fetchKintai(site) {
+  const btns = document.querySelectorAll('[data-kintai]');
+  btns.forEach(b => { b.disabled = true; });
+  $('kintaiMsg').textContent = '取得しています…';
+  try {
+    _kintaiFiles = await listKintai();  // 押した時点の最新のファイルを使う
+    const it = ((_kintaiFiles[$('kintaiYm').value]) || {})[site];
+    if (!it) throw new Error('この月のファイルが勤怠フォルダにありません。');
+    const token = await payrollGetToken();
+    const res = await fetch(GRAPH_BASE + '/drives/' + (await kintaiDriveId()) + '/items/' + it.id + '/content', { headers: { Authorization: 'Bearer ' + token } });
+    if (!res.ok) throw new Error('[' + res.status + '] ' + it.name);
+    const buf = await res.arrayBuffer();
+    const ok = await loadCsv(new File([buf], it.name, { type: 'text/csv' }));
+    renderKintaiInfo();
+    if (!ok) throw new Error(it.name + ' を勤怠CSVとして読めませんでした。');
+    const upd = new Date(it.lastModifiedDateTime), t = new Date();
+    const stale = upd.toDateString() !== t.toDateString();
+    $('kintaiMsg').innerHTML += `<br>読み込みました：${esc(it.name)}（${esc(localTime(it.lastModifiedDateTime))} 更新）` +
+      (stale ? '　<span class="err">※今日の出力ではありません。WEB・FAX専用機の出力を確認してください。</span>' : '');
+  } catch (e) {
+    renderKintaiInfo();
+    $('kintaiMsg').innerHTML += '<br><span class="err">取得に失敗しました：' + esc(e.message) + '</span>';
+  }
+}
+document.querySelectorAll('[data-kintai]').forEach(b => b.onclick = () => fetchKintai(b.dataset.kintai));
+$('kintaiYm').onchange = renderKintaiInfo;
+
 // ---------------- CSV読み込み・計算 ----------------
 function decode(buf) {
   const u = new Uint8Array(buf);
@@ -526,7 +621,8 @@ async function loadCsv(file) {
     S.titles = await loadTitlesFor(payYm, S.site);
     try { S.prevNotices = await loadPrevNotices(payYm, S.site); } catch (e) { S.prevNotices = []; }
     recompute();
-  } catch (e) { alert(e.message); }
+    return true;
+  } catch (e) { alert(e.message); return false; }
 }
 function recompute() {
   S.result = OT.evaluate(S.csv.rows, OT.siteMaster(S.master, S.site), iso2slash($('asOfDate').value), S.history, S.titles.titles, S.titles.payTypes, S.titles.units, S.titles.grades);
@@ -1209,6 +1305,7 @@ async function enter() {
   // 給与データを見られる人（役員・福田さん）だけ、給与系のメニューと基礎データの更新を出す
   S.isPayroll = await payrollHasAccess();
   document.querySelectorAll('.payroll-only').forEach(el => el.classList.toggle('hide', !S.isPayroll));
+  initKintai();
   try { await loadMaster(); } catch (e) { $('masterWarn').classList.remove('hide'); $('masterWarn').textContent = 'マスタの読み込みに失敗しました（総務のサイトへのアクセス権を確認してください）：' + e.message; S.master = mergeMaster(null); renderMasterForm(); }
   try {
     const b = await loadBasis();
