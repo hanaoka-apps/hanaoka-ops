@@ -305,7 +305,7 @@ console.log(JSON.stringify({ orders, groups }));
         self.assertTrue(g['2026-10-23']['match'])
 
 
-FOOT = '\n\nアプリ：https://hanaoka-apps.github.io/hanaoka-ops/ec_sales.html'   # 通知の最後に付く、開くアプリの URL（ec_sales_config.json の notify.appUrl）
+FOOT = '\n\nアプリ：https://apps.hanaoka-corp.co.jp/ec_sales.html'   # 通知の最後に付く、開くアプリの URL（ec_sales_config.json の notify.appUrl）
 
 
 class NotifyTests(unittest.TestCase):
