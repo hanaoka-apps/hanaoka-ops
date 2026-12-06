@@ -118,16 +118,16 @@ assert.deepEqual(lines.map(x => x.no), ['P1', 'R1']);   // 古い入荷・発注
 
 // ---- 月次の仕入（入荷月・商品のみ） ----
 const sm = IP.shiireMonthly([
-  { ledger: 'SHUNHE', rcv: [{ date: { y: 2026, m: 12, d: 1 }, qty: 10, amount: 1000 }, { date: { y: 2026, m: 10, d: 1 }, qty: 1, amount: 5 }],
+  { ledger: '仕入先A', rcv: [{ date: { y: 2026, m: 12, d: 1 }, qty: 10, amount: 1000 }, { date: { y: 2026, m: 10, d: 1 }, qty: 1, amount: 5 }],
     pos: [{ due: { y: 2026, m: 12, d: 20 }, qty: 100, amount: 0 }, { due: { y: 2027, m: 1, d: 10 }, qty: 50, amount: 7000 }, { due: { y: 2026, m: 9, d: 5 }, qty: 2, amount: 20 }, { due: { y: 2027, m: 6, d: 1 }, qty: 9, amount: 9 }], unit: 30 },
-  { ledger: 'RIDE', rcv: [], pos: [{ due: { y: 2027, m: 2, d: 1 }, qty: 5, amount: 0 }], unit: 184000 }
+  { ledger: '仕入先B', rcv: [], pos: [{ due: { y: 2027, m: 2, d: 1 }, qty: 5, amount: 0 }], unit: 100000 }
 ], 202612, 1, 2);
-assert.equal(sm.SHUNHE[202612].actual, 1000);
-assert.equal(sm.SHUNHE[202612].plan, 3000 + 20);   // 単価で補った分＋納期超過の未入荷は当月へ
-assert.equal(sm.SHUNHE[202701].plan, 7000);
-assert.equal(sm.SHUNHE[202610], undefined);          // 範囲外（2か月前）は数えない
-assert.equal(sm.SHUNHE[202706], undefined);
-assert.equal(sm.RIDE[202702].total, 920000);
+assert.equal(sm['仕入先A'][202612].actual, 1000);
+assert.equal(sm['仕入先A'][202612].plan, 3000 + 20);   // 単価で補った分＋納期超過の未入荷は当月へ
+assert.equal(sm['仕入先A'][202701].plan, 7000);
+assert.equal(sm['仕入先A'][202610], undefined);          // 範囲外（2か月前）は数えない
+assert.equal(sm['仕入先A'][202706], undefined);
+assert.equal(sm['仕入先B'][202702].total, 500000);
 
 // ---- 実棚と帳簿 ----
 const cs = IP.codeSet({ codes: ['TC'] });

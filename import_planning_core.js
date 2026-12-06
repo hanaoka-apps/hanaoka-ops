@@ -323,7 +323,7 @@
   };
 
   /* ---------- 月次の仕入（入荷月で数える・商品代だけ） ----------
-     items: [{ ledger:'SHUNHE'|'SW上海'|'RIDE', rcv:入荷の行[], pos:未入荷の発注[], unit:金額が取れないときの商品1個の円 }]
+     items: [{ ledger:仕入項目の名前（設定の ledger）, rcv:入荷の行[], pos:未入荷の発注[], unit:金額が取れないときの商品1個の円 }]
      返り値：{ ledger: { ym: { actual:入荷済, plan:入荷予定（未入荷の発注）, total } } } */
   IP.shiireMonthly = function (items, curYm, back, fwd) {
     var res = {}, lo = IP.addMonths(curYm, -(back == null ? 1 : back)), hi = IP.addMonths(curYm, fwd == null ? 2 : fwd);
