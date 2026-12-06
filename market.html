@@ -1,0 +1,1178 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>市況・為替</title>
+<!--
+  市況・為替（2026-12。社内為替レートと資材価格ウォッチを1つにしたページ。上のタブで切り替える）
+  ・#rate＝社内為替レート（最初に開く）、#material＝資材価格（市況）。タブごとにリンクを貼れる
+  ・以前の exchange_rate.html・material_price.html は、ここの該当タブへ移るだけのページ（?month= などはそのまま引き継ぐ）
+  ・数値はこのファイルに書かない。どちらもサインインした人の権限で SharePoint から読む（見るだけ）
+    社内為替レート：リスト「社内為替レート」（状態が「確定」の行だけ）と SharedMasters の _exchange_rate/history.json。設定は exchange_rate_config.json
+    資材価格：SharedMasters の _material_price/index.json（RPA専用機が書く。scripts/material_price_fetch.py）。設定は material_price_config.json
+  ・データは開いたタブの分だけ読む（タブを初めて開いたときに1回）
+  ・社内為替レート：前月比は、表示している月の前にある、いちばん新しい確定済みの月との差。
+    先物は参考値：（公表レート＋スワップ）×（1＋掛値）を小数第2位で四捨五入。スワップは下書きを作るときに金利差から計算してリストに入る
+  ・資材価格：グラフは目盛り1本。「期間の初め＝100」にそろえて動きを比べる（「2020年平均＝100」に切り替えられる）。
+    自社の仕入単価・交渉リストは、ならしの期間のあと担当者だけのタブにする（ここには入れていない）
+  ・★?demo=1 を付けると、架空の数値で試せる（サインイン不要）
+-->
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.10.0/lib/msal-browser.min.js" crossorigin="anonymous"></script>
+<link rel="icon" type="image/svg+xml" href="favicon_material.svg">
+<!-- 共通サインイン（戻り先は auth.html。利用ログもここから自動で始まる。数値は記録しない） -->
+<script src="hanaoka_auth.js?v=20261204"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+JP:wght@400;500;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="hanaoka_theme.css?v=20261004">
+<link rel="stylesheet" href="hub_sidebar.css?v=20261009">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: var(--font); background: var(--bg); color: var(--text-main);
+    font-size: 14px; -webkit-font-smoothing: antialiased;
+    padding-left: var(--sidebar-w);
+    /* 資材価格の系列の色（決まった順で使う。7本目は作らない） */
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17;
+  }
+  @media (max-width: 820px) { body { padding-left: 0; } }
+  button, select { font-family: inherit; }
+
+  .main { min-height: 100vh; min-width: 0; }
+  .topbar {
+    position: sticky; top: 0; z-index: 10;
+    padding: 14px 32px 0; background: rgba(255, 255, 255, 0.86);
+    backdrop-filter: saturate(160%) blur(10px); -webkit-backdrop-filter: saturate(160%) blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .top-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; font-weight: 800; }
+  .page-sub { font-size: 12.5px; color: var(--text-sub); font-weight: 500; margin-top: 2px; }
+  .signin-btn {
+    background: var(--navy); color: #fff; border: none; border-radius: 8px;
+    padding: 9px 16px; font-size: 13px; font-weight: 700; cursor: pointer;
+    box-shadow: 0 4px 12px rgba(35, 38, 143, 0.25);
+  }
+  .signin-btn:hover { background: var(--navy-deep); }
+  .signin-btn:disabled { opacity: 0.6; cursor: default; }
+
+  /* ページの上のタブ（社内為替レート／資材価格） */
+  .top-tabs { display: flex; gap: 4px; margin-top: 10px; }
+  .top-tab {
+    border: none; background: none; cursor: pointer; font-size: 14px; font-weight: 800; color: var(--text-sub);
+    padding: 8px 14px 10px; border-bottom: 3px solid transparent; margin-bottom: -1px;
+  }
+  .top-tab:hover { color: var(--text-main); }
+  .top-tab.is-active { color: var(--navy); border-bottom-color: var(--navy); }
+  .top-tab:focus-visible { outline: 2px solid var(--navy); outline-offset: -2px; border-radius: 6px 6px 0 0; }
+
+  .content { padding: 26px 32px 64px; max-width: 1180px; }
+  @media (max-width: 820px) { .topbar { padding: 12px 16px 0; } .content { padding: 18px 16px 48px; } }
+
+  .head-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  .block { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 18px; overflow: hidden; }
+  .block-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 14px 20px 10px; }
+  .block-head h2 { font-size: 15px; font-weight: 800; margin: 0; }
+  .block-head .formula { font-size: 12px; color: var(--text-sub); font-weight: 600; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-feature-settings: "tnum"; }
+  th, td { padding: 11px 16px; text-align: right; white-space: nowrap; border-top: 1px solid var(--border); }
+  th { font-size: 11.5px; color: var(--text-sub); font-weight: 700; background: #f8f9fc; }
+  th:first-child, td:first-child { text-align: left; }
+  .notes { font-size: 12.5px; color: var(--text-sub); line-height: 1.8; margin-top: 4px; }
+  .notes p { margin: 0; }
+  .state { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow); padding: 40px 20px; text-align: center; color: var(--text-sub); font-weight: 600; }
+  .state.error { color: var(--red); text-align: left; }
+  .demo-banner { background: var(--amber-soft); color: var(--text-main); border-radius: 10px; padding: 10px 14px; font-size: 12.5px; font-weight: 700; margin-bottom: 16px; }
+  [hidden] { display: none !important; }
+  .quick { display: inline-flex; gap: 4px; }
+  .quick button { border: 1px solid var(--border-strong); background: var(--card-bg); color: var(--text-main); border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 700; cursor: pointer; }
+  .quick button.is-active { background: var(--navy); border-color: var(--navy); color: #fff; }
+  .chart-wrap { position: relative; padding: 4px 16px 10px; }
+  .chart-wrap svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .chart-wrap .axis text { font-size: 11px; fill: var(--text-sub); font-feature-settings: "tnum"; }
+  .chart-wrap .cross { stroke: var(--text-mute); stroke-width: 1; stroke-dasharray: 3 3; }
+  .tip { position: absolute; pointer-events: none; background: var(--card-bg); color: var(--text-main); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow); padding: 8px 10px; font-size: 12px; line-height: 1.6; white-space: nowrap; font-feature-settings: "tnum"; z-index: 2; }
+  .tip b { font-weight: 800; }
+
+  /* ===== 社内為替レート（#rateApp） ===== */
+  .rate-title { font-size: 26px; font-weight: 800; margin: 0; letter-spacing: .02em; }
+  .rate-asof { font-size: 13px; color: var(--text-sub); font-weight: 600; margin-top: 4px; font-feature-settings: "tnum"; }
+  .month-pick { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-sub); font-weight: 700; }
+  .month-pick select {
+    border: 1px solid var(--border-strong); border-radius: 8px; background: var(--card-bg); color: var(--text-main);
+    padding: 7px 10px; font-size: 13px; font-weight: 700;
+  }
+  #rateApp td.cur { font-weight: 800; }
+  #rateApp td.cur small { display: block; font-size: 11px; color: var(--text-mute); font-weight: 600; }
+  #rateApp td.pub { color: var(--text-sub); font-size: 13px; }
+  #rateApp td.main { font-size: 18px; font-weight: 800; color: var(--navy); }
+  .diff { font-size: 12.5px; font-weight: 700; color: var(--text-sub); }
+  .diff.up::before { content: "▲ "; font-size: 9px; }
+  .diff.down::before { content: "▼ "; font-size: 9px; }
+  /* 先物は参考値なので控えめに */
+  th.fwd { color: var(--text-mute); font-weight: 600; }
+  td.fwd { color: var(--text-mute); font-size: 13px; }
+  td.fwd .diff { display: block; font-size: 11px; font-weight: 600; color: var(--text-mute); }
+  .ref-badge { display: inline-block; font-size: 10.5px; font-weight: 700; color: var(--text-sub); background: var(--indigo-soft); border-radius: 999px; padding: 1px 8px; margin-left: 4px; }
+  #rateApp .notes .stale { color: var(--orange); font-weight: 700; }
+  /* 社内為替レートの中のタブ（今月／過去） */
+  .tabs { display: inline-flex; gap: 2px; background: var(--card-bg); box-shadow: var(--shadow); border-radius: 10px; padding: 3px; margin-bottom: 18px; }
+  .tab { border: none; background: none; color: var(--text-sub); cursor: pointer; font-size: 13px; font-weight: 700; padding: 8px 16px; border-radius: 8px; }
+  .tab.is-active { background: var(--navy); color: #fff; }
+  .tab:not(.is-active):hover { color: var(--text-main); }
+  /* 過去の公表レート */
+  #rateApp .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 16px; font-size: 12.5px; font-weight: 700; color: var(--text-sub); }
+  #rateApp .filters label, #rateApp .compare label { display: inline-flex; align-items: center; gap: 6px; }
+  #rateApp .filters select, #rateApp .filters input, #rateApp .compare select {
+    border: 1px solid var(--border-strong); border-radius: 8px; background: var(--card-bg); color: var(--text-main);
+    padding: 6px 8px; font-size: 13px; font-weight: 700; font-family: inherit;
+  }
+  #rateApp .chart-wrap .grid { stroke: var(--border); stroke-width: 1; }
+  #rateApp .chart-wrap .band { fill: var(--navy); opacity: .12; }
+  #rateApp .chart-wrap .line { fill: none; stroke: var(--navy); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  #rateApp .chart-wrap .dot { fill: var(--navy); stroke: var(--card-bg); stroke-width: 2; }
+  .hstats { display: flex; flex-wrap: wrap; gap: 8px 24px; padding: 4px 20px 16px; font-size: 12.5px; color: var(--text-sub); font-weight: 600; font-feature-settings: "tnum"; }
+  .hstats b { color: var(--text-main); font-weight: 800; }
+  .compare { display: flex; flex-wrap: wrap; gap: 10px 16px; padding: 0 20px 12px; font-size: 12.5px; font-weight: 700; color: var(--text-sub); }
+  .table-scroll { max-height: 460px; overflow-y: auto; }
+  .table-scroll thead th { position: sticky; top: 0; z-index: 1; }
+  .yr-toggle { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: var(--text-sub); cursor: pointer; }
+  .yr-toggle input { accent-color: var(--navy); }
+  #rateApp td.ym { font-weight: 700; }
+  #rateApp td.ttm { font-weight: 800; color: var(--navy); }
+
+  /* ===== 資材価格（#matApp） ===== */
+  .big-title { font-size: 24px; font-weight: 800; margin: 0; }
+  .asof { font-size: 13px; color: var(--text-sub); font-weight: 600; margin-top: 4px; font-feature-settings: "tnum"; }
+  .comment { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px 18px; margin-bottom: 18px; border-left: 4px solid var(--navy); }
+  .comment .c-head { font-size: 12px; color: var(--text-sub); font-weight: 700; margin-bottom: 4px; }
+  .comment .c-text { font-size: 14px; line-height: 1.8; white-space: pre-wrap; }
+  #matApp .head-row { margin-bottom: 16px; }
+  #matApp th, #matApp td { padding: 10px 14px; }
+  #matApp .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 0 20px 10px; font-size: 12.5px; font-weight: 700; color: var(--text-sub); }
+  #matApp .filters label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; min-width: 0; }
+  #matApp .filters select { max-width: 62vw; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--card-bg); color: var(--text-main); padding: 6px 8px; font-size: 13px; font-weight: 700; }
+  /* 凡例（グラフに出している系列。押すと外す） */
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 2px 20px 4px; font-size: 12.5px; font-weight: 700; color: var(--text-sub); min-height: 24px; }
+  .legend button { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; padding: 2px 0; font: inherit; color: inherit; cursor: pointer; }
+  .legend button:hover { color: var(--text-main); }
+  .legend .x { font-size: 11px; color: var(--text-mute); }
+  .key { display: inline-block; width: 16px; height: 0; border-top: 2px solid; border-radius: 2px; flex: none; }
+  #matApp .chart-wrap .grid { stroke: #e7e7e7; stroke-width: 1; }
+  #matApp .chart-wrap .base100 { stroke: #c2c2c2; stroke-width: 1; }
+  #matApp .chart-wrap .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  #matApp .chart-wrap .end-label { font-size: 11.5px; font-weight: 700; fill: var(--text-main); }
+  #matApp .chart-wrap .dot { stroke: var(--card-bg); stroke-width: 2; }
+  #matApp .tip { line-height: 1.7; }
+  .tip .t-head { font-weight: 800; margin-bottom: 2px; }
+  .tip .t-row { display: flex; align-items: center; gap: 8px; }
+  .tip .t-row b { font-weight: 800; min-width: 48px; text-align: right; }
+  .tip .t-row span { color: var(--text-sub); }
+  .empty-chart { padding: 40px 20px; text-align: center; color: var(--text-sub); font-weight: 600; }
+  #matApp tr.grp td { background: #fbfbfd; font-size: 12px; font-weight: 800; color: var(--text-sub); padding-top: 8px; padding-bottom: 8px; }
+  #matApp tr.row { cursor: pointer; }
+  #matApp tr.row:hover td { background: #f6f7fb; }
+  #matApp tr.row:focus-visible { outline: 2px solid var(--navy); outline-offset: -2px; }
+  #matApp td.name { font-weight: 700; }
+  #matApp td.name small { display: block; font-size: 11px; color: var(--text-mute); font-weight: 600; }
+  .pick { display: inline-flex; align-items: center; gap: 8px; }
+  .swatch { width: 12px; height: 12px; border-radius: 3px; border: 1.5px solid var(--border-strong); flex: none; }
+  #matApp td.val { font-size: 15px; font-weight: 800; color: var(--navy); }
+  .pct { font-size: 12.5px; font-weight: 700; color: var(--text-sub); }
+  .pct.up::before { content: "▲ "; font-size: 9px; }
+  .pct.down::before { content: "▼ "; font-size: 9px; }
+  td.spark svg { display: block; }
+  td.spark .sl { fill: none; stroke: var(--text-sub); stroke-width: 1.5; }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #323232; color: #fff; padding: 10px 18px; border-radius: 8px; font-size: 13px; font-weight: 600; z-index: 50; }
+  /* 狭い画面：資材価格の小さなグラフ（直近2年）を外して、数字が1画面に入るようにする */
+  @media (max-width: 1000px) { td.spark, th.spark { display: none; } }
+  /* スマホ：当月と前月比が1画面に収まるように詰める（先物は横にずらして見る） */
+  @media (max-width: 560px) {
+    th, td, #matApp th, #matApp td { padding: 9px 8px; }
+    #rateApp td.main { font-size: 16px; }
+    #rateApp td.pub { font-size: 12px; }
+    .rate-title { font-size: 22px; }
+    .big-title { font-size: 20px; }
+    .top-tab { padding: 8px 10px 10px; }
+  }
+</style>
+</head>
+<body>
+  <!-- 左メニューは hub_sidebar.js が作る(メニューの中身はそこ1か所) -->
+  <script src="hub_sidebar.js?v=20261207"></script>
+  <main class="main">
+    <header class="topbar">
+      <div class="top-row">
+        <div>
+          <h1>市況・為替</h1>
+          <div class="page-sub" id="pageSub"></div>
+        </div>
+        <button id="signInBtn" class="signin-btn" data-ha-login hidden>Microsoftでサインイン</button>
+      </div>
+      <nav class="top-tabs" role="tablist" aria-label="市況・為替の切り替え">
+        <button type="button" class="top-tab is-active" role="tab" data-top="rate" aria-selected="true">社内為替レート</button>
+        <button type="button" class="top-tab" role="tab" data-top="material" aria-selected="false">資材価格</button>
+      </nav>
+    </header>
+
+    <div class="content">
+      <div class="demo-banner" id="demoBanner" hidden>⚠ 架空の数値で動作を確認しています（?demo=1）。実際の社内レート・市況ではありません。</div>
+
+      <!-- ==================== 社内為替レート ==================== -->
+      <div id="rateApp">
+      <div class="tabs" role="tablist" aria-label="社内為替レートの表示">
+        <button type="button" class="tab is-active" role="tab" data-tab="cur" aria-selected="true">今月の社内レート</button>
+        <button type="button" class="tab" role="tab" data-tab="hist" aria-selected="false">過去の公表レート</button>
+      </div>
+
+      <!-- 過去の公表レート（銀行の公表相場の月中平均。SharedMasters の _exchange_rate/history.json を読む） -->
+      <section id="histView" hidden>
+        <div id="histState" class="state">読み込み中…</div>
+        <div id="histBody" hidden>
+          <div class="filters">
+            <label>通貨 <select id="hCur" aria-label="通貨"></select></label>
+            <label>期間 <input type="month" id="hFrom" aria-label="期間の始め"> 〜 <input type="month" id="hTo" aria-label="期間の終わり"></label>
+            <div class="quick" role="group" aria-label="期間をすぐ選ぶ">
+              <button type="button" data-years="1">1年</button><button type="button" data-years="3">3年</button>
+              <button type="button" data-years="5">5年</button><button type="button" data-years="0">全期間</button>
+            </div>
+          </div>
+
+          <section class="block">
+            <div class="block-head"><h2 id="hChartTitle">推移</h2><span class="formula">線＝仲値（TTM）、帯＝TTB〜TTS。点に合わせると値が出ます</span></div>
+            <div class="chart-wrap" id="hChart"></div>
+            <div class="hstats" id="hStats"></div>
+          </section>
+
+          <section class="block">
+            <div class="block-head"><h2>2つの月を比べる</h2></div>
+            <div class="compare">
+              <label>A <select id="hA" aria-label="比べる月 A"></select></label>
+              <label>B <select id="hB" aria-label="比べる月 B"></select></label>
+            </div>
+            <div class="table-wrap"><table id="hCmp"></table></div>
+          </section>
+
+          <section class="block">
+            <div class="block-head"><h2>月ごとの値</h2><span class="formula" id="hCount"></span>
+              <label class="yr-toggle"><input type="checkbox" id="hYearly"> 年平均で見る</label></div>
+            <div class="table-wrap table-scroll"><table id="hTable"></table></div>
+          </section>
+
+          <div class="notes"><p id="hSource"></p><p>※公表相場は10万米ドル相当額未満の取引向けの相場です。社内レート（掛値後）ではありません。</p></div>
+        </div>
+      </section>
+
+      <section id="curView">
+      <div id="stateBox" class="state">読み込み中…</div>
+
+      <div id="rateView" hidden>
+        <div class="head-row">
+          <div>
+            <h2 class="rate-title" id="rateTitle">–</h2>
+            <div class="rate-asof" id="rateAsOf"></div>
+          </div>
+          <label class="month-pick">表示する月
+            <select id="monthSel" aria-label="表示する月"></select>
+          </label>
+        </div>
+
+        <section class="block">
+          <div class="block-head"><h2>輸出</h2><span class="formula" id="fxExp"></span></div>
+          <div class="table-wrap"><table id="tblExp"></table></div>
+        </section>
+
+        <section class="block">
+          <div class="block-head"><h2>輸入</h2><span class="formula" id="fxImp"></span></div>
+          <div class="table-wrap"><table id="tblImp"></table></div>
+        </section>
+
+        <div class="notes">
+          <p id="sourceNote"></p>
+          <p id="forwardNote"></p>
+          <p id="swapStale" class="stale" hidden></p>
+          <p>前月比＝当月−前月</p>
+        </div>
+      </div>
+      </section>
+      </div>
+
+      <!-- ==================== 資材価格 ==================== -->
+      <div id="matApp" hidden>
+      <div id="mState" class="state">読み込み中…</div>
+
+      <section id="marketView" hidden>
+        <div class="head-row">
+          <div>
+            <h2 class="big-title">資材価格（市況）</h2>
+            <div class="asof" id="asOf"></div>
+          </div>
+        </div>
+
+        <div class="comment" id="commentBox" hidden>
+          <div class="c-head" id="commentHead"></div>
+          <div class="c-text" id="commentText"></div>
+        </div>
+
+        <section class="block">
+          <div class="block-head"><h2>動きを比べる</h2><span class="formula" id="chartFormula"></span></div>
+          <div class="filters">
+            <div class="quick" role="group" aria-label="期間">
+              <button type="button" data-years="1">1年</button><button type="button" data-years="3">3年</button>
+              <button type="button" data-years="5">5年</button><button type="button" data-years="10">10年</button>
+            </div>
+            <label>そろえ方
+              <select id="mode" aria-label="指数のそろえ方">
+                <option value="rebase">期間の初め＝100</option>
+                <option value="raw">2020年平均＝100（日銀の値）</option>
+              </select>
+            </label>
+          </div>
+          <div class="legend" id="legend"></div>
+          <div class="chart-wrap" id="chart"></div>
+        </section>
+
+        <section class="block">
+          <div class="block-head"><h2>品目ごとの動き</h2><span class="formula">行を押すと上のグラフに出し入れできます（6本まで）</span></div>
+          <div class="table-wrap"><table id="tbl"></table></div>
+        </section>
+
+        <div class="notes">
+          <p>※指数は値段（円/トン）ではなく、値段の動きを表します（2020年の平均＝100）。うちの仕入単価ではありません。</p>
+          <p>※値は速報で、翌月以降に直ることがあります。2020年基準から2025年基準への切り替えが準備されています。</p>
+          <p id="mSource"></p>
+          <p id="creditNote"></p>
+        </div>
+      </section>
+      </div>
+    </div>
+  </main>
+  <div class="toast" id="toast" hidden></div>
+
+<script>
+/* ============================================================
+   共通（サインイン・上のタブ）
+   ============================================================ */
+const SCOPES = ['User.Read', 'Sites.Read.All'];
+const DEMO = new URLSearchParams(location.search).get('demo') === '1';
+const $ = id => document.getElementById(id);
+let msalInstance = null, account = null;
+
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function niceStep(raw) { const p = Math.pow(10, Math.floor(Math.log10(raw))); const f = raw / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; }
+
+/* ============================================================
+   社内為替レート（リスト「社内為替レート」と history.json。見るだけ）
+   ============================================================ */
+const RateApp = (() => {
+let CFG = null;
+let byMonth = new Map();   // 'YYYY-MM' → Map(通貨コード → 行)
+let months = [];           // 新しい順
+
+/* ---------- 数値 ---------- */
+function round2(v) { return Math.round(Number((v * 100).toPrecision(12))) / 100; }   // 小数第2位で四捨五入（0.005 の誤差を避ける）
+function fmt(v) { return v == null || isNaN(v) ? '–' : v.toLocaleString('ja-JP', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function num(v) { return v === null || v === undefined || v === '' ? null : Number(v); }
+function diffHtml(cur, prev) {
+  if (cur == null || prev == null) return '<span class="diff">–</span>';
+  const d = round2(cur - prev);
+  const cls = d > 0 ? 'up' : d < 0 ? 'down' : '';
+  const txt = d > 0 ? '+' + fmt(d) : d < 0 ? '−' + fmt(-d) : '±0.00';
+  return `<span class="diff ${cls}">${txt}</span>`;
+}
+function pctText(m) { const p = round2(Math.abs(m) * 100); return (m < 0 ? '△' : '＋') + p + '%'; }
+
+/* 先物の参考値：（公表＋スワップ）×（1＋掛値）。スワップが空なら出さない */
+function forward(row, side, m) {
+  const pub = side === 'exp' ? row.pubTTB : row.pubTTS;
+  const sw = row.swap[side][m];
+  const mk = side === 'exp' ? row.markupExport : row.markupImport;
+  if (pub == null || sw == null || mk == null) return null;
+  return round2((pub + sw) * (1 + mk));
+}
+
+/* ---------- リストの行 → 表示用 ---------- */
+function toRow(f) {
+  return {
+    month: String(f.TargetMonth || '').trim(),
+    currency: String(f.Currency || '').trim(),
+    status: f.Status,
+    pubTTB: num(f.PubTTB), pubTTS: num(f.PubTTS),
+    exportRate: num(f.ExportRate), importRate: num(f.ImportRate),
+    markupExport: num(f.MarkupExport), markupImport: num(f.MarkupImport),
+    rateAsOf: f.RateAsOf || null,
+    confirmedAt: f.ConfirmedAt || '',
+    swapAsOf: /^\d{4}-\d{2}$/.test(String(f.SwapAsOf || '').trim()) ? String(f.SwapAsOf).trim() : null,
+    swap: {
+      exp: { 1: num(f.Swap1mExp), 2: num(f.Swap2mExp), 3: num(f.Swap3mExp) },
+      imp: { 1: num(f.Swap1mImp), 2: num(f.Swap2mImp), 3: num(f.Swap3mImp) },
+    },
+  };
+}
+
+function index(rows) {
+  byMonth = new Map();
+  for (const r of rows) {
+    if (r.status !== '確定' || !/^\d{4}-\d{2}$/.test(r.month) || !r.currency) continue;
+    if (!byMonth.has(r.month)) byMonth.set(r.month, new Map());
+    const m = byMonth.get(r.month);
+    const old = m.get(r.currency);
+    if (!old || String(r.confirmedAt) > String(old.confirmedAt)) m.set(r.currency, r);   // 同じ月・通貨が2つあれば新しく確定したほう
+  }
+  months = [...byMonth.keys()].sort().reverse();
+}
+
+/* ---------- 描画 ---------- */
+function asOfText(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d)) return '';
+  const p = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: false }).formatToParts(d);
+  const g = t => (p.find(x => x.type === t) || {}).value;
+  const min = g('minute') === '00' ? '' : g('minute') + '分';
+  return `${g('year')}年${g('month')}月${g('day')}日 ${Number(g('hour'))}時${min}現在`;
+}
+
+function table(side, cur, prev) {
+  const showFwd = !!CFG.showForward;
+  const pubLabel = side === 'exp' ? '公表TTB' : '公表TTS';
+  let h = '<thead><tr><th>通貨</th><th>' + pubLabel + '</th><th>当月</th><th>前月比</th>';
+  if (showFwd) h += '<th class="fwd">1ヶ月先物<span class="ref-badge">参考</span></th><th class="fwd">2ヶ月先物</th><th class="fwd">3ヶ月先物</th>';
+  h += '</tr></thead><tbody>';
+  let any = false;
+  for (const c of CFG.currencies) {
+    const r = cur.get(c.code);
+    if (!r) continue;
+    any = true;
+    const p = prev ? prev.get(c.code) : null;
+    const val = side === 'exp' ? r.exportRate : r.importRate;
+    const pval = p ? (side === 'exp' ? p.exportRate : p.importRate) : null;
+    h += `<tr><td class="cur">${esc(c.name)}<small>${esc(c.code)}</small></td>`
+      + `<td class="pub">${fmt(side === 'exp' ? r.pubTTB : r.pubTTS)}</td>`
+      + `<td class="main">${fmt(val)}</td><td>${diffHtml(val, pval)}</td>`;
+    if (showFwd) {
+      for (const m of [1, 2, 3]) {
+        const fv = forward(r, side, m);
+        const fp = p ? forward(p, side, m) : null;
+        h += `<td class="fwd">${fmt(fv)}${fv != null ? diffHtml(fv, fp) : ''}</td>`;
+      }
+    }
+    h += '</tr>';
+  }
+  if (!any) h += `<tr><td colspan="${showFwd ? 7 : 4}" style="text-align:center;color:var(--text-sub)">この月の行がありません</td></tr>`;
+  return h + '</tbody>';
+}
+
+function render(month) {
+  const cur = byMonth.get(month);
+  const prevMonth = months.find(m => m < month) || null;
+  const prev = prevMonth ? byMonth.get(prevMonth) : null;
+  const [y, mo] = month.split('-').map(Number);
+  $('rateTitle').textContent = `${mo}月為替レート`;
+  const first = CFG.currencies.map(c => cur.get(c.code)).find(Boolean);
+  const asof = first ? asOfText(first.rateAsOf) : '';
+  $('rateAsOf').textContent = (asof || `${y}年${mo}月`) + (prevMonth ? `（前月比は ${Number(prevMonth.slice(5))}月との差）` : '（前月のデータなし）');
+  $('fxExp').textContent = first && first.markupExport != null ? `公表TTB × 掛値${pctText(first.markupExport)}` : '';
+  $('fxImp').textContent = first && first.markupImport != null ? `公表TTS × 掛値${pctText(first.markupImport)}` : '';
+  $('tblExp').innerHTML = table('exp', cur, prev);
+  $('tblImp').innerHTML = table('imp', cur, prev);
+  $('sourceNote').textContent = '※' + CFG.sourceNote.replace(/^※/, '');
+  $('forwardNote').textContent = CFG.showForward ? forwardNoteText(month, cur) : '';
+  $('forwardNote').hidden = !CFG.showForward;
+  $('swapStale').textContent = CFG.showForward ? swapStaleText(month, cur) : '';
+  $('swapStale').hidden = !$('swapStale').textContent;
+}
+
+/* スワップの時点（先物の計算に使った金利を見直した月）。表示している月の行のうち、いちばん古いもの（通貨ごとに違えば古いほうを出す） */
+function swapAsOfOf(cur) {
+  const list = CFG.currencies.map(c => cur.get(c.code)).filter(r => r && r.swapAsOf).map(r => r.swapAsOf).sort();
+  return list[0] || null;
+}
+function ymLabel(ym) { return `${ym.slice(0, 4)}年${Number(ym.slice(5))}月`; }
+function monthsBetween(a, b) { return (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5)) - Number(a.slice(5)); }
+function forwardNoteText(month, cur) {
+  const s = swapAsOfOf(cur);
+  const note = String(CFG.forwardNote || '');
+  return note.includes('{swapAsOf}') ? note.replace('{swapAsOf}', s ? ymLabel(s) : '時点不明') : note;
+}
+function swapStaleText(month, cur) {
+  const s = swapAsOfOf(cur);
+  const lim = Number(CFG.swapRefreshMonths) || 0;
+  if (!s || !lim) return '';
+  const age = monthsBetween(s, month);
+  return age >= lim ? `※先物の計算に使う金利が${ymLabel(s)}時点のままです（${age}か月前）。金利が変わっていないか確かめてください（変わっていなければ日付だけ更新）。` : '';
+}
+
+function showRates() {
+  if (!months.length) { showState('まだ確定した社内レートがありません。'); return; }
+  const sel = $('monthSel');
+  sel.innerHTML = months.map(m => `<option value="${m}">${m.slice(0, 4)}年${Number(m.slice(5))}月</option>`).join('');
+  const want = new URLSearchParams(location.search).get('month');
+  sel.value = months.includes(want) ? want : months[0];
+  render(sel.value);
+  $('stateBox').hidden = true;
+  $('rateView').hidden = false;
+}
+
+function showState(msg, isError) {
+  $('rateView').hidden = true;
+  const b = $('stateBox');
+  b.hidden = false;
+  b.className = 'state' + (isError ? ' error' : '');
+  b.textContent = msg;
+}
+
+/* ---------- SharePoint ---------- */
+async function graph(path) {
+  const r = await msalInstance.acquireTokenSilent({ scopes: SCOPES, account });
+  const res = await fetch(path.startsWith('https://') ? path : 'https://graph.microsoft.com/v1.0' + path, {
+    headers: { Authorization: 'Bearer ' + r.accessToken },
+  });
+  if (!res.ok) { const e = new Error('Graph ' + res.status); e.status = res.status; throw e; }
+  return res.json();
+}
+
+async function loadFromSharePoint() {
+  showState('読み込み中…');
+  try {
+    const site = { id: await getSiteId() };
+    const lists = await graph(`/sites/${site.id}/lists?$select=id,displayName&$top=500`);
+    const list = (lists.value || []).find(l => l.displayName === CFG.listName);
+    if (!list) { showState(`SharePoint のリスト「${CFG.listName}」が見つかりません（まだ作られていないか、見る権限がありません）。`, true); return; }
+    const rows = [];
+    let next = `/sites/${site.id}/lists/${list.id}/items?$expand=fields&$top=500`;
+    while (next) {
+      const d = await graph(next);
+      for (const it of d.value || []) rows.push(toRow(it.fields || {}));
+      next = d['@odata.nextLink'] || null;
+    }
+    index(rows);
+    showRates();
+  } catch (e) {
+    console.error(e);
+    showState(e.status === 403 ? 'SharePoint のリストを見る権限がありません。総務にお問い合わせください。' : '読み込みに失敗しました。時間をおいて開き直してください。（' + (e.message || e) + '）', true);
+  }
+}
+
+/* ---------- 架空の数値（?demo=1） ---------- */
+function demoRows() {
+  const mk = (month, cur, ttb, tts, swaps, asof) => ({
+    TargetMonth: month, Currency: cur, Status: '確定', PubTTB: ttb, PubTTS: tts,
+    ExportRate: round2(ttb * 0.99), ImportRate: round2(tts * 1.01), MarkupExport: -0.01, MarkupImport: 0.01,
+    RateAsOf: asof, ConfirmedAt: asof,
+    Swap1mExp: swaps[0], Swap2mExp: swaps[1], Swap3mExp: swaps[2], Swap1mImp: swaps[3], Swap2mImp: swaps[4], Swap3mImp: swaps[5],
+    SwapAsOf: '2026-12',
+  });
+  return [
+    mk('2026-11', 'USD', 150.00, 152.00, [-0.40, -0.80, -1.20, -0.30, -0.70, -1.10], '2026-11-02T11:00:00+09:00'),
+    mk('2026-11', 'EUR', 160.00, 163.00, [-0.30, -0.60, -0.90, -0.10, -0.30, -0.40], '2026-11-02T11:00:00+09:00'),
+    mk('2026-11', 'SGD', 110.00, 112.00, [-0.10, -0.20, -0.20, 0, -0.10, -0.10], '2026-11-02T11:00:00+09:00'),
+    mk('2026-12', 'USD', 151.20, 153.20, [-0.40, -0.80, -1.20, -0.30, -0.70, -1.10], '2026-12-01T11:00:00+09:00'),
+    mk('2026-12', 'EUR', 159.50, 162.50, [-0.30, -0.60, -0.90, -0.10, -0.30, -0.40], '2026-12-01T11:00:00+09:00'),
+    mk('2026-12', 'SGD', 110.40, 112.40, [-0.10, -0.20, -0.20, 0, -0.10, -0.10], '2026-12-01T11:00:00+09:00'),
+    { ...mk('2027-01', 'USD', 999, 999, [0, 0, 0, 0, 0, 0], '2027-01-04T11:00:00+09:00'), Status: '下書き' },   // 下書きは出ない
+  ].map(toRow);
+}
+
+/* ---------- 過去の公表レート（SharedMasters の history.json。見るだけ） ---------- */
+let siteId = null;
+let HIST = null;          // { currencies, months:[{ym, USD:[ttb,tts], …}], source, sourceUrl, basis }
+let histLoading = false;
+const H = { cur: null, from: null, to: null, yearly: false };
+const ttm = p => round2((p[0] + p[1]) / 2);
+
+async function getSiteId() {
+  if (!siteId) siteId = (await graph('/sites/' + CFG.sitePath + '?$select=id')).id;
+  return siteId;
+}
+
+async function loadHistory() {
+  if (HIST || histLoading) return;
+  histLoading = true;
+  try {
+    if (DEMO) { HIST = demoHistory(); }
+    else {
+      const sid = await getSiteId();
+      const drives = (await graph(`/sites/${sid}/drives?$select=id,name,webUrl&$top=100`)).value || [];
+      const lib = CFG.historyLibrary || 'SharedMasters';
+      const d = drives.find(x => x.name === lib) || drives.find(x => new RegExp(lib, 'i').test(x.webUrl || ''));
+      if (!d) throw Object.assign(new Error('ライブラリ ' + lib + ' が見つかりません'), { status: 404 });
+      const path = (CFG.historyPath || '_exchange_rate/history.json').split('/').map(encodeURIComponent).join('/');
+      const tok = await msalInstance.acquireTokenSilent({ scopes: SCOPES, account });
+      const res = await fetch(`https://graph.microsoft.com/v1.0/drives/${d.id}/root:/${path}:/content`, { headers: { Authorization: 'Bearer ' + tok.accessToken } });
+      if (!res.ok) throw Object.assign(new Error('Graph ' + res.status), { status: res.status });
+      HIST = await res.json();
+    }
+    if (!HIST || HIST.kind !== 'exchange_rate_history' || !Array.isArray(HIST.months) || !HIST.months.length) throw new Error('ファイルの形が違います');
+    HIST.months.sort((a, b) => a.ym < b.ym ? -1 : 1);
+    setupHistory();
+  } catch (e) {
+    console.error(e);
+    HIST = null;
+    const b = $('histState'); b.hidden = false; b.className = 'state error';
+    b.textContent = e.status === 404 ? '過去の公表レートのファイル（SharedMasters の _exchange_rate/history.json）がまだありません。'
+      : e.status === 403 ? '過去の公表レートのファイルを見る権限がありません。総務にお問い合わせください。'
+      : '過去の公表レートを読めませんでした。（' + (e.message || e) + '）';
+  } finally { histLoading = false; }
+}
+
+function curName(code) { const c = (CFG.currencies || []).find(x => x.code === code); return c ? c.name : code; }
+function ymText(ym) { return `${ym.slice(0, 4)}年${Number(ym.slice(5))}月`; }
+function addMonths(ym, n) { const t = Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5)) - 1 + n; return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, '0')}`; }
+
+function setupHistory() {
+  const codes = (HIST.currencies || []).filter(c => HIST.months.some(m => m[c]));
+  $('hCur').innerHTML = codes.map(c => `<option value="${esc(c)}">${esc(curName(c))}（${esc(c)}）</option>`).join('');
+  const first = HIST.months[0].ym, last = HIST.months[HIST.months.length - 1].ym;
+  for (const id of ['hFrom', 'hTo']) { $(id).min = first; $(id).max = last; }
+  H.cur = codes[0]; H.to = last; H.from = addMonths(last, -59) < first ? first : addMonths(last, -59);   // 最初は直近5年
+  $('hCur').value = H.cur; $('hFrom').value = H.from; $('hTo').value = H.to;
+  markQuick(5);
+  $('hSource').textContent = `※出典：${HIST.source || '銀行の公表相場'}（${HIST.basis || '月中平均'}、単位 ${HIST.unit || '円／1通貨'}）。${first.replace('-', '年')}月〜${last.replace('-', '年')}月。`;
+  $('histState').hidden = true; $('histBody').hidden = false;
+  renderHistory();
+}
+
+function markQuick(y) { document.querySelectorAll('#histView .quick button').forEach(b => b.classList.toggle('is-active', Number(b.dataset.years) === y)); }
+
+function rangeRows() {
+  return HIST.months.filter(m => m[H.cur] && m.ym >= H.from && m.ym <= H.to).map(m => ({ ym: m.ym, ttb: m[H.cur][0], tts: m[H.cur][1], ttm: ttm(m[H.cur]) }));
+}
+
+function renderHistory() {
+  if (!HIST) return;
+  if (H.from > H.to) [H.from, H.to] = [H.to, H.from];
+  const rows = rangeRows();
+  $('hChartTitle').textContent = `${curName(H.cur)}の推移`;
+  drawChart(rows);
+  // 期間のまとめ
+  if (rows.length) {
+    const hi = rows.reduce((a, b) => b.ttm > a.ttm ? b : a), lo = rows.reduce((a, b) => b.ttm < a.ttm ? b : a);
+    const avg = round2(rows.reduce((s, r) => s + r.ttm, 0) / rows.length);
+    const d = round2(rows[rows.length - 1].ttm - rows[0].ttm);
+    $('hStats').innerHTML = `<span>期間の平均（仲値） <b>${fmt(avg)}</b></span><span>最高 <b>${fmt(hi.ttm)}</b>（${ymText(hi.ym)}）</span>`
+      + `<span>最低 <b>${fmt(lo.ttm)}</b>（${ymText(lo.ym)}）</span><span>期間の初めから終わりまで <b>${d > 0 ? '+' : d < 0 ? '−' : '±'}${fmt(Math.abs(d))}</b></span>`;
+  } else $('hStats').textContent = 'この期間の値がありません';
+  // 比べる月（期間の初めと終わりを最初に入れる。選び直した月は通貨を変えても残す）
+  const all = HIST.months.filter(m => m[H.cur]).map(m => m.ym).reverse();
+  const opts = all.map(ym => `<option value="${ym}">${ymText(ym)}</option>`).join('');
+  const keepA = $('hA').value, keepB = $('hB').value;
+  $('hA').innerHTML = opts; $('hB').innerHTML = opts;
+  $('hA').value = all.includes(keepA) && $('hA').dataset.picked ? keepA : (rows[0] || {}).ym || all[all.length - 1];
+  $('hB').value = all.includes(keepB) && $('hB').dataset.picked ? keepB : (rows[rows.length - 1] || {}).ym || all[0];
+  renderCompare();
+  renderTable(rows);
+}
+
+function renderCompare() {
+  const get = ym => { const m = HIST.months.find(x => x.ym === ym); return m && m[H.cur] ? { ttb: m[H.cur][0], tts: m[H.cur][1], ttm: ttm(m[H.cur]) } : null; };
+  const a = get($('hA').value), b = get($('hB').value);
+  let h = `<thead><tr><th></th><th>A：${esc(ymText($('hA').value))}</th><th>B：${esc(ymText($('hB').value))}</th><th>差（B−A）</th><th>変化率</th></tr></thead><tbody>`;
+  for (const [k, label] of [['ttb', 'TTB（外貨→円）'], ['tts', 'TTS（円→外貨）'], ['ttm', '仲値（TTM）']]) {
+    const av = a ? a[k] : null, bv = b ? b[k] : null;
+    const pct = av && bv != null ? round2((bv - av) / av * 100) : null;
+    h += `<tr><td class="cur">${label}</td><td>${fmt(av)}</td><td>${fmt(bv)}</td><td>${diffHtml(bv, av)}</td>`
+      + `<td><span class="diff">${pct == null ? '–' : (pct > 0 ? '+' : pct < 0 ? '−' : '±') + Math.abs(pct).toFixed(2) + '%'}</span></td></tr>`;
+  }
+  $('hCmp').innerHTML = h + '</tbody>';
+}
+
+function renderTable(rows) {
+  let h;
+  if (H.yearly) {
+    const by = new Map();
+    for (const r of rows) { const y = r.ym.slice(0, 4); if (!by.has(y)) by.set(y, []); by.get(y).push(r); }
+    const ys = [...by.keys()].sort().reverse();
+    const av = (list, k) => round2(list.reduce((s, r) => s + r[k], 0) / list.length);
+    h = '<thead><tr><th>年</th><th>月数</th><th>TTB</th><th>TTS</th><th>仲値（TTM）</th><th>前年比（仲値）</th></tr></thead><tbody>';
+    ys.forEach((y, i) => {
+      const l = by.get(y), prev = ys[i + 1] ? av(by.get(ys[i + 1]), 'ttm') : null;
+      h += `<tr><td class="ym">${y}年</td><td>${l.length}</td><td>${fmt(av(l, 'ttb'))}</td><td>${fmt(av(l, 'tts'))}</td><td class="ttm">${fmt(av(l, 'ttm'))}</td><td>${diffHtml(av(l, 'ttm'), prev)}</td></tr>`;
+    });
+    $('hCount').textContent = `${ys.length}年（各月の月中平均の単純平均）`;
+  } else {
+    h = '<thead><tr><th>年月</th><th>TTB</th><th>TTS</th><th>仲値（TTM）</th><th>前月比（仲値）</th></tr></thead><tbody>';
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i], p = rows[i - 1];
+      h += `<tr><td class="ym">${ymText(r.ym)}</td><td>${fmt(r.ttb)}</td><td>${fmt(r.tts)}</td><td class="ttm">${fmt(r.ttm)}</td><td>${diffHtml(r.ttm, p ? p.ttm : null)}</td></tr>`;
+    }
+    $('hCount').textContent = `${rows.length}か月（新しい順）`;
+  }
+  if (!rows.length) h += '<tr><td colspan="6" style="text-align:center;color:var(--text-sub)">この期間の値がありません</td></tr>';
+  $('hTable').innerHTML = h + '</tbody>';
+}
+
+/* 推移のグラフ：1系列（仲値の線）＋TTB〜TTS の帯。縦軸は1本。点に合わせると十字線と値 */
+function drawChart(rows) {
+  const box = $('hChart');
+  box.innerHTML = '';
+  if (rows.length < 2) { box.innerHTML = '<div class="state" style="box-shadow:none">2か月以上の期間を選ぶとグラフが出ます</div>'; return; }
+  const W = Math.max(300, box.clientWidth - 32), Ht = W < 520 ? 220 : 280;
+  const m = { l: 48, r: 12, t: 12, b: 26 };
+  const iw = W - m.l - m.r, ih = Ht - m.t - m.b;
+  let lo = Math.min(...rows.map(r => r.ttb)), hi = Math.max(...rows.map(r => r.tts));
+  const step = niceStep((hi - lo) / 4 || 1);
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  const x = i => m.l + (rows.length === 1 ? iw / 2 : i / (rows.length - 1) * iw);
+  const y = v => m.t + (hi - v) / (hi - lo) * ih;
+  let g = '';
+  for (let v = lo; v <= hi + 1e-9; v += step) g += `<line class="grid" x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}"/><text x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end">${Number(v.toFixed(2))}</text>`;
+  // 横軸：長い期間は年、短い期間は3か月ごと
+  const byYear = rows.length > 30;
+  let lastX = -1e9;
+  rows.forEach((r, i) => {
+    const mo = Number(r.ym.slice(5));
+    if (byYear ? mo !== 1 : (mo - 1) % 3 !== 0) return;
+    const px = x(i); if (px - lastX < 40) return; lastX = px;
+    g += `<text x="${px}" y="${Ht - 6}" text-anchor="middle">${byYear ? r.ym.slice(0, 4) : r.ym.slice(2, 4) + '/' + mo}</text>`;
+  });
+  const band = rows.map((r, i) => `${x(i)},${y(r.tts)}`).join(' ') + ' ' + rows.map((r, i) => `${x(i)},${y(r.ttb)}`).reverse().join(' ');
+  const line = rows.map((r, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(r.ttm).toFixed(1)}`).join('');
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${Ht}" role="img" aria-label="${esc(curName(H.cur))}の公表レートの推移（${esc(ymText(rows[0].ym))}〜${esc(ymText(rows[rows.length - 1].ym))}）">`
+    + `<g class="axis">${g}</g><polygon class="band" points="${band}"/><path class="line" d="${line}"/>`
+    + `<line class="cross" id="hCross" y1="${m.t}" y2="${m.t + ih}" visibility="hidden"/><circle class="dot" id="hDot" r="4.5" visibility="hidden"/>`
+    + `<rect id="hHit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/></svg><div class="tip" id="hTip" hidden></div>`;
+  const svg = box.querySelector('svg'), tip = $('hTip');
+  const move = ev => {
+    const pt = svg.getBoundingClientRect(), sx = (ev.clientX - pt.left) / pt.width * W;
+    const i = Math.max(0, Math.min(rows.length - 1, Math.round((sx - m.l) / iw * (rows.length - 1))));
+    const r = rows[i];
+    $('hCross').setAttribute('x1', x(i)); $('hCross').setAttribute('x2', x(i)); $('hCross').setAttribute('visibility', 'visible');
+    $('hDot').setAttribute('cx', x(i)); $('hDot').setAttribute('cy', y(r.ttm)); $('hDot').setAttribute('visibility', 'visible');
+    tip.innerHTML = `<b>${ymText(r.ym)}</b><br>仲値 <b>${fmt(r.ttm)}</b><br>TTB ${fmt(r.ttb)}／TTS ${fmt(r.tts)}`;
+    tip.hidden = false;
+    const px = x(i) / W * pt.width + 16, tw = tip.offsetWidth;
+    tip.style.left = (px + tw + 12 > box.clientWidth ? px - tw - 12 : px + 12) + 'px';
+    tip.style.top = (y(r.ttm) / Ht * pt.height - 10) + 'px';
+  };
+  const leave = () => { tip.hidden = true; $('hCross').setAttribute('visibility', 'hidden'); $('hDot').setAttribute('visibility', 'hidden'); };
+  const hit = $('hHit');
+  hit.addEventListener('mousemove', move); hit.addEventListener('mouseleave', leave);
+  hit.addEventListener('touchstart', e => move(e.touches[0]), { passive: true });
+  hit.addEventListener('touchmove', e => move(e.touches[0]), { passive: true });
+}
+
+/* 架空の過去レート（?demo=1） */
+function demoHistory() {
+  const months = [];
+  for (let y = 2016; y <= 2026; y++) for (let mo = 1; mo <= 12; mo++) {
+    if (y === 2026 && mo > 11) break;
+    const t = (y - 2016) * 12 + mo - 1;
+    const usd = round2(110 + t * 0.35 + Math.sin(t / 7) * 4), eur = round2(125 + t * 0.4 + Math.cos(t / 9) * 5), sgd = round2(80 + t * 0.3 + Math.sin(t / 11) * 3);
+    months.push({ ym: `${y}-${String(mo).padStart(2, '0')}`, USD: [round2(usd - 1), round2(usd + 1)], EUR: [round2(eur - 1.5), round2(eur + 1.5)], SGD: [round2(sgd - 0.83), round2(sgd + 0.83)] });
+  }
+  return { kind: 'exchange_rate_history', version: 1, source: '架空の数値', basis: '月中平均', unit: '円／1通貨', currencies: ['USD', 'EUR', 'SGD'], months };
+}
+
+function wireHistory() {
+  $('hCur').addEventListener('change', e => { H.cur = e.target.value; renderHistory(); });
+  for (const id of ['hFrom', 'hTo']) $(id).addEventListener('change', e => {
+    if (!/^\d{4}-\d{2}$/.test(e.target.value)) return;
+    H[id === 'hFrom' ? 'from' : 'to'] = e.target.value; markQuick(-1); renderHistory();
+  });
+  document.querySelectorAll('#histView .quick button').forEach(b => b.addEventListener('click', () => {
+    if (!HIST) return;
+    const y = Number(b.dataset.years), first = HIST.months[0].ym, last = HIST.months[HIST.months.length - 1].ym;
+    H.to = last; H.from = y ? (addMonths(last, -(y * 12 - 1)) < first ? first : addMonths(last, -(y * 12 - 1))) : first;
+    $('hFrom').value = H.from; $('hTo').value = H.to; markQuick(y); renderHistory();
+  }));
+  for (const id of ['hA', 'hB']) $(id).addEventListener('change', () => { $(id).dataset.picked = '1'; renderCompare(); });
+  $('hYearly').addEventListener('change', e => { H.yearly = e.target.checked; renderTable(rangeRows()); });
+  let t = null;
+  window.addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => { if (HIST && !$('histView').hidden && !$('rateApp').hidden) drawChart(rangeRows()); }, 150); });
+}
+
+function showTab(name) {
+  document.querySelectorAll('#rateApp .tab').forEach(b => { const on = b.dataset.tab === name; b.classList.toggle('is-active', on); b.setAttribute('aria-selected', on); });
+  $('curView').hidden = name !== 'cur';
+  $('histView').hidden = name !== 'hist';
+  const u = new URL(location.href); if (name === 'hist') u.searchParams.set('tab', 'hist'); else u.searchParams.delete('tab'); history.replaceState(null, '', u);
+  if (name === 'hist') { if (HIST) drawChart(rangeRows()); else if (DEMO || account) loadHistory(); else { $('histState').hidden = false; $('histState').textContent = 'サインインすると表示されます。'; } }
+}
+
+/* ---------- 起動（このタブを初めて開いたとき） ---------- */
+let setupP = null, loaded = false;
+function setup() {
+  return setupP || (setupP = (async () => {
+    try {
+      const res = await fetch('exchange_rate_config.json?v=20261207', { cache: 'no-cache' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      CFG = await res.json();
+    } catch (e) {
+      showState('設定ファイル（exchange_rate_config.json）を読めませんでした。', true);
+      return false;
+    }
+    wireHistory();
+    document.querySelectorAll('#rateApp .tab').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+    $('monthSel').addEventListener('change', e => {
+      render(e.target.value);
+      const u = new URL(location.href); u.searchParams.set('month', e.target.value); history.replaceState(null, '', u);
+    });
+    if (new URLSearchParams(location.search).get('tab') === 'hist') showTab('hist');
+    return true;
+  })());
+}
+async function ensure() {
+  if (!await setup() || loaded) return;
+  if (DEMO) { loaded = true; index(demoRows()); showRates(); return; }
+  if (!account) { showState('サインインすると表示されます。'); return; }
+  loaded = true;
+  loadFromSharePoint();
+  if (!$('histView').hidden) loadHistory();
+}
+function onShow() { if (HIST && !$('histView').hidden) drawChart(rangeRows()); }
+return { ensure, onShow };
+})();
+
+/* ============================================================
+   資材価格（SharedMasters の _material_price/index.json。見るだけ）
+   ============================================================ */
+const MaterialApp = (() => {
+const COLORS = ['var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)', 'var(--s5)', 'var(--s6)'];
+let CFG = null;
+let IDX = null;                 // index.json
+const S = { years: 3, mode: 'rebase', picked: [], slot: new Map() };   // picked＝グラフに出す系列コード（選んだ順）。slot＝系列→色の番号（外すまで変えない）
+
+/* ---------- 小道具 ---------- */
+function ymInt(ym) { return Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1; }
+function intYm(n) { return `${Math.floor(n / 12)}-${String(n % 12 + 1).padStart(2, '0')}`; }
+function ymText(ym) { return `${ym.slice(0, 4)}年${Number(ym.slice(5, 7))}月`; }
+function ymShort(ym) { return `${ym.slice(2, 4)}/${Number(ym.slice(5, 7))}`; }
+function valAt(s, ym) { const i = ymInt(ym) - ymInt(s.start); return i >= 0 && i < s.values.length ? s.values[i] : null; }
+function fmt1(v) { return v == null || isNaN(v) ? '–' : v.toLocaleString('ja-JP', { minimumFractionDigits: 1, maximumFractionDigits: 1 }); }
+function pct(cur, prev) {
+  if (cur == null || prev == null || !prev) return '<span class="pct">–</span>';
+  const p = Math.round((cur / prev - 1) * 1000) / 10;
+  const cls = p > 0 ? 'up' : p < 0 ? 'down' : '';
+  return `<span class="pct ${cls}">${p > 0 ? '+' : p < 0 ? '−' : '±'}${Math.abs(p).toFixed(1)}%</span>`;
+}
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 3000); }
+function byCode(code) { return IDX.series.find(s => s.code === code); }
+function color(code) { return COLORS[S.slot.get(code)]; }
+
+/* ---------- 選ぶ・外す ---------- */
+function togglePick(code) {
+  const i = S.picked.indexOf(code);
+  if (i >= 0) { S.picked.splice(i, 1); S.slot.delete(code); }
+  else {
+    const max = Math.min(Number(CFG.maxLines) || 6, COLORS.length);
+    if (S.picked.length >= max) { toast(`グラフに出せるのは${max}本までです。先に1本外してください`); return; }
+    const used = new Set(S.slot.values());
+    S.slot.set(code, [...COLORS.keys()].find(k => !used.has(k)));   // 空いている色のうち、いちばん前のもの
+    S.picked.push(code);
+  }
+  saveUrl();
+  renderChart(); renderTable();
+}
+
+function saveUrl() {
+  const u = new URL(location.href);
+  u.searchParams.set('years', S.years);
+  if (S.mode === 'raw') u.searchParams.set('mode', 'raw'); else u.searchParams.delete('mode');
+  history.replaceState(null, '', u);
+}
+
+/* ---------- 期間 ---------- */
+function range() {
+  const last = ymInt(IDX.latestMonth);
+  const first = Math.min(...IDX.series.map(s => ymInt(s.start)));
+  return { from: Math.max(first, last - S.years * 12), to: last };   // 例：3年＝36か月前の同じ月から
+}
+
+/* ---------- グラフ（目盛り1本・線は選んだ系列だけ） ---------- */
+function renderChart() {
+  const box = $('chart');
+  const { from, to } = range();
+  const months = []; for (let i = from; i <= to; i++) months.push(intYm(i));
+  $('chartFormula').textContent = S.mode === 'rebase'
+    ? `${ymText(months[0])}＝100 にそろえています。点に合わせると値が出ます`
+    : '2020年の平均＝100（日本銀行の値そのまま）。点に合わせると値が出ます';
+  // 凡例（2本以上のときは必ず出す。1本なら見出し代わり）
+  $('legend').innerHTML = S.picked.map(c => `<button type="button" data-code="${esc(c)}" title="グラフから外す"><span class="key" style="border-color:${color(c)}"></span>${esc(byCode(c).name)}<span class="x">×</span></button>`).join('');
+  $('legend').querySelectorAll('button').forEach(b => b.addEventListener('click', () => togglePick(b.dataset.code)));
+
+  if (!S.picked.length) { box.innerHTML = '<div class="empty-chart">下の表の行を押すと、グラフに出ます</div>'; return; }
+  const lines = S.picked.map(code => {
+    const s = byCode(code);
+    const raw = months.map(ym => valAt(s, ym));
+    const base = S.mode === 'rebase' ? raw.find(v => v != null) : null;
+    const vals = raw.map(v => v == null ? null : S.mode === 'rebase' ? (base ? v / base * 100 : null) : v);
+    return { code, s, vals, raw };
+  });
+  const all = lines.flatMap(l => l.vals).filter(v => v != null);
+  if (!all.length) { box.innerHTML = '<div class="empty-chart">この期間の値がありません</div>'; return; }
+
+  const W = Math.max(300, box.clientWidth - 32), Ht = W < 520 ? 240 : 320;
+  const labelRight = S.picked.length <= 4 && W >= 520;     // 4本までは線の右端に名前を出す
+  const m = { l: 44, r: labelRight ? 120 : 12, t: 12, b: 26 };
+  const iw = W - m.l - m.r, ih = Ht - m.t - m.b;
+  let lo = Math.min(...all), hi = Math.max(...all);
+  if (S.mode === 'rebase') { lo = Math.min(lo, 100); hi = Math.max(hi, 100); }
+  const step = niceStep((hi - lo) / 4 || 1);
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  if (hi === lo) hi = lo + step;
+  const x = i => m.l + (months.length === 1 ? iw / 2 : i / (months.length - 1) * iw);
+  const y = v => m.t + (hi - v) / (hi - lo) * ih;
+
+  let g = '';
+  for (let v = lo; v <= hi + 1e-9; v += step) {
+    const isBase = S.mode === 'rebase' && Math.abs(v - 100) < 1e-9;
+    g += `<line class="${isBase ? 'base100' : 'grid'}" x1="${m.l}" x2="${m.l + iw}" y1="${y(v)}" y2="${y(v)}"/><text x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end">${Number(v.toFixed(1))}</text>`;
+  }
+  const byYear = months.length > 30;
+  let lastX = -1e9;
+  months.forEach((ym, i) => {
+    const mo = Number(ym.slice(5, 7));
+    if (byYear ? mo !== 1 : (mo - 1) % 3 !== 0) return;
+    const px = x(i); if (px - lastX < 40) return; lastX = px;
+    g += `<text x="${px}" y="${Ht - 6}" text-anchor="middle">${byYear ? ym.slice(0, 4) : ymShort(ym)}</text>`;
+  });
+  // 線（値のない月で切る）
+  let paths = '';
+  for (const l of lines) {
+    let d = '', pen = false;
+    l.vals.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`; pen = true; });
+    paths += `<path class="line" d="${d}" style="stroke:${color(l.code)}"/>`;
+  }
+  // 右端の名前（重ならないように上下にずらす）
+  let labels = '';
+  if (labelRight) {
+    const ends = lines.map(l => { let i = l.vals.length - 1; while (i >= 0 && l.vals[i] == null) i--; return i < 0 ? null : { l, i, yy: y(l.vals[i]) }; }).filter(Boolean).sort((a, b) => a.yy - b.yy);
+    for (let k = 1; k < ends.length; k++) if (ends[k].yy - ends[k - 1].yy < 14) ends[k].yy = ends[k - 1].yy + 14;
+    for (const e of ends) labels += `<text class="end-label" x="${m.l + iw + 8}" y="${e.yy + 4}">${esc(e.l.s.name)}</text>`;
+  }
+  const dots = lines.map((l, k) => `<circle class="dot" id="dot${k}" r="4" style="fill:${color(l.code)}" visibility="hidden"/>`).join('');
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${Ht}" role="img" aria-label="市況の指数の推移（${esc(ymText(months[0]))}〜${esc(ymText(months[months.length - 1]))}）。値は下の表にもあります">`
+    + `<g class="axis">${g}</g>${paths}${labels}<line class="cross" id="cross" y1="${m.t}" y2="${m.t + ih}" visibility="hidden"/>${dots}`
+    + `<rect id="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/></svg><div class="tip" id="tip" hidden></div>`;
+
+  const svg = box.querySelector('svg'), tip = $('tip');
+  const move = ev => {
+    const pt = svg.getBoundingClientRect(), sx = (ev.clientX - pt.left) / pt.width * W;
+    const i = Math.max(0, Math.min(months.length - 1, Math.round((sx - m.l) / iw * (months.length - 1))));
+    $('cross').setAttribute('x1', x(i)); $('cross').setAttribute('x2', x(i)); $('cross').setAttribute('visibility', 'visible');
+    lines.forEach((l, k) => {
+      const d = $('dot' + k), v = l.vals[i];
+      if (v == null) { d.setAttribute('visibility', 'hidden'); return; }
+      d.setAttribute('cx', x(i)); d.setAttribute('cy', y(v)); d.setAttribute('visibility', 'visible');
+    });
+    // 値を先に・名前をあとに。値の大きい順
+    tip.innerHTML = '';
+    const head = document.createElement('div'); head.className = 't-head'; head.textContent = ymText(months[i]); tip.appendChild(head);
+    lines.map(l => ({ l, v: l.vals[i], r: l.raw[i] })).sort((a, b) => (b.v ?? -1e9) - (a.v ?? -1e9)).forEach(({ l, v, r }) => {
+      const row = document.createElement('div'); row.className = 't-row';
+      const key = document.createElement('span'); key.className = 'key'; key.style.borderColor = color(l.code);
+      const b = document.createElement('b'); b.textContent = fmt1(v);
+      const n = document.createElement('span'); n.textContent = l.s.name + (S.mode === 'rebase' && r != null ? `（指数 ${fmt1(r)}）` : '');
+      row.append(key, b, n); tip.appendChild(row);
+    });
+    tip.hidden = false;
+    const px = x(i) / W * pt.width + 16, tw = tip.offsetWidth;
+    tip.style.left = (px + tw + 12 > box.clientWidth ? px - tw - 12 : px + 12) + 'px';
+    tip.style.top = '12px';
+  };
+  const leave = () => { tip.hidden = true; $('cross').setAttribute('visibility', 'hidden'); lines.forEach((l, k) => $('dot' + k).setAttribute('visibility', 'hidden')); };
+  const hit = $('hit');
+  hit.addEventListener('mousemove', move); hit.addEventListener('mouseleave', leave);
+  hit.addEventListener('touchstart', e => move(e.touches[0]), { passive: true });
+  hit.addEventListener('touchmove', e => move(e.touches[0]), { passive: true });
+}
+
+/* ---------- 表（すべての系列。行を押すとグラフに出し入れ） ---------- */
+function spark(s) {
+  const last = ymInt(IDX.latestMonth), pts = [];
+  for (let i = last - 23; i <= last; i++) { const v = valAt(s, intYm(i)); if (v != null) pts.push([i - (last - 23), v]); }
+  if (pts.length < 2) return '';
+  const lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1])), W = 110, H = 26;
+  const d = pts.map(([i, v], k) => `${k ? 'L' : 'M'}${(i / 23 * (W - 2) + 1).toFixed(1)},${(hi === lo ? H / 2 : (hi - v) / (hi - lo) * (H - 4) + 2).toFixed(1)}`).join('');
+  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true"><path class="sl" d="${d}"/></svg>`;
+}
+
+function renderTable() {
+  const L = IDX.latestMonth, li = ymInt(L);
+  let h = `<thead><tr><th>品目</th><th>${esc(ymText(L))}</th><th>前月比</th><th>前年同月比</th><th>3年前比</th><th class="spark">直近2年</th></tr></thead><tbody>`;
+  let grp = null;
+  for (const s of IDX.series) {
+    if (s.group !== grp) { grp = s.group; h += `<tr class="grp"><td colspan="6">${esc(grp)}</td></tr>`; }
+    const v = valAt(s, L);
+    const on = S.picked.includes(s.code);
+    h += `<tr class="row" tabindex="0" data-code="${esc(s.code)}" aria-pressed="${on}">`
+      + `<td class="name"><span class="pick"><span class="swatch" style="${on ? `background:${color(s.code)};border-color:${color(s.code)}` : ''}"></span><span>${esc(s.name)}${s.note ? `<small>${esc(s.note)}</small>` : ''}</span></span></td>`
+      + `<td class="val">${fmt1(v)}</td><td>${pct(v, valAt(s, intYm(li - 1)))}</td><td>${pct(v, valAt(s, intYm(li - 12)))}</td><td>${pct(v, valAt(s, intYm(li - 36)))}</td>`
+      + `<td class="spark">${spark(s)}</td></tr>`;
+  }
+  $('tbl').innerHTML = h + '</tbody>';
+  $('tbl').querySelectorAll('tr.row').forEach(r => {
+    r.addEventListener('click', () => togglePick(r.dataset.code));
+    r.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); togglePick(r.dataset.code); } });
+  });
+}
+
+/* ---------- 全体 ---------- */
+function showMarket() {
+  const L = IDX.latestMonth;
+  const lu = IDX.lastUpdate ? `（日本銀行の更新 ${Number(IDX.lastUpdate.slice(5, 7))}月${Number(IDX.lastUpdate.slice(8, 10))}日）` : '';
+  $('asOf').textContent = `${ymText(L)}分まで${lu}`;
+  const c = IDX.comment;
+  if (c && c.text) {
+    $('commentHead').textContent = `${ymText(c.month)}のひとこと${c.by ? '（' + c.by + '）' : ''}`;
+    $('commentText').textContent = c.text;
+    $('commentBox').hidden = false;
+  }
+  $('mSource').textContent = `※出典：${IDX.source || '日本銀行 企業物価指数'}`;
+  $('creditNote').textContent = '※' + (IDX.credit || '');
+  // 最初にグラフに出す系列：featured（なければ先頭の3本）
+  const first = IDX.series.filter(s => s.featured).map(s => s.code);
+  (first.length ? first : IDX.series.slice(0, 3).map(s => s.code)).slice(0, Math.min(Number(CFG.maxLines) || 6, COLORS.length)).forEach(code => { S.slot.set(code, S.picked.length); S.picked.push(code); });
+  markQuick();
+  $('mode').value = S.mode;
+  $('mState').hidden = true;
+  $('marketView').hidden = false;
+  renderChart(); renderTable();
+}
+
+function markQuick() { document.querySelectorAll('#matApp .quick button').forEach(b => b.classList.toggle('is-active', Number(b.dataset.years) === S.years)); }
+
+function showState(msg, isError) {
+  $('marketView').hidden = true;
+  const b = $('mState'); b.hidden = false; b.className = 'state' + (isError ? ' error' : ''); b.textContent = msg;
+}
+
+function check(d) {
+  if (!d || d.kind !== 'material_price_index' || !/^\d{4}-\d{2}$/.test(d.latestMonth || '') || !Array.isArray(d.series) || !d.series.length) throw new Error('ファイルの形が違います');
+  d.series = d.series.filter(s => s && s.code && s.name && /^\d{4}-\d{2}$/.test(s.start || '') && Array.isArray(s.values));
+  if (!d.series.length) throw new Error('系列がありません');
+  return d;
+}
+
+/* ---------- SharePoint（SharedMasters のファイルを読む。見るだけ） ---------- */
+async function token() { return (await msalInstance.acquireTokenSilent({ scopes: SCOPES, account })).accessToken; }
+async function graph(path) {
+  const res = await fetch('https://graph.microsoft.com/v1.0' + path, { headers: { Authorization: 'Bearer ' + await token() } });
+  if (!res.ok) throw Object.assign(new Error('Graph ' + res.status), { status: res.status });
+  return res.json();
+}
+async function loadIndex() {
+  showState('読み込み中…');
+  try {
+    const sid = (await graph('/sites/' + CFG.sitePath + '?$select=id')).id;
+    const drives = (await graph(`/sites/${sid}/drives?$select=id,name,webUrl&$top=100`)).value || [];
+    const lib = CFG.library || 'SharedMasters';
+    const d = drives.find(x => x.name === lib) || drives.find(x => new RegExp(lib, 'i').test(x.webUrl || ''));
+    if (!d) throw Object.assign(new Error('ライブラリ ' + lib + ' が見つかりません'), { status: 404 });
+    const path = CFG.indexPath.split('/').map(encodeURIComponent).join('/');
+    const res = await fetch(`https://graph.microsoft.com/v1.0/drives/${d.id}/root:/${path}:/content`, { headers: { Authorization: 'Bearer ' + await token() } });
+    if (!res.ok) throw Object.assign(new Error('Graph ' + res.status), { status: res.status });
+    IDX = check(await res.json());
+    showMarket();
+  } catch (e) {
+    console.error(e);
+    showState(e.status === 404 ? `市況のファイル（${CFG.library} の ${CFG.indexPath}）がまだありません。`
+      : e.status === 403 ? '市況のファイルを見る権限がありません。'
+      : '読み込みに失敗しました。時間をおいて開き直してください。（' + (e.message || e) + '）', true);
+  }
+}
+
+/* ---------- 架空の数値（?demo=1） ---------- */
+function demoIndex() {
+  const start = '2016-01', last = '2026-10', n = ymInt(last) - ymInt(start) + 1;
+  const mk = (code, name, group, note, featured, base, slope, amp, ph) => ({
+    code, name, group, note, featured, unit: '2020年=100', start,
+    values: Array.from({ length: n }, (_, t) => Math.round((base + slope * t + amp * Math.sin(t / 9 + ph) + (t > 62 ? (t - 62) * slope * 1.8 : 0)) * 10) / 10),
+  });
+  return {
+    kind: 'material_price_index', version: 1, source: '架空の数値', credit: '架空の数値です。', latestMonth: last, lastUpdate: '2026-11-12',
+    comment: { month: last, text: '（架空のひとこと）鋼板は高止まり。鉄スクラップが上がっているので、来年の春に向けて値上げの申し入れがあるかもしれません。', by: '購買' },
+    series: [
+      mk('D1', '鋼板A（架空）', '鋼材', '厚い板', true, 80, 0.25, 4, 0),
+      mk('D2', '鋼板B（架空）', '鋼材', '薄い板', false, 82, 0.22, 3, 1),
+      mk('D3', '鋼管（架空）', '鋼材', 'パイプ', true, 85, 0.2, 3, 2),
+      mk('D4', '形鋼（架空）', '鋼材', 'アングル・チャンネル', true, 84, 0.21, 2.5, 3),
+      mk('D5', '鉄くず（架空）', '鋼材の先行き', 'スクラップ', true, 70, 0.3, 12, 0.5),
+      mk('D6', 'タイヤ（架空）', '副資材', '', false, 95, 0.1, 1.5, 1.5),
+      mk('D7', '軸受（架空）', '副資材', '', false, 98, 0.05, 1, 2.5),
+      mk('D8', '物価全体（架空）', '参考', '', false, 97, 0.08, 1, 0),
+    ],
+  };
+}
+
+/* ---------- 起動（このタブを初めて開いたとき） ---------- */
+let setupP = null, loaded = false;
+function setup() {
+  return setupP || (setupP = (async () => {
+    try {
+      const res = await fetch('material_price_config.json?v=20261207', { cache: 'no-cache' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      CFG = await res.json();
+    } catch (e) { showState('設定ファイル（material_price_config.json）を読めませんでした。', true); return false; }
+    const q = new URLSearchParams(location.search);
+    S.years = [1, 3, 5, 10].includes(Number(q.get('years'))) ? Number(q.get('years')) : (Number(CFG.defaultYears) || 3);
+    S.mode = q.get('mode') === 'raw' ? 'raw' : 'rebase';
+    document.querySelectorAll('#matApp .quick button').forEach(b => b.addEventListener('click', () => { S.years = Number(b.dataset.years); markQuick(); saveUrl(); if (IDX) renderChart(); }));
+    $('mode').addEventListener('change', e => { S.mode = e.target.value; saveUrl(); if (IDX) renderChart(); });
+    let t = null;
+    window.addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => { if (IDX && !$('matApp').hidden) renderChart(); }, 150); });
+    return true;
+  })());
+}
+async function ensure() {
+  if (!await setup() || loaded) return;
+  if (DEMO) { loaded = true; IDX = check(demoIndex()); showMarket(); return; }
+  if (!account) { showState('サインインすると表示されます。'); return; }
+  loaded = true;
+  loadIndex();
+}
+function onShow() { if (IDX) renderChart(); }
+return { ensure, onShow };
+})();
+
+/* ============================================================
+   上のタブ（#rate／#material）と起動
+   ============================================================ */
+const TOPS = {
+  rate: { app: RateApp, el: 'rateApp', sub: '毎月の社内レート（輸出・輸入）。総務が毎月の最初の営業日に更新します' },
+  material: { app: MaterialApp, el: 'matApp', sub: '鋼材などの市況（日本銀行 企業物価指数）。毎月10日ごろに新しい月が入ります' },
+};
+let currentTop = null;
+function topFromHash() { const h = location.hash.replace('#', ''); return TOPS[h] ? h : 'rate'; }
+function showTop(name) {
+  currentTop = name;
+  document.querySelectorAll('.top-tab').forEach(b => { const on = b.dataset.top === name; b.classList.toggle('is-active', on); b.setAttribute('aria-selected', on); });
+  for (const k in TOPS) $(TOPS[k].el).hidden = k !== name;
+  $('pageSub').textContent = TOPS[name].sub;
+  const u = new URL(location.href); u.hash = name; history.replaceState(null, '', u);
+  TOPS[name].app.ensure();
+  TOPS[name].app.onShow();
+}
+
+async function start() {
+  document.querySelectorAll('.top-tab').forEach(b => b.addEventListener('click', () => showTop(b.dataset.top)));
+  window.addEventListener('hashchange', () => { const t = topFromHash(); if (t !== currentTop) showTop(t); });
+
+  if (DEMO) {
+    $('demoBanner').hidden = false;
+    showTop(topFromHash());
+    HanaokaAuth.done && HanaokaAuth.done();
+    return;
+  }
+
+  $('signInBtn').addEventListener('click', async () => {
+    const btn = $('signInBtn');
+    try { btn.disabled = true; account = await HanaokaAuth.login(msalInstance, SCOPES); btn.hidden = true; TOPS[currentTop].app.ensure(); }
+    catch (e) { console.error('サインイン失敗', e); }
+    finally { btn.disabled = false; }
+  });
+  msalInstance = new msal.PublicClientApplication(HanaokaAuth.msalConfig());
+  await msalInstance.initialize();
+  await msalInstance.handleRedirectPromise();
+  account = await HanaokaAuth.restore(msalInstance, SCOPES);
+  if (account) $('signInBtn').hidden = true;
+  else { HanaokaAuth.done(); $('signInBtn').hidden = false; }
+  showTop(topFromHash());
+}
+start();
+</script>
+</body>
+</html>
