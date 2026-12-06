@@ -165,6 +165,7 @@ details.paste{margin:0 0 14px;padding:10px 14px}details.paste summary{cursor:poi
 .fld .opts label{display:inline-flex;align-items:center;gap:4px;margin:2px 14px 2px 0;font-weight:normal}
 .fld .opts input{width:auto}
 .fld.err input,.fld.err textarea,.fld.err select{border-color:var(--ng)}
+.upick{display:block}.upick .upick-q{width:100%;box-sizing:border-box}
 .desc{white-space:pre-wrap;background:#f7f9fc;border:1px solid var(--line);border-radius:6px;padding:10px 12px;color:#445;font-size:13px;margin-bottom:16px}
 table.tbl{border-collapse:collapse;width:100%}table.tbl td,table.tbl th{border:1px solid var(--line);padding:3px}
 table.tbl th{background:#f3f6fa;font-weight:600;font-size:12px}
@@ -320,6 +321,29 @@ const st = {
   view: 'inbox', sel: null, editor: null
 };
 const nameOf = upn => (st.M.orgByUpn[lc(upn)] || {}).Title || upn;
+/* 社員を選ぶ欄（type: user。表の列も）：名前か部署を打って探す箱。
+   選んだ人は隠した select（値は UPN）に入れるので、申請に入る値・読み書き（readForm・setFieldValue）は今までどおり */
+const userLabel = p => `${p.Title}（${p.Dept}）`;
+function userPickHtml(attrs) {
+  const dl = 'dl_' + Math.random().toString(36).slice(2, 9);
+  return `<span class="upick"><input type="search" class="upick-q" list="${dl}" placeholder="名前か部署を打って探す" autocomplete="off">`
+    + `<datalist id="${dl}">${st.M.org.map(p => `<option value="${esc(userLabel(p))}">`).join('')}</datalist>`
+    + `<select ${attrs} hidden><option value=""></option>${st.M.org.map(p => `<option value="${esc(lc(p.UPN))}">${esc(userLabel(p))}</option>`).join('')}</select></span>`;
+}
+/* select の値 → 探す箱の文字（打っている最中の箱は触らない） */
+function syncUserPicks() {
+  document.querySelectorAll('.upick').forEach(w => {
+    const s = w.querySelector('select'), q = w.querySelector('.upick-q'), o = s.selectedOptions[0];
+    if (document.activeElement !== q) q.value = s.value && o ? o.textContent : '';
+  });
+}
+/* 探す箱の文字が候補とぴったり合えば、その人を select に入れる。合わなければ空にする（必須なら申請前の確認で止まる） */
+document.addEventListener('input', e => {
+  const q = e.target.closest && e.target.closest('.upick-q'); if (!q) return;
+  const s = q.parentElement.querySelector('select'), t = q.value.trim();
+  const o = [...s.options].find(x => x.value && x.textContent === t), v = o ? o.value : '';
+  if (s.value !== v) { s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); }
+});
 
 /* ============================================================
    データの読み書き（本番＝Graph／開発＝テストデータ）
@@ -3573,7 +3597,7 @@ function fieldHtml(fd) {
       inp = o.length || !fd.optionsBy ? `<select id="${id}"><option value=""></option>${o.map(x => `<option>${esc(x)}</option>`).join('')}</select>` : `<input id="${id}" type="text" placeholder="${esc(fd.placeholder || '')}">`; break; }
     case 'radio': inp = `<div class="opts">${opts(fd).map(o => `<label><input type="radio" name="${id}" value="${esc(o)}">${esc(o)}</label>`).join('')}</div>`; break;
     case 'checkbox': inp = `<div class="opts">${opts(fd).map(o => `<label><input type="checkbox" name="${id}" value="${esc(o)}">${esc(o)}</label>`).join('')}</div>`; break;
-    case 'user': inp = `<select id="${id}"><option value=""></option>${st.M.org.map(p => `<option value="${esc(lc(p.UPN))}">${esc(p.Title)}（${esc(p.Dept)}）</option>`).join('')}</select>`; break;
+    case 'user': inp = userPickHtml(`id="${id}"`); break;
     case 'calc': inp = `<div id="${id}" style="font-weight:600;font-size:15px">0</div>`; break;
     case 'note': return `<div class="fld" data-k="${esc(fd.key || '')}"><div class="desc">${esc(fd.text || fd.label)}</div></div>`;
     case 'tabs': return `<div class="fld ftabs" data-k="${esc(fd.key)}">${fd.tabs.map((t, i) => `<button type="button" data-tab="${i}" data-tk="${esc(fd.key)}">${esc(t.label)}<span class="cnt"></span></button>`).join('')}</div>`;
@@ -3588,7 +3612,7 @@ function fieldHtml(fd) {
     case 'table': {
       const rows = (st.editor.data[fd.key] || []);
       inp = `<table class="tbl"><tr><th>No.</th>${fd.columns.map(c => `<th>${esc(c.label)}</th>`).join('')}<th></th></tr>` +
-        rows.map((r, i) => `<tr><td class="muted" data-rn="${fd.key}.${i}">${(receiptOffsets(st.editor.form.fields, st.editor.data)[fd.key] || 0) + i + 1}</td>${fd.columns.map(c => `<td>${c.type === 'calc' ? `<span data-cell="${fd.key}.${i}.${c.key}"></span>` : c.type === 'select' ? `<select data-cell="${fd.key}.${i}.${c.key}"><option value=""></option>${opts(c).map(o => `<option>${esc(o)}</option>`).join('')}</select>` : c.type === 'user' ? `<select data-cell="${fd.key}.${i}.${c.key}"><option value=""></option>${st.M.org.map(p => `<option value="${esc(lc(p.UPN))}">${esc(p.Title)}（${esc(p.Dept)}）</option>`).join('')}</select>` : c.type === 'currency' ? `<input data-cell="${fd.key}.${i}.${c.key}" type="text" inputmode="numeric" data-money autocomplete="off" class="num" placeholder="${esc(c.placeholder || '')}">` : `<input data-cell="${fd.key}.${i}.${c.key}" type="${c.type === 'number' ? 'number' : c.type === 'date' ? 'date' : 'text'}" placeholder="${esc(c.placeholder || '')}">`}</td>`).join('')}<td><button data-act="del" data-k="${fd.key}" data-i="${i}">削除</button></td></tr>`).join('') +
+        rows.map((r, i) => `<tr><td class="muted" data-rn="${fd.key}.${i}">${(receiptOffsets(st.editor.form.fields, st.editor.data)[fd.key] || 0) + i + 1}</td>${fd.columns.map(c => `<td>${c.type === 'calc' ? `<span data-cell="${fd.key}.${i}.${c.key}"></span>` : c.type === 'select' ? `<select data-cell="${fd.key}.${i}.${c.key}"><option value=""></option>${opts(c).map(o => `<option>${esc(o)}</option>`).join('')}</select>` : c.type === 'user' ? userPickHtml(`data-cell="${fd.key}.${i}.${c.key}"`) : c.type === 'currency' ? `<input data-cell="${fd.key}.${i}.${c.key}" type="text" inputmode="numeric" data-money autocomplete="off" class="num" placeholder="${esc(c.placeholder || '')}">` : `<input data-cell="${fd.key}.${i}.${c.key}" type="${c.type === 'number' ? 'number' : c.type === 'date' ? 'date' : 'text'}" placeholder="${esc(c.placeholder || '')}">`}</td>`).join('')}<td><button data-act="del" data-k="${fd.key}" data-i="${i}">削除</button></td></tr>`).join('') +
         `</table><button data-act="add" data-k="${fd.key}" style="margin-top:4px">＋ 行を追加</button>`;
       break;
     }
@@ -3683,6 +3707,7 @@ function setFieldValue(fd, v) {
   if (fd.type === 'radio' || fd.type === 'checkbox') document.querySelectorAll(`[name="${id}"]`).forEach(x => x.checked = [].concat(v).includes(x.value));
   else if (fd.type === 'table') (v || []).forEach((r, i) => fd.columns.forEach(c => { const el = cellEl(fd.key, i, c.key); if (el && r[c.key] != null) el.value = el.dataset.money != null ? fmtMoney(r[c.key]) : r[c.key]; }));
   else if ($(id) && $(id).tagName !== 'DIV') $(id).value = fd.type === 'currency' ? fmtMoney(v) : v;
+  if (fd.type === 'user' || fd.type === 'table') syncUserPicks();
 }
 function readForm() {
   const ed = st.editor;
