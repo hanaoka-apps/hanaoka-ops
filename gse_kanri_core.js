@@ -610,8 +610,10 @@
     var months = [];
     items.forEach(function (it, n) {
       if (it[2] !== '年') return;
-      var row = items.filter(function (o) { return Math.abs(o[1] - it[1]) < 1.5 && Math.abs(o[0] - it[0]) < 30; });
-      var yy = row.filter(function (o) { return /^\d{4}$/.test(z2h(o[2])) && o[0] < it[0]; })[0], mm = row.filter(function (o) { return /^\d{1,2}$/.test(z2h(o[2])) && o[0] > it[0]; })[0];
+      /* 年の数字は同じ段か、少し上の段にある（4 月だけ上） */
+      var yy = items.filter(function (o) { return /^\d{4}$/.test(z2h(o[2])) && Math.abs(o[0] - it[0]) < 45 && o[1] >= it[1] - 1 && o[1] - it[1] < 20; })
+        .sort(function (a, b) { return (a[1] - it[1]) - (b[1] - it[1]); })[0];
+      var mm = items.filter(function (o) { return /^\d{1,2}$/.test(z2h(o[2])) && Math.abs(o[1] - it[1]) < 1.5 && o[0] > it[0] && o[0] - it[0] < 25; })[0];
       if (yy && mm) months.push({ y: +z2h(yy[2]), m: +z2h(mm[2]), top: it[1] });
     });
     months.sort(function (a, b) { return b.top - a.top; });
@@ -619,7 +621,7 @@
     months.forEach(function (mo, i) {
       var below = i + 1 < months.length ? months[i + 1].top : -Infinity;
       /* その月の曜日の文字（日ごとに 1 つ）。一番上の曜日の段を使う */
-      var wd = items.filter(function (o) { return /^[月火水木金土日]$/.test(o[2]) && o[1] < mo.top + 2 && o[1] > below; });
+      var wd = items.filter(function (o) { return /^[月火水木金土日]$/.test(o[2]) && o[1] < mo.top - 2 && o[1] > below; });
       if (!wd.length) return;
       var wy = Math.max.apply(null, wd.map(function (o) { return o[1]; }));
       wd = wd.filter(function (o) { return Math.abs(o[1] - wy) < 1.5; }).sort(function (a, b) { return a[0] - b[0]; });
