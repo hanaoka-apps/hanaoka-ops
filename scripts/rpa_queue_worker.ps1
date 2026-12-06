@@ -20,6 +20,8 @@
   after には regenerate_facts(ダッシュボード用JSON)と build_ec_index(EC売上用の軽量ファイル ec_smile_index.json)と
   build_ship_index(出荷・配送の検索用の軽量ファイル ship_index.json)と build_fax_lookup(FAX の取引先の照合表 fax_relation_lookup.json)が使える。
   afterMayFail: true を書いたジョブは、後処理が失敗してもジョブ自体は成功のままにする(ログに残す)。
+  "type": "script" のジョブは、PAD を使わず scripts/<script> の Python を args 付きで動かし、標準出力の最後の行で
+  Teams へ知らせる(notify。成功は onOutputContains の文字を含むときだけ、失敗は ALERT_TEAMS_WEBHOOK_URL へ。Invoke-ScriptJob)。
   schedules に書いたジョブは、毎日その時刻に自分で依頼する(例: 1:00 に facts_only、1:10 に ec_index)。
     (URIで起動したPADフローは完了を待たずに戻るため、出力ファイルで完了を判断する)
 
@@ -380,7 +382,8 @@ function Get-JobSteps($Def) {
 # --config <パス> としてスクリプトに渡す(得意先コードなどをスクリプトに埋め込まないため。アプリも同じ優先順位で設定を読む)
 # $ExtraArgs＝スクリプトに渡す追加の引数(空白を含む値は呼び出し側で " で囲む)。-ShowOutput を付けると、失敗したとき標準出力の最後の1行を
 # 例外のメッセージに含める(post_teams.py のように、URL などの秘密を出力しないと決めてあるスクリプトだけに使う)
-function Invoke-RepoPython([string]$ScriptName, [string]$ConfigFile = '', [string[]]$ExtraArgs = @(), [switch]$ShowOutput) {
+# -ReturnLastLine を付けると、成功したとき標準出力の最後の1行(300字まで)を返す(type: script の結果の知らせに使う)。付けなければ何も返さない
+function Invoke-RepoPython([string]$ScriptName, [string]$ConfigFile = '', [string[]]$ExtraArgs = @(), [switch]$ShowOutput, [switch]$ReturnLastLine) {
   Write-Log "$ScriptName を取得して実行します"
   New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
   # 毎回別名で取得する。同じ名前に上書きすると、前回のファイルをウイルス対策の
@@ -432,6 +435,11 @@ function Invoke-RepoPython([string]$ScriptName, [string]$ConfigFile = '', [strin
         if ($last) { $reason = ': ' + $last }
       }
       throw "$ScriptName が終了コード $($proc.ExitCode) で失敗しました$reason"
+    }
+    if ($ReturnLastLine) {
+      $last = @(Get-Content -LiteralPath $outPath -Tail 1 -Encoding UTF8 -ErrorAction SilentlyContinue) -join ''
+      if ($last.Length -gt 300) { $last = $last.Substring(0, 300) }
+      return $last
     }
   } finally {
     Remove-Item -LiteralPath $scriptPath, $outPath, $errPath -Force -ErrorAction SilentlyContinue
@@ -527,6 +535,63 @@ function Invoke-Fulfill($Def, $Request) {
     Invoke-RepoPython $script '' @('--input', ('"{0}"' -f $inPath), '--batch', $batchId) -ShowOutput
   } finally {
     Remove-Item -LiteralPath $inPath -Force -ErrorAction SilentlyContinue
+  }
+}
+
+# Teams へ短い知らせを1件送る(type: script の結果・失敗の知らせ)。投稿は post_teams.py、URL は専用機の環境変数 $EnvName だけに置く。
+# 知らせは「おまけ」なので、未設定・送信の失敗でもジョブは失敗にしない(ログに残すだけ。URL はログに出さない)
+function Send-TeamsText([string]$EnvName, [string]$Text) {
+  if ($EnvName -notmatch '^[A-Za-z0-9_]+$') { Write-Log "知らせの環境変数の名前が正しくないため送りません: $EnvName"; return }
+  # 常駐スクリプトの起動後にユーザー環境変数を設定した場合も、再ログオンなしで使えるようにする(値はログに出さない)
+  if (-not [Environment]::GetEnvironmentVariable($EnvName, 'Process')) {
+    $u = [Environment]::GetEnvironmentVariable($EnvName, 'User')
+    if ($u) { [Environment]::SetEnvironmentVariable($EnvName, $u, 'Process') }
+  }
+  if (-not [Environment]::GetEnvironmentVariable($EnvName, 'Process')) { Write-Log "環境変数 $EnvName が未設定のため、Teams への知らせを送りません"; return }
+  New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+  $inPath = Join-Path $WorkDir ('notice_{0}.json' -f [Guid]::NewGuid().ToString('N'))
+  try {
+    Write-JsonFile $inPath ([pscustomobject]@{ parts = @($Text) })
+    Invoke-RepoPython 'post_teams.py' '' @('--input', ('"{0}"' -f $inPath), '--webhook-env', $EnvName) -ShowOutput
+  } catch {
+    Write-Log "Teams への知らせを送れませんでした: $($_.Exception.Message)"
+  } finally {
+    Remove-Item -LiteralPath $inPath -Force -ErrorAction SilentlyContinue
+  }
+}
+
+# スクリプトのジョブ(type: script)：scripts/<script> の Python を args 付きで動かす。PAD も SMILE も使わない。
+#   "script": "material_price_fetch.py"(英数字と _ だけ)、"args": ["--holidays", "{shared}/_calendar/syukujitsu.csv"]
+#   ({shared} は SharedMasters のフォルダに置き換える。" と改行は使えない)
+#   "notify": { "webhookEnv": "<成功の知らせの環境変数>", "onOutputContains": "<この文字が最後の行にあれば知らせる>",
+#               "onFailure": true, "failureEnv": "<失敗の知らせの環境変数。省略時 ALERT_TEAMS_WEBHOOK_URL>" }
+# 標準出力の最後の行が結果(スクリプトは秘密を出力しない約束。失敗の理由として依頼の error にも入る)。終了コードが 0 以外ならジョブは失敗。
+function Invoke-ScriptJob($Def) {
+  $script = [string]$Def.script
+  if ($script -notmatch '^[A-Za-z0-9_]+\.py$') { throw "スクリプト名が正しくありません: $script" }
+  $argList = @()
+  foreach ($a in @($Def.args | Where-Object { $null -ne $_ })) {
+    $s = ([string]$a).Replace('{shared}', $SharedMastersPath)
+    if ($s -match '["\r\n]') { throw "args に使えない文字(ダブルクォートや改行)があります: $a" }
+    # 末尾の \ は閉じの " を消してしまう(Windows の引数の決まり)ので取る
+    $s = $s.TrimEnd('\')
+    $argList += ('"{0}"' -f $s)
+  }
+  $label = if ($Def.label) { [string]$Def.label } else { $script }
+  $n = $Def.notify
+  try {
+    $line = @(Invoke-RepoPython $script '' $argList -ShowOutput -ReturnLastLine)[-1]
+  } catch {
+    if ($n -and $n.onFailure) {
+      $envName = if ($n.failureEnv) { [string]$n.failureEnv } else { 'ALERT_TEAMS_WEBHOOK_URL' }
+      Send-TeamsText $envName ("【失敗】{0}`n`n{1}" -f $label, $_.Exception.Message)
+    }
+    throw
+  }
+  Write-Log "$label の結果: $line"
+  if ($n -and $n.onOutputContains -and $line -and $line.Contains([string]$n.onOutputContains)) {
+    if ($n.webhookEnv) { Send-TeamsText ([string]$n.webhookEnv) ("{0}`n`n{1}" -f $label, $line) }
+    else { Write-Log "notify.webhookEnv が無いため、$label の結果を知らせません" }
   }
 }
 
@@ -1227,6 +1292,9 @@ function Invoke-NextJob {
     } elseif ($def.type -eq 'fulfill') {
       # Shopify への送り状番号の登録。SMILE も PAD も使わない
       Invoke-Fulfill $def $running[0].Request
+    } elseif ($def.type -eq 'script') {
+      # Python のスクリプトを args 付きで動かす(資材価格ウォッチ・社内為替レートの下書きなど)。SMILE も PAD も使わない
+      Invoke-ScriptJob $def
     } else {
       if ($def.after -and $AfterJobs -notcontains [string]$def.after) { throw "未対応の後処理です: $($def.after)" }
       $steps = @(Get-JobSteps $def)
