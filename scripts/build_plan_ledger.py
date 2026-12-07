@@ -459,6 +459,20 @@ def main():
                 out[k] = per
         return out
 
+    # 決めた部品だけで見る型式（2026-12-07 尚さん指示）。CA1・CA2 は本体の在庫で見ず、CA フレーム・車軸・タイヤの在庫で見る。
+    #   数は構成マスタの子の数（無ければ 1）。CA2 はエアーなので車軸・タイヤが CA1 と別コード（構成マスタのとおり）
+    FIXED_PARTS = {
+        "CA1": ["61070901001", "61070930001", "M00219"],                # CA フレーム・CA-1用 車軸・W-150 タイヤのみ
+        "CA2": ["61070901001", "61073030001", "M00220", "M00221"],      # CA フレーム・CA-2 の車軸・タイヤ（要確認）
+    }
+    # 部品（または完成品）がそろってから出荷までの日数（営業日）。2026-12-07 尚さん指示：
+    #   CA1・CA2 は在庫があれば受注後1週間（5営業日）、シャリエワゴン（CW・CWH の T2・T3）は完成品の在庫があれば受注後2〜3日（3営業日で答える）
+    ANSWER_LT = {"CA1": 5, "CA2": 5, "CW-T2": 3, "CW-T3": 3, "CWH-T2": 3, "CWH-T3": 3}
+    SELF_ONLY = {"CW-T2", "CW-T3", "CWH-T2", "CWH-T3"}                   # 完成品（本体）の在庫だけで見る（同じ名前の /G も含む）
+
+    def fixed_parts(c):
+        return [(k, float(bom.get(c, {}).get(k) or 1)) for k in FIXED_PARTS.get(c, []) if k in master and not master[k]["banned"]]
+
     ANSWER_PRODUCTS = ANSWER_PRODUCTS + ALT_PRODUCTS
     products |= {c for c in ANSWER_PRODUCTS if c in master and not master[c]["banned"]}
 
@@ -470,7 +484,12 @@ def main():
             kind_of.setdefault(ch, k)
     for c in products:
         kind_of.setdefault(c, "product")
-        if c in ALT_PRODUCTS:
+        if c in FIXED_PARTS:
+            for k, _ in fixed_parts(c):
+                kind_of.setdefault(k, "part")
+        elif c in SELF_ONLY:
+            pass
+        elif c in ALT_PRODUCTS:
             for k in alt_parts(c):
                 kind_of.setdefault(k, "part")
         elif c in ANSWER_PRODUCTS and not stocked(c):
@@ -669,13 +688,19 @@ def main():
             m = master[c]
             parts = [[c, 1, "product"]]
             alt = None
-            if c in ALT_PRODUCTS:
+            if c in FIXED_PARTS:
+                fp = [[k, round(per, 4), "part"] for k, per in fixed_parts(c) if k in out_items]
+                if fp:
+                    parts = fp
+            elif c in SELF_ONLY:
+                pass                                      # 完成品の在庫だけ
+            elif c in ALT_PRODUCTS:
                 alt = [[k, round(per, 4), "part"] for k, per in alt_parts(c).items() if k in out_items] or None
             elif c in ANSWER_PRODUCTS and not stocked(c):
                 sp = [[k, round(per, 4), "part"] for k, (per, _) in stocked_parts(c).items() if k in out_items]
                 if sp:
                     parts = sp                            # 完成品に在庫が無い（組んで出す）ものは中の部品で見る（例 CA1 → CA フレーム）
-            out_models[c] = {"name": m["name"], "grp": m["big"], "lt": 0, "stock": stock.get(m["name"]),
+            out_models[c] = {"name": m["name"], "grp": m["big"], "lt": ANSWER_LT.get(c, 0), "stock": stock.get(m["name"]),
                              "parts": parts, "self": True}
             if alt:
                 out_models[c]["alt"] = alt                # 完成品で足りない分は、この部品（本体など）で組む
