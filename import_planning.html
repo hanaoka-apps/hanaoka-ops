@@ -7,7 +7,7 @@
 <link rel="icon" type="image/svg+xml" href="favicon_ship.svg">
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.10.0/lib/msal-browser.min.js" crossorigin="anonymous"></script>
 <script src="hanaoka_auth.js"></script>
-<script src="import_planning_core.js?v=20261207b"></script>
+<script src="import_planning_core.js?v=20261207c"></script>
 <link rel="stylesheet" href="hanaoka_theme.css?v=20261004"><!-- 色・フォントは共通ファイル -->
 <style>
   /* 色・角丸・影・フォントは hanaoka_theme.css のトークンだけを使う。ここに色の値は書かない */
@@ -281,7 +281,7 @@ function compute() {
   if (!cfg) return;
   const today = IP.todayJst(), curYm = today.y * 100 + today.m;
   const facts = DATA.facts || { rows: [], order_rows: [], build_meta: {} };
-  const stockMap = IP.stockByName(DATA.stock || []);
+  const stockMap = IP.stockByName(DATA.stock || []), incMap = IP.incomingByName(DATA.stock || []);
   const out = { today, curYm, products: [], fx: cfg.fx || { rate: 0 }, freight: cfg.freight || { items: [] } };
   (cfg.products || []).forEach(p => {
     const codes = IP.codeSet(p), hasCodes = Object.keys(codes).length > 0;
@@ -305,8 +305,10 @@ function compute() {
     c.poTotal = c.pos.reduce((s, x) => s + x.qty, 0);
     c.pl = (DATA.plans && DATA.plans[p.key]) || { fc: {}, rc: {} };
     c.poBy = poBy; c.rcvRaw = c.rcv.byYm;
-    const rcvAll = Object.assign({}, c.rcv.byYm), poBy2 = Object.assign({}, poBy); c.planRcTotal = 0;
-    Object.keys(c.pl.rc).forEach(k => { const ym = +k, q = c.pl.rc[k]; if (ym < curYm) rcvAll[ym] = (rcvAll[ym] || 0) + q; else { poBy2[ym] = (poBy2[ym] || 0) + q; c.planRcTotal += q; } });   // 過去の月の入力＝入荷実績、今月以降＝入荷予定
+    const rcvAll = Object.assign({}, c.rcv.byYm), poBy2 = Object.assign({}, poBy); c.planRcTotal = 0; c.incAll = STATE.loaded.stock ? IP.incomingFor(incMap, c.names) : 0;
+    Object.keys(c.pl.rc).forEach(k => { const ym = +k, q = c.pl.rc[k]; if (ym < curYm) rcvAll[ym] = (rcvAll[ym] || 0) + q; else { poBy2[ym] = (poBy2[ym] || 0) + q; c.planRcTotal += q; } });
+    c.incExtra = Math.max(0, Math.round(c.incAll - c.poTotal - c.planRcTotal));   // 在庫表の入庫予定のうち、発注一覧や入力で説明できない分（時期不明のため今月に入れる）
+    if (c.incExtra) poBy2[curYm] = (poBy2[curYm] || 0) + c.incExtra;   // 過去の月の入力＝入荷実績、今月以降＝入荷予定
     c.tana = (hasCodes && STATE.loaded.tana && DATA.tana) ? IP.tanaByPeriod(DATA.tana.inputs, DATA.tana.books, codes) : [];
     (DATA.confirms || []).filter(x => x.key === p.key && isFinite(x.qty)).forEach(x => {
       const d = new Date(x.at), lab = '確認 ' + d.toLocaleDateString('ja-JP');
@@ -478,7 +480,7 @@ function stockSection(c, solo) {
     <div class="kpi"><div class="v">${fmt(c.stock.value)}</div><div class="l">現在庫（SMILE）</div></div>
     ${c.stockAdj != null ? `<div class="kpi"><div class="v">${fmt(c.stockAdj)}</div><div class="l">実棚補正後（${esc(c.tanaLast.period)}の実棚起点）</div></div>` : ''}
     <div class="kpi"><div class="v">${c.open.usable ? fmt(c.open.total) : '—'}</div><div class="l">注残</div></div>
-    <div class="kpi"><div class="v">${fmt(c.poTotal)}${c.planRcTotal ? `<span style="font-size:13px">＋入力${fmt(c.planRcTotal)}</span>` : ''}</div><div class="l">入荷予定（発注済＋入力）</div></div>
+    <div class="kpi"><div class="v">${fmt(c.poTotal + c.incExtra)}${c.planRcTotal ? `<span style="font-size:13px">＋入力${fmt(c.planRcTotal)}</span>` : ''}</div><div class="l">入荷予定（発注済＋入力）</div></div>
     <div class="kpi"><div class="v">${fmt(c.orderPoint)}</div><div class="l">発注点</div></div>
     <div class="kpi"><div class="v"><span class="badge ${c.status.cls}">${esc(c.status.text)}</span></div><div class="l">判定</div></div></div>`;
   h += `<div class="card"><h2>在庫の推移</h2>${lineChart(labels, [
@@ -492,13 +494,14 @@ function stockSection(c, solo) {
     ${rowOf('　参考：前の年の同じ月の売上', r => r.kind === 'past' ? null : (c.sales[IP.addMonths(r.ym, -12)] != null ? c.sales[IP.addMonths(r.ym, -12)] : null), 'sub')}
     ${rowOf('入荷：SMILEの受入（実績）', r => r.kind === 'future' ? null : (c.rcvRaw[r.ym] || 0), 'sub')}
     ${rowOf('入荷：発注済み（SMILEの発注）', r => r.kind === 'past' ? null : poOf(r), 'sub')}
+    ${rowOf('入荷：在庫表の入庫予定（時期不明→今月）', r => r.kind === 'cur' ? c.incExtra : (r.kind === 'future' ? 0 : null), 'sub')}
     ${inRow('入荷：入力（実績・予定。SMILEにないもの）', 'rc', () => null, r => true)}
     ${rowOf('入荷（合計）', r => r.kind === 'past' ? r.receipt : (r.kind === 'cur' ? r.receipt + r.arrival : r.arrival))}
     ${rowOf('月末在庫', r => r.end, 'cur')}
     ${rowOf('注残（納期の月）', r => r.kind === 'past' ? null : r.orders, 'sub')}
     ${rowOf('注残を引いた在庫', r => r.free)}
     </tbody></table></div>
-    <p class="note">グレーの数は初期値（直近6か月の平均、または設定の計画）です。数字を入れて確定すると保存され、みんなに反映します。空にすると初期値に戻ります。入荷の「入力」は、SMILEの発注・受入に出てこない入荷（パレットレベラー・スプリング・RIDEなど）や、これから入荷する数を入れます。入れた数は、過去の月なら入荷実績、今月以降なら入荷予定として計算し、「発注済み」とは別の行に分けています。${c.p.consume && c.p.consume.length ? '<br>この製品は、本体の出荷・注残に合わせて減ります（' + c.p.consume.map(x => esc((x.label || '') + ' 1台につき' + (x.ratio == null ? 1 : x.ratio) + '本')).join('、') + '）。' : ''}</p></div>`;
+    <p class="note">グレーの数は初期値（直近6か月の平均、または設定の計画）です。数字を入れて確定すると保存され、みんなに反映します。空にすると初期値に戻ります。「在庫表の入庫予定」は、SMILEの有効在庫一覧表にある入庫予定数のうち、発注一覧で説明できない分です（納期が分からないので今月に入れています）。入荷の「入力」は、それでも足りない入荷（パレットレベラー・スプリング・RIDEなど）や、これから入荷する数を入れます。入れた数は、過去の月なら入荷実績、今月以降なら入荷予定として計算し、「発注済み」とは別の行に分けています。${c.p.consume && c.p.consume.length ? '<br>この製品は、本体の出荷・注残に合わせて減ります（' + c.p.consume.map(x => esc((x.label || '') + ' 1台につき' + (x.ratio == null ? 1 : x.ratio) + '本')).join('、') + '）。' : ''}</p></div>`;
   return h;
 }
 function vStock(view) {

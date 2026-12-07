@@ -222,6 +222,15 @@
     });
     return m;
   };
+  IP.incomingByName = function (objs) {   // 有効在庫一覧表の「入庫予定数」（SMILEが持っている入荷予定の合計。時期は分からない）
+    var m = {};
+    objs.forEach(function (o) { var n = IP.nk(o['品目名']); if (n) m[n] = (m[n] || 0) + IP.num(o['入庫予定数']); });
+    return m;
+  };
+  IP.incomingFor = function (incMap, names) {
+    var sum = 0; Object.keys(names).forEach(function (c) { var n = IP.nk(names[c]); if (n in incMap) sum += incMap[n]; });
+    return sum;
+  };
   IP.currentStock = function (stockMap, names) {   // names: {コード:品目名}。見つからなければ null
     var sum = 0, hit = 0, miss = [];
     Object.keys(names).forEach(function (c) {
