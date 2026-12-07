@@ -56,7 +56,9 @@ assert.strictEqual(run(on, 'http://localhost:8794/hanaoka_hub.html').moved, null
 const pages = fs.readdirSync(root).filter((f) => f.endsWith('.html'));
 const missing = pages.filter((f) => {
   const t = fs.readFileSync(path.join(root, f), 'utf8');
-  return f !== 'hikkoshi.html' && !t.includes('hanaoka_auth.js') && !t.includes('site_move.js');
+  // 同じ場所のほかの画面へ飛ぶだけの転送ページ（exchange_rate.html など）は、飛んだ先で移るので対象外
+  const onlyForward = /location\.replace\('[a-z0-9_]+\.html'/.test(t) && !/<script[^>]*src=/.test(t);
+  return f !== 'hikkoshi.html' && !onlyForward && !t.includes('hanaoka_auth.js') && !t.includes('site_move.js');
 });
 assert.deepStrictEqual(missing, [], '移る仕組みを読まない画面がある: ' + missing.join(', '));
 assert.ok(fs.readFileSync(path.join(root, 'fujin', 'FUJIN.html'), 'utf8').includes('../site_move.js'), 'FUJIN が site_move.js を読まない');
