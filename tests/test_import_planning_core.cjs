@@ -161,3 +161,19 @@ assert.equal(IP.driftFlag(900, 990).level, 'big');
 assert.equal(IP.driftFlag(900, null), null);
 
 console.log('OK: import_planning_core');
+// --- オーダーNoのまとめ・出荷日メモ ---
+(function () {
+  const IPx = require('../import_planning_core.js');
+  const eq = (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) { console.error('NG', m, JSON.stringify(a), JSON.stringify(b)); process.exit(1); } };
+  eq(IPx.parseShipMemo('SHIPPING DATE:1.12.2026'), { y: 2026, m: 12, d: 1 }, 'ship1');
+  eq(IPx.parseShipMemo('Shipment date: December 25, 2026'), { y: 2026, m: 12, d: 25 }, 'ship2');
+  eq(IPx.parseShipMemo('shippingdate:1st April,2027'), { y: 2027, m: 4, d: 1 }, 'ship3');
+  eq(IPx.parseShipMemo('SHIPPING DATE:20TH November 20, 2026'), { y: 2026, m: 11, d: 20 }, 'ship4');
+  eq(IPx.parseShipMemo(''), null, 'ship5');
+  const g = IPx.groupOrders([
+    { no: '1', orderNo: 'A-1', product: 'X', qty: 10, due: { y: 2027, m: 1, d: 5 }, status: '発注済' },
+    { no: '2', orderNo: 'A-1', product: 'Y', qty: 5, due: { y: 2027, m: 1, d: 15 }, status: '発注済' },
+    { no: '3', orderNo: '', product: 'Z', qty: 7, due: { y: 2026, m: 11, d: 1 }, status: '入荷済' }]);
+  eq(g.length, 2, 'grp n'); eq(g[0].qty, 15, 'grp qty'); eq(g[0].pos, ['1', '2'], 'grp pos'); eq(g[0].due.d, 5, 'due min'); eq(g[0].dueMax.d, 15, 'due max'); eq(g[1].status, '入荷済', 'st');
+  console.log('OK: orders');
+})();

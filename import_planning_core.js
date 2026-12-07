@@ -32,6 +32,17 @@
     if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
     return { y: y, m: mo, d: d };
   };
+  /* 「SHIPPING DATE:1.12.2026」「Shipment date: December 25, 2026」「shippingdate:1st April,2027」など、書き方がばらばらな出荷日のメモから日付を取る */
+  var MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  IP.parseShipMemo = function (text) {
+    var t = IP.nk(text || '').toLowerCase(), m;
+    if (!t) return null;
+    if ((m = /(\d{1,2})[.\/\-](\d{1,2})[.\/\-](20\d\d)/.exec(t))) { var d1 = +m[1], mo1 = +m[2]; if (mo1 >= 1 && mo1 <= 12 && d1 >= 1 && d1 <= 31) return { y: +m[3], m: mo1, d: d1 }; }
+    var ym = /(20\d\d)/.exec(t), mm = /(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*/.exec(t);
+    if (!ym || !mm) return null;
+    var rest = t.replace(ym[1], ' '), dm = /(\d{1,2})/.exec(rest);
+    return { y: +ym[1], m: MON[mm[1]], d: dm ? +dm[1] : 1 };
+  };
   IP.ymOf = function (dt) { return dt ? dt.y * 100 + dt.m : 0; };
   IP.addMonths = function (ym, n) {
     var y = Math.floor(ym / 100), m = ym % 100 - 1 + n;
@@ -185,7 +196,7 @@
       var amt = IP.num(IP.pick(o, '発注金額', '発注額', '金額')) || qty * IP.num(IP.pick(o, '発注単価', '単価'));
       out.push({
         amount: amt, no: IP.pick(o, '発注番号'), orderDate: IP.parseDate(IP.pick(o, '発注日')), ship: IP.parseDate(IP.pick(o, '入出荷予定日')),
-        due: due, item: code, name: IP.pick(o, '品目名1', '商品名1'), qty: qty, supplier: IP.pick(o, '仕入先略称', '仕入先名略称'), status: 'open'
+        due: due, item: code, name: IP.pick(o, '品目名1', '商品名1'), qty: qty, supplier: IP.pick(o, '仕入先略称', '仕入先名略称'), orderNo: IP.pick(o, '備考'), memo: IP.pick(o, 'メモ１'), status: 'open'
       });
     }
     out.sort(function (a, b) { return IP.daysBetween(b.due, a.due); });
@@ -325,6 +336,24 @@
   IP.margin = function (cost, minPrice) { return (cost == null || !minPrice) ? null : 1 - cost / minPrice; };
 
   /* ---------- 発注状況（発注済み未入荷＋最近の入荷） ---------- */
+  /* 発注状況：オーダーNo（SMILE発注の「備考」）ごとに1行にまとめる。オーダーNoがない行（入荷済みなど）は発注番号ごと */
+  IP.groupOrders = function (lines) {
+    var map = {}, out = [];
+    lines.forEach(function (x) {
+      var k = x.orderNo ? 'O' + x.orderNo : 'P' + (x.no || out.length + '_' + Math.random());
+      var g = map[k];
+      if (!g) { g = map[k] = { orderNo: x.orderNo || '', pos: [], orderDate: x.orderDate || null, ship: x.ship || null, due: x.due, dueMax: x.due, items: [], qty: 0, st: {}, supplier: x.supplier || '' }; out.push(g); }
+      if (x.no && g.pos.indexOf(x.no) < 0) g.pos.push(x.no);
+      if (!g.orderDate && x.orderDate) g.orderDate = x.orderDate;
+      if (!g.ship && x.ship) g.ship = x.ship;
+      if (x.due && (!g.due || IP.daysBetween(x.due, g.due) > 0)) g.due = x.due;
+      if (x.due && (!g.dueMax || IP.daysBetween(g.dueMax, x.due) > 0)) g.dueMax = x.due;
+      g.items.push({ product: x.product, qty: x.qty });
+      g.qty += x.qty; g.st[x.status] = 1;
+    });
+    out.forEach(function (g) { g.status = g.st['遅れ'] ? '遅れ' : (g.st['発注済'] ? '発注済' : '入荷済'); });
+    return out;
+  };
   IP.orderStatusLines = function (open, received, today, receivedDays) {
     var lines = open.map(function (x) { return x; });
     (received || []).forEach(function (x) {
