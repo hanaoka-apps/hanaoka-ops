@@ -136,6 +136,7 @@
   .rule{font-size:13px;margin:2px 0 6px;color:var(--txt)}
   .scrollbar{display:flex;gap:8px;align-items:center;margin:8px 0 0} .scrollbar input[type=range]{flex:1}
   .kg td.sel{outline:2px solid var(--navy);outline-offset:-2px;background:#e3e8ff!important}
+  #planNote{position:fixed;left:50%;bottom:62px;transform:translateX(-50%);max-width:min(680px,92vw);background:#fff7e6;color:#7a4a00;border:1px solid #f0c36d;border-radius:10px;padding:10px 16px;font-size:14px;z-index:55;box-shadow:0 4px 14px rgba(0,0,0,.18);display:none;line-height:1.5}
   #selSum{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:var(--navy);color:#fff;border-radius:10px;padding:8px 16px;font-size:14px;z-index:50;box-shadow:0 4px 14px rgba(0,0,0,.25);display:none}
   .ck{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px} .ck th,.ck td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left} .ck th{font-size:12px;color:var(--sub);background:var(--bg)}
   .ck td.ng{color:var(--red-ink);font-weight:700} .ck td.okc{color:var(--green-ink)} .ck .clk{cursor:pointer;text-decoration:underline dotted}
@@ -272,7 +273,7 @@
   <div class="facrow" id="facRow" hidden><span class="nav-step">2</span><span class="lbl">工場を選んでください</span>
     <span id="facSeg"><button data-f="1" aria-pressed="true"><svg class="ficon" viewBox="0 0 48 40" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><rect x="12" y="4" width="14" height="9" rx="1.5"/><rect x="9" y="17" width="20" height="10" rx="1.5"/><path d="M3 31h33l6-24"/><circle cx="10" cy="36" r="2.6"/><circle cx="30" cy="36" r="2.6"/></g></svg><b>第一工場</b></button><button data-f="3" aria-pressed="false"><svg class="ficon" viewBox="0 0 48 40" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h30"/><path d="M8 10l24 19M32 10L8 29"/><path d="M3 31h33l6-24"/><circle cx="10" cy="36" r="2.6"/><circle cx="30" cy="36" r="2.6"/></g></svg><b>第三工場</b></button></span></div>
   <div id="msg"></div>
-  <div id="selSum"></div>
+  <div id="planNote" role="status"></div><div id="selSum"></div>
   <button id="floatSave" data-save title="入れた計画・実績を保存する">💾 保存する</button>
   <main id="main">
     <section id="tab-answer">
@@ -1420,6 +1421,20 @@ function reAuto(ri, da) {
     const td = tdOf(k); if (td) { td.classList.toggle('rec', !!rc); td.classList.toggle('chg', k in S.edits); if (!td.querySelector('input')) td.textContent = total; }
   });
 }
+/* 先行の調整・遅れの挽回がもう足りているのに、さらに計画を動かしたときの知らせ（2026/12/7 花岡専務）。
+   plain＝調整・挽回として数えなかった分（ただの計画の増減）。月の計画がその分だけ変わる */
+let planNoteT = null;
+function planNote(ri, di, plain) {
+  const box = $('planNote'); if (!box) return;
+  const r = S.FR.kanri.rows[ri], c = kcalc(ri), m = S.FR.kanri.dates[di].getMonth() + 1;
+  let msg = '';
+  if (plain < 0 && c.delay > 0) msg = `<b>${esc(r.item)} ${esc(r.proc)}</b>：先行 ${fmt(c.delay)} の調整はもう足りています。いま減らした <b>${fmt(-plain)}</b> は調整ではなく、<b>${m}月の計画を ${fmt(-plain)} 減らす</b>ことになります。先行の調整のつもりなら、二重に減らしています。`;
+  else if (plain > 0 && c.delay < 0) msg = `<b>${esc(r.item)} ${esc(r.proc)}</b>：遅れ ${fmt(-c.delay)} の挽回はもう足りています。いま増やした <b>${fmt(plain)}</b> は挽回ではなく、<b>${m}月の計画を ${fmt(plain)} 増やす</b>ことになります。挽回のつもりなら、二重に増やしています。`;
+  clearTimeout(planNoteT);
+  if (!msg) { box.style.display = 'none'; return; }
+  box.innerHTML = msg; box.style.display = 'block';
+  planNoteT = setTimeout(() => { box.style.display = 'none'; }, 10000);
+}
 function onEdit(e) {
   if (e.target.dataset && e.target.dataset.cap != null) return onCap(e.target);
   const inp = e.target.closest('input[data-k]'); if (!inp || inp.readOnly) return;
@@ -1436,6 +1451,7 @@ function onEdit(e) {
     if ((v || (v === null && ot)) && !/[+\-ー−–]/.test(raw) && K_isFuture(+di)) {
       if (!v) v = { total: 0, rec: null };
       v = { total: v.total, rec: autoRec(+ri, +di, v.total, ot, orc), auto: { ot: ot, orc: orc } };
+      planNote(+ri, +di, v.total - (ot || 0) - ((v.rec || 0) - (orc || 0)));
     }
     /* 挽回分はそのマスの計画より多くできない（例 計画 0 なのに挽回 69 になっていた。12/7 点検で見つけた） */
     if (v && v.rec > 0 && v.rec > (v.total || 0)) v = { total: v.total, rec: v.total > 0 ? v.total : null };
