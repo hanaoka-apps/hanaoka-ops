@@ -624,6 +624,37 @@
     });
   }
 
+  /* ---------- 中長期販売計画（Excel のタブ）から、月ごとの生産台数を読む ----------
+     いちばん右の「▼○/○更新 工場回答」の表：「4月生産」の段の下に 会社名・機種・台数・備考。過ぎた月の分は実績（工場の回答）。
+     返すもの：{ title, items: [{ ym: '202604', co, model, q, note }] } */
+  function parseLongPlan(cells, fy) {
+    var dec = function (a) { var m = /^([A-Z]+)(\d+)$/.exec(a); if (!m) return null; var c = 0; for (var i = 0; i < m[1].length; i++) c = c * 26 + m[1].charCodeAt(i) - 64; return { c: c - 1, r: +m[2] }; };
+    var enc = function (c) { var s = ''; c++; while (c > 0) { var k = (c - 1) % 26; s = String.fromCharCode(65 + k) + s; c = Math.floor((c - 1) / 26); } return s; };
+    var g = function (c, r) { var x = cells[enc(c) + r]; return x ? String(x.t == null ? '' : x.t).trim() : ''; };
+    var best = null;
+    Object.keys(cells).forEach(function (a) { if (!/更新/.test(cells[a].t)) return; var p = dec(a); if (p && (!best || p.c > best.c)) best = { c: p.c, r: p.r, t: String(cells[a].t).trim() }; });
+    if (!best) return { title: '', items: [] };
+    var out = [], ym = null, maxR = 0;
+    Object.keys(cells).forEach(function (a) { var p = dec(a); if (p && p.r > maxR) maxR = p.r; });
+    for (var r = best.r + 1; r <= maxR; r++) {
+      var h = g(best.c, r).normalize('NFKC'), m = /^(\d{1,2})月生産/.exec(h);
+      if (m) { var mm = +m[1]; ym = String(mm >= 4 ? fy : fy + 1) + ('0' + mm).slice(-2); continue; }
+      if (/年度|以降/.test(h)) { ym = null; continue; }
+      if (!ym) continue;
+      var co = g(best.c + 1, r), model = g(best.c + 2, r), q = Number(String(g(best.c + 3, r)).replace(/,/g, ''));
+      if (!co || !model || model === '合計' || !(q > 0)) continue;
+      out.push({ ym: ym, co: co, model: model, q: q, note: g(best.c + 4, r) });
+    }
+    return { title: best.t, items: out };
+  }
+  var LONG_CO = { 'KAAS': '国際興業', '西鉄': '西鉄AIR', '日新電装': '日新電送' };
+  var LONG_MODEL = { 'DLE': 'DLE2', 'HDLC-R': 'HDLCR' };
+  /* 中長期と案件マスタをつなぐ印（会社名｜機種。メッキ・フルメッキの括弧は見ない） */
+  function longKey(co, model) {
+    var c = nfk(LONG_CO[String(co).trim()] || co);
+    var m = String(model || '').normalize('NFKC').replace(/\((フル)?メッキ\)|（(フル)?メッキ）|(フル)?メッキ$/g, '').replace(/\s/g, '').toUpperCase();
+    return c + '|' + (LONG_MODEL[m] || m);
+  }
   /* ---------- 売上（SMILE の売上明細出力.csv）を案件ごとに：台数と金額 ----------
      「台」の行だけ。得意先社名・品目コード・年月度ごとに足しておき、案件（会社名・機種）にひも付けて出す。
      ひも付けは、会社名 → 得意先社名、機種 → 品目コード（下の表）。合わないときは案件ごとに直せる（salesMap） */
@@ -882,7 +913,7 @@
     return { dates: dates, off: off, rows: rows, ate: { dates: dates, people: people } };
   }
 
-  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, sortByModel: sortByModel, modelKey: modelKey, parseCalendarPdf: parseCalendarPdf, parseCalendarCsv: parseCalendarCsv, salesAggregate: salesAggregate, salesOf: salesOf, salesRule: salesRule, cumActs: cumActs,
+  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, sortByModel: sortByModel, modelKey: modelKey, parseCalendarPdf: parseCalendarPdf, parseCalendarCsv: parseCalendarCsv, salesAggregate: salesAggregate, parseLongPlan: parseLongPlan, longKey: longKey, salesOf: salesOf, salesRule: salesRule, cumActs: cumActs,
            norm: norm, num: num, day0: day0, addDays: addDays, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, fromSheetJS: fromSheetJS,
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,

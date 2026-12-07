@@ -218,7 +218,8 @@ function syncTabs(prevJs) {
   return { kind: 'gse_tabs', version: 1, sheets, edited: outE, xlAt: S.xlMeta && S.xlMeta.lastModifiedDateTime || null, log: (prevJs && prevJs.log || []).slice(-3000) };
 }
 function curTabs() { return S.src === 'html' ? (S.tj && S.tj.js) : { sheets: tabsFromWb() }; }
-function renderTabs() {
+function renderTabs() { renderTabs0(); if (TG.a) tgPaint(); }
+function renderTabs0() {
   const box = $('tbBody'), js = curTabs(), name = S.tbName || '案件マスタ';
   $('tbFy').hidden = name !== '案件サマリ';
   $('tbLegend').hidden = name === '案件サマリ' || name === '工程一覧';
@@ -293,15 +294,17 @@ const FORM_VIEW = {
       mon.push([man, d ? (d.getMonth() + 1) + '月' : man, show]);
     }
     const hd = l => l.map(c => `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('');
+    /* ひも付け・月目標はふだん隠す（Excel の計算に使う欄。売上の月目標は「2026年度計画」と同じ数）。チェックで出す */
+    const more = !!S.amMore; if (!more) { LINK.length = 0; mon.length = 0; }
     const cg = '<colgroup>' + [...IN, ...CALC, ...LINK].map(c => `<col style="width:${c[2]}px">`).join('') + mon.map(() => '<col style="width:46px">').join('') + '</colgroup>';
     const tw = [...IN, ...CALC, ...LINK].reduce((s, c) => s + c[2], 0) + mon.length * 46;
-    let h = `<table class="kg xt tb mf" style="width:${tw}px">${cg}<thead><tr><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g mfC" colspan="${CALC.length}">計算</th><th class="g" colspan="${LINK.length}">管理表・販売計画とのひも付け</th><th class="g mfM" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th></tr>
+    let h = `<table class="kg xt tb mf" style="width:${tw}px">${cg}<thead><tr><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g mfC" colspan="${CALC.length}">計算</th>${more ? '<th class="g" colspan="3">管理表・販売計画とのひも付け</th><th class="g mfM" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th>' : ''}</tr>
       <tr>${hd(IN)}${hd(CALC)}${hd(LINK)}${mon.map(m => `<th style="min-width:44px">${m[1]}</th>`).join('')}</tr></thead><tbody>`;
     for (let r = 5; r <= last; r++) {
       h += '<tr>' + IN.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + CALC.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + LINK.map(c => fCell(name, sh, js, c[0] + r, edit)).join('');
-      h += mon.map(m => { const man = sh.cells[m[0] + r]; return fCell(name, sh, js, m[0] + r, edit, { num: 1, show: m[2] + r, cls: man && man.t !== '' ? 'man' : 'auto', tip: man && man.t !== '' ? '手で入れた月目標（空にすると販売計画の台数）' : '販売計画の台数（ダブルクリックで手入力）' }); }).join('') + '</tr>';
+      h += mon.map(m => { const man = sh.cells[m[0] + r]; return fCell(name, sh, js, m[0] + r, edit, { num: 1, show: m[2] + r, cls: man && man.t !== '' ? 'man' : 'auto', tip: man && man.t !== '' ? '手で入れた月目標（空にすると販売計画の台数）' : '販売計画の台数（選んで打つと手入力）' }); }).join('') + '</tr>';
     }
-    return h + '</tbody></table><div class="sub" style="padding:8px 4px">下の空いている行に入れると、案件が増えます。「💾 マスタを保存」で確定。</div>';
+    return `<div class="mfBar"><label><input type="checkbox" id="amMore"${more ? ' checked' : ''}> 管理表・販売計画とのひも付けと月目標も出す</label><span class="sub">ふだんは隠しています（計算に使う欄）</span></div>` + h + '</tbody></table><div class="sub" style="padding:8px 4px">下の空いている行に入れると、案件が増えます。「💾 マスタを保存」で確定。</div>';
   },
   /* 〇〇 2026年度（営業の販売計画）：上に予算のまとめ、下に客先・製品ごとの月の台数。金額の列は「金額も出す」で */
   '〇〇 2026年度'(sh, js, edit, name) {
@@ -322,7 +325,7 @@ const FORM_VIEW = {
     let top = '<table class="kg xt tb mf" style="width:420px;margin-bottom:12px"><colgroup><col style="width:220px"><col style="width:200px"></colgroup><tbody>';
     for (let r = 4; r <= 15; r++) if (tx('A' + r) || tx('B' + r)) top += `<tr><td class="${r === 4 ? 'mfH' : ''}">${esc(tx('A' + r).replace(/\s+/g, ' '))}</td>${fCell(name, sh, js, 'B' + r, edit, { num: 1 })}</tr>`;
     top += '</tbody></table>';
-    let h = `<div class="mfBar"><label><input type="checkbox" id="mfMoney"${money ? ' checked' : ''}> 月ごとの金額も出す</label><span class="sub">台数の白いマスをダブルクリックで入れる。金額・計は計算。</span></div>${top}
+    let h = `<div class="mfBar"><label><input type="checkbox" id="mfMoney"${money ? ' checked' : ''}> 月ごとの金額も出す</label><span class="sub">台数の白いマスを選んで打つ（管理表と同じ操作）。金額・計は計算。</span></div>${top}
       <table class="kg xt tb mf" style="width:${tw}px"><colgroup>${cg}</colgroup><thead><tr><th class="g" colspan="${BASE.length}">客先・製品</th>${shown.map(g => `<th class="g ${g.sum ? 'mfC' : 'mfM'}" colspan="${colsOf(g).length}">${esc(g.lb)}</th>`).join('')}</tr>
       <tr>${BASE.map(c => `<th>${c[1]}</th>`).join('')}${shown.map(g => colsOf(g).map(x => `<th>${x[0] === 'q' ? '台数' : '金額'}</th>`).join('')).join('')}</tr></thead><tbody>`;
     for (let r = 20; r <= Math.min(last + 3, R.e.r + 1); r++) {
@@ -363,24 +366,103 @@ document.addEventListener('click', e => {
   if (!v.trim()) delete K.salesMap[key]; else { const p = v.split('/'); K.salesMap[key] = { cust: (p[0] || '').trim(), code: (p[1] || '').trim() }; }
   S.rowEdits['sales:' + key] = '売上のひも付け'; updTrial(); renderTabs();
 });
-document.addEventListener('dblclick', e => {
-  const td = e.target.closest('#tbBody td.ed'); if (!td || td.querySelector('input')) return;
-  const name = S.tbName || '案件マスタ', a = td.dataset.a, sh = S.tj.js.sheets[name], cur = sh.cells[a] ? sh.cells[a].t : '';
-  const inp = document.createElement('input'); inp.value = cur; td.textContent = ''; td.appendChild(inp); inp.focus(); inp.select();
-  const done = ok => {
-    if (!inp.isConnected) return;
-    const v = inp.value;
-    if (ok && v !== cur) {
-      const key = name + '!' + a;
-      if (!(key in S.tbOrig)) S.tbOrig[key] = cur;
-      if (v === '') delete sh.cells[a]; else { const n = Number(v.replace(/,/g, '')); sh.cells[a] = v.trim() !== '' && isFinite(n) ? { t: v, v: n } : { t: v }; }
-      S.tcalc = null;
-      if (v === S.tbOrig[key]) delete S.tbEdits[key]; else S.tbEdits[key] = { from: S.tbOrig[key], to: v };
-    }
-    renderTabs();
+/* ---------- マスタの表を Excel のように（管理表と同じ使い勝手）：押して選ぶ・なぞって範囲・Ctrl で離れたマスも・
+   矢印で動く・そのまま打てば入力・Enter で下へ・Tab で右へ・Delete で消す・Ctrl+C／Ctrl+V・選んだマスの合計は下の真ん中 ---------- */
+const TG = { a: null, b: null, ranges: [], drag: false };
+function tgTables() { return [...document.querySelectorAll('#tbBody table')]; }
+function tgCell(p) { const tb = tgTables()[p.t], tr = tb && tb.tBodies[0] && tb.tBodies[0].rows[p.r]; return tr ? tr.cells[p.c] : null; }
+function tgPos(td) { const tr = td.parentElement, tb = td.closest('table'); if (!tr || !tb || !tb.tBodies[0] || tr.parentElement !== tb.tBodies[0]) return null; return { t: tgTables().indexOf(tb), r: tr.sectionRowIndex, c: td.cellIndex }; }
+function tgCells() {
+  const out = [], seen = new Set();
+  const add = (a, b) => { if (!a || !b || a.t !== b.t) return; for (let r = Math.min(a.r, b.r); r <= Math.max(a.r, b.r); r++) for (let c = Math.min(a.c, b.c); c <= Math.max(a.c, b.c); c++) { const k = a.t + ':' + r + ':' + c; if (seen.has(k)) continue; seen.add(k); const td = tgCell({ t: a.t, r, c }); if (td && td.dataset.a) out.push(td); } };
+  TG.ranges.forEach(x => add(x.a, x.b)); add(TG.a, TG.b || TG.a);
+  return out;
+}
+function tgPaint() {
+  document.querySelectorAll('#tbBody td.tsel,#tbBody td.trg').forEach(x => x.classList.remove('tsel', 'trg'));
+  const cs = tgCells(); cs.forEach(td => td.classList.add('trg'));
+  const a = TG.a && tgCell(TG.a); if (a) a.classList.add('tsel');
+  const el = $('sumPill'); if (!el || S.tab !== 'tabs') return;
+  if (cs.length < 2) { el.hidden = true; return; }
+  let sum = 0, n = 0; cs.forEach(td => { const v = Number(String(td.textContent).replace(/[,円万]/g, '')); if (td.textContent.trim() !== '' && isFinite(v)) { sum += v; n++; } });
+  el.innerHTML = `<span>${cs.length}マス</span><span>合計 <b>${fmt(Math.round(sum * 100) / 100)}</b></span><span class="pc">数のマス ${n}</span><button data-tgx title="選ぶのをやめる">×</button>`;
+  el.hidden = false;
+}
+function tgSelect(p, keep) { TG.a = p; TG.b = null; if (!keep) TG.ranges = []; tgPaint(); const td = tgCell(p); if (td) td.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+function tgSheet() { return S.tbName || '案件マスタ'; }
+function tgCanEdit(td) { return td && td.classList.contains('ed') && S.src === 'html' && S.tj && !S.sample; }
+/* マスに値を入れる（Excel の表のマスと同じところに書く。保存は「マスタを保存」） */
+function tgSet(a, v, name0) {
+  const name = name0 || tgSheet(), sh = S.tj.js.sheets[name], cur = sh.cells[a] ? sh.cells[a].t : '', key = name + '!' + a;
+  if (v === cur) return;
+  if (!(key in S.tbOrig)) S.tbOrig[key] = cur;
+  if (v === '') delete sh.cells[a]; else { const n = Number(String(v).replace(/,/g, '')); sh.cells[a] = String(v).trim() !== '' && isFinite(n) ? { t: v, v: n } : { t: v }; }
+  S.tcalc = null;
+  if (v === S.tbOrig[key]) delete S.tbEdits[key]; else S.tbEdits[key] = { from: S.tbOrig[key], to: v };
+}
+function tgEdit(td, init) {
+  if (!tgCanEdit(td) || td.querySelector('input')) { if (!tgCanEdit(td) && td) flash(S.src !== 'html' ? '入れるときは「HTML で入れる」に切り替えます' : '灰色のマスは計算で出る欄なので入れられません'); return; }
+  const a = td.dataset.a, sh = S.tj.js.sheets[tgSheet()], cur = sh.cells[a] ? sh.cells[a].t : '';
+  const inp = document.createElement('input'); inp.value = init != null ? init : cur; td.textContent = ''; td.appendChild(inp); inp.focus();
+  if (init == null) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
+  const done = (ok, move) => {
+    if (!inp.isConnected) return; inp.onblur = null;
+    if (ok) tgSet(a, inp.value);
+    const p = TG.a; renderTabs(); updTrial && updTrial();
+    if (p) tgSelect(move ? { t: p.t, r: Math.max(0, p.r + move[0]), c: Math.max(0, p.c + move[1]) } : p);
   };
-  inp.onkeydown = ev => { if (ev.key === 'Enter') done(true); else if (ev.key === 'Escape') done(false); };
+  inp.onkeydown = ev => {
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.key === 'Enter') { ev.preventDefault(); done(true, [ev.shiftKey ? -1 : 1, 0]); }
+    else if (ev.key === 'Tab') { ev.preventDefault(); done(true, [0, ev.shiftKey ? -1 : 1]); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); done(false); }
+    ev.stopPropagation();
+  };
   inp.onblur = () => done(true);
+}
+document.addEventListener('mousedown', e => {
+  const td = e.target.closest && e.target.closest('#tbBody td[data-a]'); if (!td || td.querySelector('input')) return;
+  const p = tgPos(td); if (!p) return;
+  if (e.shiftKey && TG.a) { TG.b = p; tgPaint(); }
+  else if ((e.ctrlKey || e.metaKey) && TG.a) { TG.ranges.push({ a: TG.a, b: TG.b || TG.a }); TG.a = p; TG.b = null; tgPaint(); TG.drag = true; }
+  else { tgSelect(p); TG.drag = true; }
+  e.preventDefault();
+});
+document.addEventListener('mouseover', e => {
+  if (!TG.drag) return; const td = e.target.closest && e.target.closest('#tbBody td[data-a]'); if (!td) return;
+  const p = tgPos(td); if (p && TG.a && p.t === TG.a.t) { TG.b = p; tgPaint(); }
+});
+document.addEventListener('mouseup', () => { TG.drag = false; });
+document.addEventListener('dblclick', e => { const td = e.target.closest && e.target.closest('#tbBody td[data-a]'); if (td) tgEdit(td, null); });
+document.addEventListener('click', e => { if (e.target.closest('[data-tgx]')) { TG.a = null; TG.b = null; TG.ranges = []; tgPaint(); } });
+document.addEventListener('keydown', e => {
+  if (S.tab !== 'tabs' || !TG.a || e.isComposing) return;
+  if (e.target.closest && e.target.closest('input,select,textarea')) return;
+  const mv = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Enter: [1, 0], Tab: [0, 1] }[e.key];
+  if (mv) {
+    e.preventDefault(); const d = (e.key === 'Enter' || e.key === 'Tab') && e.shiftKey ? [-mv[0], -mv[1]] : mv;
+    if (e.shiftKey && e.key.startsWith('Arrow')) { const b = TG.b || TG.a; const nb = { t: b.t, r: Math.max(0, b.r + d[0]), c: Math.max(0, b.c + d[1]) }; if (tgCell(nb)) { TG.b = nb; tgPaint(); } return; }
+    const n = { t: TG.a.t, r: Math.max(0, TG.a.r + d[0]), c: Math.max(0, TG.a.c + d[1]) }; if (tgCell(n)) tgSelect(n); return;
+  }
+  if (e.key === 'F2') { e.preventDefault(); tgEdit(tgCell(TG.a), null); return; }
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    e.preventDefault(); const cs = tgCells().filter(tgCanEdit); if (!cs.length) return;
+    cs.forEach(td => tgSet(td.dataset.a, '')); const p = TG.a; renderTabs(); tgSelect(p, true); return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
+    const cs = tgCells(); if (!cs.length) return; e.preventDefault();
+    const rows = {}; cs.forEach(td => { const p = tgPos(td); (rows[p.r] = rows[p.r] || []).push([p.c, td.textContent.trim()]); });
+    const txt = Object.keys(rows).sort((x, y) => x - y).map(r => rows[r].sort((x, y) => x[0] - y[0]).map(x => x[1]).join('\t')).join('\n');
+    navigator.clipboard && navigator.clipboard.writeText(txt); flash('コピーしました'); return;
+  }
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) { e.preventDefault(); tgEdit(tgCell(TG.a), e.key); }
+});
+document.addEventListener('paste', e => {
+  if (S.tab !== 'tabs' || !TG.a || (e.target.closest && e.target.closest('input,textarea'))) return;
+  const txt = (e.clipboardData || window.clipboardData).getData('text'); if (!txt) return; e.preventDefault();
+  const lines = txt.replace(/\r/g, '').replace(/\n$/, '').split('\n'); let n = 0;
+  lines.forEach((l, i) => l.split('\t').forEach((v, k) => { const td = tgCell({ t: TG.a.t, r: TG.a.r + i, c: TG.a.c + k }); if (tgCanEdit(td)) { tgSet(td.dataset.a, v); n++; } }));
+  const p = TG.a; renderTabs(); tgSelect(p, true); flash(`${n}マスに貼り付けました（灰色のマスは飛ばします）`);
 });
 async function saveTabs() {
   const keys = Object.keys(S.tbEdits); if (!keys.length || !S.tj) return;
@@ -438,7 +520,7 @@ function renderHelp() {
 <li>なぞって（または Shift＋矢印で）範囲を選ぶと、下に計画・実績の合計が出る。範囲を選んで Delete で一括で消せる。</li>
 <li>「◀ 1週」「今日へ」「1週 ▶」で横に動く。表の右下をドラッグすると縦に大きくできる（大きさは覚えます）。</li>
 <li>休みの日は灰色。土曜出勤のときもマスに入れられます。本番では、土日・祝日・会社の予定表の「休日」が休み、予定表の「土曜出社日」は稼働日。工場だけの休み・出勤は日付の見出しをダブルクリックで切り替え。</li>
-<li>Excel にない機種・工程は「＋ 工程を足す」。会社名〜状態をダブルクリックで直す（「終了」にすると表・印刷・候補から外れる）。</li>
+<li>Excel にない機種・工程は、行の左にマウスを置くと出る「＋」で、その場所に足す。会社名〜工程をダブルクリックで直す。状態は押すと選べる（「終了」にすると表・印刷・候補から外れる）。計画マスの 👤 は担当がまだ入っていない日（押すと担当パネル）。</li>
 </ul>
 <h3>■ 当て込み</h3>
 <ul>
@@ -455,7 +537,7 @@ function renderHelp() {
 </ul>
 <h3>■ マスタ・営業</h3>
 <ul>
-<li>人員・案件マスタ・工程一覧・中長期販売計画・〇〇 2026年度 は、Excel と同じ形の表で入れられます（ダブルクリック）。灰色の欄は計算で出る欄（今は Excel の計算結果を表示）。</li>
+<li>人員・案件マスタ・工程一覧・中長期販売計画・〇〇 2026年度 は、Excel と同じ形の表で、管理表と同じ操作で入れられます（選んで打つ・Enter・Tab・矢印・コピー貼り付け）。灰色の欄は計算で出る欄（今は Excel の計算結果を表示）。</li>
 <li>新しい機種は、先に案件マスタに入れてから管理表へ。</li>
 </ul>
 <h3>■ 試行中（Excel と両方使う間）</h3>
@@ -708,7 +790,7 @@ function afterAsg() {
   if (a) { redrawRow(a.ri); openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`) || document.body); if (msg) { S.asgMsg = msg; const b = $('asgPop').querySelector('.asgNow'); if (b) b.insertAdjacentHTML('afterend', `<div class="asgMsg">${esc(msg)}（保存で確定）</div>`); } }
   updTrial(); paintSel(); markHits();
 }
-document.addEventListener('change', e => { if (e.target.id === 'mfMoney') { S.mfMoney = e.target.checked; renderTabs(); } });
+document.addEventListener('change', e => { if (e.target.id === 'mfMoney') { S.mfMoney = e.target.checked; renderTabs(); } if (e.target.id === 'amMore') { S.amMore = e.target.checked; TG.a = null; renderTabs(); } });
 document.addEventListener('change', e => { const c = e.target.closest('#asgPop [data-asgp]'); if (c) asgToggle(+c.dataset.asgp, c.checked); });
 /* 前日と同じ人：前の稼働日にこの工程に入っていた人を、この日にも入れる */
 function asgPrev() {
@@ -783,7 +865,20 @@ function openRowEdit(ri) {
     <div class="sub">「終了」にすると、管理表・印刷・当て込みの候補から外れます（行は消えません）。</div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px"><button class="btn ghost" data-rd="cancel">やめる</button><button class="btn" data-rd="ok">${r ? '直す' : '足す'}</button></div></div>`;
   box.hidden = false; S.rdRi = ri; S.rdAnk = ank;
-  if (!r) { const fill = () => fillPos(ank[+$('rdAnken').value]); $('rdAnken').onchange = fill; fill(); }
+  if (!r) {
+    const fill = () => fillPos(ank[+$('rdAnken').value]); $('rdAnken').onchange = fill;
+    /* 行の左の ＋ から開いたとき：その行の案件・その行の上を選んでおく */
+    const at = S.insAt; S.insAt = null;
+    if (at != null) {
+      const x = K.rows[at], ai = ank.findIndex(a => a.co === x.co && a.model === x.model && (a.spec || '') === (x.spec || ''));
+      const ai2 = ai >= 0 ? ai : ank.findIndex(a => a.co === x.co && a.model === x.model);
+      if (ai2 >= 0) $('rdAnken').value = String(ai2);
+      fill();
+      const grp = rdGroup(ank[+$('rdAnken').value]), k = grp.indexOf(at);
+      if (k === 0) $('rdPos').value = 'first'; else if (k > 0) $('rdPos').value = String(grp[k - 1]);
+      $('rdHan').value = x.han || $('rdHan').value;
+    } else fill();
+  }
 }
 /* 足す工程を入れる場所：その機種の今の工程の並びから選ぶ */
 function rdGroup(a) {
@@ -875,11 +970,31 @@ function hopeOf(g) {
   }
   return null;
 }
+/* 中長期販売計画（いちばん右の「更新 工場回答」の表）を 案件の印 → { 'YYYYMM': 台数 } にまとめる */
+function longPlanOf(fy) {
+  const sh = S.tj && S.tj.js.sheets['中長期販売計画']; if (!sh) return null;
+  const lp = G.parseLongPlan(sh.cells, fy), by = {};
+  lp.items.forEach(x => { const k = G.longKey(x.co, x.model); const o = by[k] || (by[k] = { co: x.co, model: x.model, ym: {}, tot: 0 }); o.ym[x.ym] = (o.ym[x.ym] || 0) + x.q; o.tot += x.q; });
+  return { title: lp.title, by };
+}
+/* 案件マスタ（5〜104 行、A 会社名・B 機種）に入っている案件の印 */
+function masterKeys() {
+  const sh = S.tj && S.tj.js.sheets['案件マスタ'], ks = new Set(); if (!sh) return ks;
+  for (let r = 5; r <= 104; r++) { const a = sh.cells['A' + r], b = sh.cells['B' + r]; if (a && b && String(a.t).trim()) ks.add(G.longKey(a.t, b.t)); }
+  return ks;
+}
+function addToMaster(co, model) {
+  const sh = S.tj && S.tj.js.sheets['案件マスタ']; if (!sh) return flash('案件マスタがまだありません');
+  if (S.src !== 'html' || S.sample) return flash('入れるときは「HTML で入れる」に切り替えます');
+  for (let r = 5; r <= 104; r++) { if (!sh.cells['A' + r] && !sh.cells['B' + r]) { tgSet('A' + r, co, '案件マスタ'); tgSet('B' + r, model, '案件マスタ'); renderTabs(); updTrial && updTrial(); flash(`案件マスタの ${r} 行目に「${co} ${model}」を足しました（まだ保存していません）`); return; } }
+  flash('案件マスタに空いている行がありません');
+}
+document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-lpadd]'); if (!b) return; const [co, model] = JSON.parse(b.dataset.lpadd); addToMaster(co, model); });
 function renderAnkenSum() {
   const K = S.K || S.xl, box = $('tbBody'); if (!K) { box.innerHTML = ''; return; }
   const t = S.today, fy0 = t.getMonth() >= 3 ? t.getFullYear() : t.getFullYear() - 1;
   if (!$('tbFy').options.length) $('tbFy').innerHTML = [fy0 - 1, fy0, fy0 + 1].map(y => `<option value="${y}"${y === fy0 ? ' selected' : ''}>${y}年度（${y}/4〜${y + 1}/3）</option>`).join('');
-  const fy = +$('tbFy').value, list = G.ankenSummary(K, fy, S.today, hopeOf), mons = []; for (let i = 0; i < 12; i++) mons.push(((3 + i) % 12) + 1);
+  const fy = +$('tbFy').value, list = G.ankenSummary(K, fy, S.today, hopeOf), LP = longPlanOf(fy), lpUsed = new Set(), nowYm = String(t.getFullYear()) + String(t.getMonth() + 1).padStart(2, '0'), mons = []; for (let i = 0; i < 12; i++) mons.push(((3 + i) % 12) + 1);
   const ds = d => d ? `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}` : '';
   const n0 = x => x ? fmt(x) : '';
   const sum = a => a.reduce((x, y) => x + y, 0);
@@ -900,12 +1015,16 @@ function renderAnkenSum() {
   };
   let body = '';
   list.forEach(g => {
+    /* 管理表に完組の実績がない過ぎた月は、中長期（工場回答）の台数で埋める（斜体） */
+    const lk = G.longKey(g.co, g.model), lo = LP && !lpUsed.has(lk) && LP.by[lk], lpm = Array(12).fill(0);
+    if (lo) { lpUsed.add(lk); mons.forEach((_, i) => { const ym = ymOf(i); if (ym < nowYm && !g.mAct[i] && lo.ym[ym]) lpm[i] = lo.ym[ym]; }); }
+    const lpAdd = sum(lpm); if (lpAdd) { g.mAct = g.mAct.map((x, i) => x + lpm[i]); g.actTotal += lpAdd; }
     const pTot = g.prevPlan + sum(g.mPlan) + g.nextPlan, cross = g.prevFy > 0 || g.nextFy > 0;
     const judge = g.order == null ? '' : g.diff < 0 ? `<span class="ng">計画が ${fmt(-g.diff)} 台足りない</span>` : g.diff > 0 ? `<span class="ng">受注より ${fmt(g.diff)} 台多い</span>` : g.late > 0 ? `<span class="ng">希望納期より ${g.late} 日遅れ</span>` : g.hope && g.finish ? '<span class="ok">間に合う</span>' : '<span class="ok">受注どおり</span>';
     const L = `<td rowspan="${RS}">${esc(g.co)}</td><td rowspan="${RS}">${esc(g.model)}</td><td rowspan="${RS}">${esc(g.spec || '')}</td><td class="n" rowspan="${RS}">${fmt(g.order)}</td><td rowspan="${RS}">${ds(g.hope)}</td><td rowspan="${RS}">${ds(g.finish)}</td><td rowspan="${RS}">${judge}</td>`;
     const dif = `<td class="n ${g.diff === 0 ? 'ok' : 'ng'}" rowspan="${RS}" title="見込み（今日までの実績＋明日からの計画）− 受注">${g.diff == null ? '' : (g.diff > 0 ? '+' : '') + fmt(g.diff)}</td>`;
     body += `<tr class="asP">${L}<td><span class="kb kbP">計画</span></td><td class="n">${n0(g.prevPlan)}</td>${g.mPlan.map(x => `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${fmt(pTot)}</b></td>${dif}<td class="n"><b>${n0(sum(g.mPlan))}</b>${cross ? '<br><small class="sub">年度またぎ</small>' : ''}</td><td class="n">${n0(g.nextPlan)}</td></tr>`;
-    body += `<tr class="asA"><td><span class="kb kbA">実績</span></td><td class="n">${n0(g.prevAct)}</td>${g.mAct.map(x => `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${fmt(g.actTotal)}</b></td><td class="n"><b>${n0(sum(g.mAct))}</b></td><td class="n">${n0(g.nextAct)}</td></tr>` + (SL ? salesRow(g) : '');
+    body += `<tr class="asA"><td><span class="kb kbA">実績</span></td><td class="n">${n0(g.prevAct)}</td>${g.mAct.map((x, i) => lpm[i] ? `<td class="n lpv" title="管理表に実績がないので、中長期販売計画（${esc(LP.title)}）の台数">${n0(x)}</td>` : `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${fmt(g.actTotal)}</b></td><td class="n"><b>${n0(sum(g.mAct))}</b></td><td class="n">${n0(g.nextAct)}</td></tr>` + (SL ? salesRow(g) : '');
     T.order += g.order || 0; T.diff += g.diff || 0;
     T.p.prev += g.prevPlan; T.p.next += g.nextPlan; T.p.tot += pTot; g.mPlan.forEach((x, i) => { T.p.m[i] += x; });
     T.a.prev += g.prevAct; T.a.next += g.nextAct; T.a.tot += g.actTotal; g.mAct.forEach((x, i) => { T.a.m[i] += x; });
@@ -914,6 +1033,11 @@ function renderAnkenSum() {
   let h = `<table class="kg ms as"><thead><tr><th>会社名</th><th>機種</th><th>仕様</th><th>受注数</th><th>希望納期</th><th>完成見込み</th><th>判定</th><th>区分</th><th>${fy - 1}年度まで</th>${mons.map(m => `<th>${m}月</th>`).join('')}<th title="年度に関係ない累計">合計</th><th>受注との差</th><th>${fy}年度</th><th>${fy + 1}年度以降</th></tr></thead><tbody>`;
   const sTot = SL ? `<tr class="tot"><td><span class="kb kbS">売上</span></td><td class="n">${n0(T.s.prev)}</td>${T.s.m.map((x, i) => `<td class="n">${fmt(x)}${T.s.ma[i] ? `<small>${man(T.s.ma[i])}</small>` : ''}</td>`).join('')}<td class="n"><b>${fmt(T.s.tot)}</b><small>${man(T.s.amt)}</small></td><td class="n"><b>${fmt(sum(T.s.m))}</b><small>${man(sum(T.s.ma))}</small></td><td class="n">${n0(T.s.next)}</td></tr>` : '';
   h += tr('計画', T.p, true) + tr('実績', T.a, false) + sTot + body + '</tbody></table>';
+  /* 中長期にあって案件マスタにない案件 */
+  if (LP) {
+    const mk = masterKeys(), miss = Object.keys(LP.by).filter(k => !mk.has(k)).map(k => LP.by[k]);
+    if (miss.length) h += `<div class="lpMiss"><b>中長期販売計画にあって、案件マスタにない案件</b>（${esc(LP.title)}）<table class="kg ms"><thead><tr><th>会社名</th><th>機種</th><th>中長期の台数</th><th>月</th><th></th></tr></thead><tbody>${miss.map(o => `<tr><td>${esc(o.co)}</td><td>${esc(o.model)}</td><td class="n">${fmt(o.tot)}</td><td>${Object.keys(o.ym).sort().map(ym => `${+ym.slice(4)}月 ${o.ym[ym]}`).join('、')}</td><td><button class="btn ghost" data-lpadd="${esc(JSON.stringify([o.co, o.model]))}">＋ 案件マスタに足す</button></td></tr>`).join('')}</tbody></table></div>`;
+  }
   box.innerHTML = h;
-  $('tbInfo').innerHTML = (S.sales ? `<b>売上</b>＝SMILE の売上明細（${S.sales.from.slice(0, 4)}/${S.sales.from.slice(4)}〜${S.sales.to.slice(0, 4)}/${S.sales.to.slice(4)}）の台数と金額（参考。出荷・請求の数なので完成とは月がずれる）。「売上」の札を押すと、得意先・品目コードのひも付けを直せる。<br>` : `<button class="btn ghost" id="salesBtn">💴 売上（SMILE）も出す</button> <span class="sub">売上明細（約 70MB）を読むので少し時間がかかります</span><br>`) + `完組（完成）の台数。<b>計画</b>＝管理表の完組の計画、<b>実績</b>＝完組の実績。<b>合計</b>は年度に関係ない累計。<b>受注との差</b>と<b>完成見込み</b>は、今日までの実績＋明日からの計画で見ます。上の 2 行が月ごとの合計。希望納期は案件マスタの「納期」の欄。`;
+  $('tbInfo').innerHTML = (S.sales ? `<b>売上</b>＝SMILE の売上明細（${S.sales.from.slice(0, 4)}/${S.sales.from.slice(4)}〜${S.sales.to.slice(0, 4)}/${S.sales.to.slice(4)}）の台数と金額（参考。出荷・請求の数なので完成とは月がずれる）。「売上」の札を押すと、得意先・品目コードのひも付けを直せる。<br>` : `<button class="btn ghost" id="salesBtn">💴 売上（SMILE）も出す</button> <span class="sub">売上明細（約 70MB）を読むので少し時間がかかります</span><br>`) + `完組（完成）の台数。<b>計画</b>＝管理表の完組の計画、<b>実績</b>＝完組の実績。<b>合計</b>は年度に関係ない累計。<b>受注との差</b>と<b>完成見込み</b>は、今日までの実績＋明日からの計画で見ます。上の 2 行が月ごとの合計。希望納期は案件マスタの「納期」の欄。<i>斜体の実績</i>は、管理表に実績が入っていない過ぎた月を中長期販売計画（工場回答）の台数で埋めたもの。`;
 }

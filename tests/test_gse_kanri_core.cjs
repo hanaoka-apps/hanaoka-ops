@@ -299,3 +299,15 @@ assert.notEqual(C.rowKey(WD2.rows[0]), C.rowKey(twin));
 }
 
 console.log('ok gse_kanri_core');
+
+/* 中長期販売計画：いちばん右の「更新 工場回答」の表を読む（架空の値） */
+{
+  const cells = { 'B3': { t: '▼10/1更新' }, 'T3': { t: '▼11/17更新 工場回答' }, 'T4': { t: '4月生産' }, 'U5': { t: 'A社' }, 'V5': { t: 'X1(メッキ)' }, 'W5': { t: '5' }, 'V6': { t: '合計' }, 'W6': { t: '5' }, 'T7': { t: '1月生産' }, 'U8': { t: 'KAAS' }, 'V8': { t: 'DLE' }, 'W8': { t: '3' }, 'T9': { t: '2027年度4月以降' }, 'U10': { t: 'A社' }, 'V10': { t: 'X1' }, 'W10': { t: '9' } };
+  const G = require("../gse_kanri_core.js");
+  const lp = G.parseLongPlan(cells, 2026);
+  assert.strictEqual(lp.title, '▼11/17更新 工場回答');
+  assert.deepStrictEqual(lp.items.map(x => [x.ym, x.co, x.q]), [['202604', 'A社', 5], ['202701', 'KAAS', 3]]);
+  assert.strictEqual(G.longKey('KAAS', 'DLE'), G.longKey('国際興業', 'DLE2'));
+  assert.strictEqual(G.longKey('A社', 'X1(メッキ)'), G.longKey('A社', 'X1'));
+  console.log('ok parseLongPlan');
+}
