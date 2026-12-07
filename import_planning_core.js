@@ -196,7 +196,7 @@
       var amt = IP.num(IP.pick(o, '発注金額', '発注額', '金額')) || qty * IP.num(IP.pick(o, '発注単価', '単価'));
       out.push({
         amount: amt, no: IP.pick(o, '発注番号'), orderDate: IP.parseDate(IP.pick(o, '発注日')), ship: IP.parseDate(IP.pick(o, '入出荷予定日')),
-        due: due, item: code, name: IP.pick(o, '品目名1', '商品名1'), qty: qty, supplier: IP.pick(o, '仕入先略称', '仕入先名略称'), orderNo: IP.pick(o, '備考'), memo: IP.pick(o, 'メモ１'), status: 'open'
+        due: due, item: code, name: IP.pick(o, '品目名1', '商品名1'), qty: qty, supplier: IP.pick(o, '仕入先略称', '仕入先名略称'), orderNo: IP.pick(o, '備考'), memo: IP.pick(o, 'メモ１'), dest: IP.destOf(o), status: 'open'
       });
     }
     out.sort(function (a, b) { return IP.daysBetween(b.due, a.due); });
@@ -337,12 +337,19 @@
 
   /* ---------- 発注状況（発注済み未入荷＋最近の入荷） ---------- */
   /* 発注状況：オーダーNo（SMILE発注の「備考」）ごとに1行にまとめる。オーダーNoがない行（入荷済みなど）は発注番号ごと */
+  /* 送り先：発注の倉庫名（仕入直送・第一工場など）＋メモ2・メモ3（「Contact: …」「西日本」など）。オーダーNoと同じ文字は除く */
+  IP.destOf = function (o) {
+    var parts = [IP.pick(o, '倉庫名略称', '倉庫名')], no = IP.pick(o, '備考');
+    ['メモ2', 'メモ２', 'メモ3', 'メモ３'].forEach(function (k) { var v = IP.pick(o, k); if (v && v !== no && parts.indexOf(v) < 0) parts.push(v); });
+    return parts.filter(function (x) { return x; }).join(' ／ ');
+  };
   IP.groupOrders = function (lines) {
     var map = {}, out = [];
     lines.forEach(function (x) {
       var k = x.orderNo ? 'O' + x.orderNo : 'P' + (x.no || out.length + '_' + Math.random());
       var g = map[k];
-      if (!g) { g = map[k] = { orderNo: x.orderNo || '', pos: [], orderDate: x.orderDate || null, ship: x.ship || null, due: x.due, dueMax: x.due, items: [], qty: 0, st: {}, supplier: x.supplier || '' }; out.push(g); }
+      if (!g) { g = map[k] = { orderNo: x.orderNo || '', pos: [], orderDate: x.orderDate || null, ship: x.ship || null, due: x.due, dueMax: x.due, items: [], qty: 0, st: {}, supplier: x.supplier || '', dests: [] }; out.push(g); }
+      if (x.dest && g.dests.indexOf(x.dest) < 0) g.dests.push(x.dest);
       if (x.no && g.pos.indexOf(x.no) < 0) g.pos.push(x.no);
       if (!g.orderDate && x.orderDate) g.orderDate = x.orderDate;
       if (!g.ship && x.ship) g.ship = x.ship;
