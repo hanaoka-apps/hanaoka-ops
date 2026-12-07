@@ -1352,6 +1352,38 @@ function cellInput(td, focus) {
 }
 function cellText(inp) { const td = inp && inp.parentElement; if (td && td.classList.contains('ec')) td.textContent = inp.value; }
 const tdOf = key => document.querySelector(`#planBody td[data-k="${key}"]`);
+/* ＋−を書かずに入れた今日から先の計画：増やした分は遅れの挽回、減らした分は先行の調整として数える。
+   このマスを元のままにしたときの遅れ・先行を見て決める */
+function autoRec(ri, di, total, ot, orc) {
+  const key = ri + ':p:' + di, keep = S.edits[key], had = key in S.edits;
+  S.edits[key] = { total: ot == null ? 0 : ot, rec: orc };
+  const c0 = kcalc(ri), diff = total - (ot || 0);
+  if (had) S.edits[key] = keep; else delete S.edits[key];
+  let add = 0;
+  if (diff > 0) {
+    add = Math.min(diff, Math.max(0, -c0.delay - Math.max(0, c0.recPlan)));
+    /* 先行分の調整（計画を減らした分）があるのに計画を増やしたら、その分は調整を取り消す（12/7 花岡専務：1000 にしても「調整 ✓」のままだった） */
+    add += Math.min(diff - add, Math.max(0, -c0.recPlan));
+  } else if (diff < 0) {
+    add = -Math.min(-diff, Math.max(0, c0.delay + Math.min(0, c0.recPlan)));
+    /* 遅れの挽回分があるのに計画を減らしたら、その分は挽回を取り消す（上と同じ考え方） */
+    add -= Math.min(-diff + add, Math.max(0, c0.recPlan));
+  }
+  return ((orc || 0) + add) || null;
+}
+/* 実績を入れ直したら、同じ行でこの画面で入れた（＋−なしの）先の計画の挽回・調整を数え直す。
+   計画を先に、実績を後に入れても挽回として数える（12/7 花岡専務：DL 鍍金出し 12/4 の分を 12/7 に入れたのに挽回なしだった） */
+function reAuto(ri) {
+  const keys = Object.keys(S.edits).filter(k => { const [r, kk] = k.split(':'); return +r === ri && kk === 'p' && S.edits[k] && S.edits[k].auto; })
+    .sort((a, b) => +a.split(':')[2] - +b.split(':')[2]);
+  keys.forEach(k => { const v = S.edits[k]; S.edits[k] = { total: v.auto.ot == null ? 0 : v.auto.ot, rec: v.auto.orc, auto: v.auto, _tmp: v.total }; });
+  keys.forEach(k => { const v = S.edits[k], di = +k.split(':')[2], total = v._tmp;
+    let rc = autoRec(ri, di, total, v.auto.ot, v.auto.orc);
+    if (rc > 0 && rc > total) rc = total > 0 ? total : null;
+    S.edits[k] = { total, rec: rc, auto: v.auto };
+    const td = tdOf(k); if (td) { td.classList.toggle('rec', !!rc); if (!td.querySelector('input')) td.textContent = total; }
+  });
+}
 function onEdit(e) {
   if (e.target.dataset && e.target.dataset.cap != null) return onCap(e.target);
   const inp = e.target.closest('input[data-k]'); if (!inp || inp.readOnly) return;
@@ -1366,21 +1398,8 @@ function onEdit(e) {
        （先に作った工程で減らしたときは、その分を先行分の調整として数える）。工場は普通に数字を入れるだけでよい */
     /* マスを空にして消したとき（v が null）も「0 にした」と同じに扱う。消しても調整済みにならない不具合の直し（12/2 花岡専務：先に作った分の明日の計画を消す） */
     if ((v || (v === null && ot)) && !/[+\-ー−–]/.test(raw) && K_isFuture(+di)) {
-      S.edits[key] = { total: ot == null ? 0 : ot, rec: orc };      // このマスを元のままにして、残りの遅れ・先行を見る
       if (!v) v = { total: 0, rec: null };
-      const c0 = kcalc(+ri), diff = v.total - (ot || 0);
-      let add = 0;
-      if (diff > 0) {
-        add = Math.min(diff, Math.max(0, -c0.delay - Math.max(0, c0.recPlan)));
-        /* 先行分の調整（計画を減らした分）があるのに計画を増やしたら、その分は調整を取り消す（12/7 花岡専務：1000 にしても「調整 ✓」のままだった） */
-        add += Math.min(diff - add, Math.max(0, -c0.recPlan));
-      } else if (diff < 0) {
-        add = -Math.min(-diff, Math.max(0, c0.delay + Math.min(0, c0.recPlan)));
-        /* 遅れの挽回分があるのに計画を減らしたら、その分は挽回を取り消す（上と同じ考え方） */
-        add -= Math.min(-diff + add, Math.max(0, c0.recPlan));
-      }
-      const rc = (orc || 0) + add;
-      v = { total: v.total, rec: rc || null };
+      v = { total: v.total, rec: autoRec(+ri, +di, v.total, ot, orc), auto: { ot: ot, orc: orc } };
     }
     /* 挽回分はそのマスの計画より多くできない（例 計画 0 なのに挽回 69 になっていた。12/7 点検で見つけた） */
     if (v && v.rec > 0 && v.rec > (v.total || 0)) v = { total: v.total, rec: v.total > 0 ? v.total : null };
@@ -1390,6 +1409,7 @@ function onEdit(e) {
     if (raw !== '' && !/^\d{1,5}$/.test(raw)) { inp.value = raw.replace(/[^\d]/g, ''); return; }
     const v = raw === '' ? null : +raw, orig = r.act[+di];
     if (v === orig || (v == null && orig == null)) delete S.edits[key]; else S.edits[key] = v;
+    reAuto(+ri);
   }
   inp.parentElement.classList.toggle('chg', key in S.edits);
   const { p, a } = krow(+ri), c = kcalc(+ri);
