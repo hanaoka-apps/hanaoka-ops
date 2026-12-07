@@ -247,7 +247,7 @@
       if (j <= edge) {
         if (a != null) done += a;
         if (p != null || rc) due += (p || 0) - (rc || 0);
-      } else if (rc) { if (rc > 0) recPlus += rc; else recMinus -= rc; }
+      } else if (rc) recPlus += rc;   // 先の挽回(+)・調整(−)は差し引きで見る（フレームと同じ）
       if (inM) { if (p != null) mTarget += p; if (a != null) mAct += a; }
     }
     var order = r.order, before = r.before || 0;
@@ -262,6 +262,7 @@
     /* 挽回：遅れがあるとき、先の計画で受注数まで届いていれば（受注との差が 0 以下）「挽回○」。
        届いていない分（受注との差、遅れより多くは数えない）が「未計画」。Excel の遅延の列（計画の行）と同じ */
     var short = delay > 0 && diff != null ? Math.max(0, Math.min(delay, diff)) : null;
+    var recNet = Math.round(recPlus * 100) / 100; recPlus = Math.max(0, recNet); recMinus = Math.max(0, -recNet);
     return {
       cumPlan: cumPlan, cumAct: cumAct, short: short, withToday: withToday, recPlus: recPlus, recMinus: recMinus,
       status: delayStatus(delay, recPlus, recMinus, diff),
@@ -293,6 +294,62 @@
     if (delay > 0 && d > 0) rec += d;
     else if (delay < 0 && d < 0) rec += d;
     return rec || null;
+  }
+  /* 上の決め方を、フレームの製造計画（nouki_kaitou の autoRec）と同じにしたもの。今はこちらを使う。
+     「このマスを元の値（ot・orc）にしたときの、遅れ・先行と、その先の挽回(+)・調整(−)の合計」で決める。
+     ・遅れで増やした分は、まだ挽回が入っていない遅れの分まで挽回(+)。先行の調整(−)があれば、残りでその調整を取り消す
+     ・先行で減らした分は、まだ調整が入っていない先行の分まで調整(−)。遅れの挽回(+)があれば、残りでその挽回を取り消す
+     ・挽回はそのマスの計画より多くしない
+     bi・ti：遅れを数える日（ti を渡すと、今日の実績が入っていれば今日まで）。実績を後から入れたときは bi＝その実績の日、ti＝null
+     GSE の delay は「遅れが +」（フレームとは符号が逆） */
+  function autoRecRow(r, dates, j, total, ot, orc, bi, ti) {
+    var keepP = r.plan[j], keepR = r.rec[j];
+    r.plan[j] = ot == null ? null : ot; r.rec[j] = orc || null;
+    var c0 = rowCalc(r, dates, bi, null, ti);
+    r.plan[j] = keepP; r.rec[j] = keepR;
+    var delay = c0.delay || 0, recNet = (c0.recPlus || 0) - (c0.recMinus || 0), diff = (total || 0) - (ot || 0), add = 0;
+    if (diff > 0) {
+      add = Math.min(diff, Math.max(0, delay - Math.max(0, recNet)));
+      add += Math.min(diff - add, Math.max(0, -recNet));
+    } else if (diff < 0) {
+      add = -Math.min(-diff, Math.max(0, -delay + Math.min(0, recNet)));
+      add -= Math.min(-diff + add, Math.max(0, recNet));
+    }
+    var rc = Math.round(((orc || 0) + add) * 100) / 100 || null;
+    if (rc > 0 && rc > (total || 0)) rc = total > 0 ? total : null;
+    return rc;
+  }
+  /* 実績を入れ直したときの数え直し：cells＝[{ j, total, ot, orc }]（＋−を書かずに入れた先の計画）。
+     全部を元の値に戻してから、日付の順に一つずつ、実績の日 da までの遅れ・先行で数え直す。r の plan・rec を書き換え、c.rc を返す */
+  function reAutoRow(r, dates, da, cells) {
+    cells = cells.slice().sort(function (a, b) { return a.j - b.j; });
+    cells.forEach(function (c) { r.plan[c.j] = c.ot == null ? null : c.ot; r.rec[c.j] = c.orc || null; });
+    cells.forEach(function (c) {
+      c.rc = autoRecRow(r, dates, c.j, c.total, c.ot, c.orc, da, null);
+      r.plan[c.j] = c.total; r.rec[c.j] = c.rc;
+    });
+    return cells;
+  }
+  /* 実績を後から入れたときに数え直す、前に保存した計画の直し（保存の記録 log から）。
+     実績の日 da の 0 時より後に直された、da より後の日の計画で、今の rec が空、記録の最後の to が今の数と同じマス。
+     記録の最初の from を元の値とする。skip(j)＝この画面で入れたマスなど、ここでは扱わないマス */
+  function logAutoCells(r, dates, da, log, skip) {
+    var start = day0(dates[da]).getTime(), ix = {}, first = {}, last = {}, out = [];
+    dates.forEach(function (d, i) { ix[isoDay(d)] = i; });
+    (log || []).forEach(function (l) {
+      if (l.kind !== '計画' || String(l.row) !== String(r.xlRow)) return;
+      var j = ix[l.day]; if (j == null || j <= da || !(new Date(l.at).getTime() >= start)) return;
+      if (!(j in first)) first[j] = l; last[j] = l;
+    });
+    Object.keys(first).forEach(function (js) {
+      var j = +js;
+      if (skip && skip(j)) return;
+      if (r.rec && r.rec[j]) return;
+      if (String(last[j].to == null ? '' : last[j].to) !== planText(r.plan[j], r.rec ? r.rec[j] : null)) return;
+      var o = parsePlanCell(first[j].from); if (o === undefined) return;
+      out.push({ j: j, ot: o ? o.total : null, orc: o ? o.rec : null });
+    });
+    return out;
   }
   /* 実績のマスの状態：'miss'＝基準日までで計画があるのに空、'short'＝計画より少ない */
   function actState(j, bi, p, a) {
@@ -829,6 +886,6 @@
            norm: norm, num: num, day0: day0, addDays: addDays, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, fromSheetJS: fromSheetJS,
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
-           baseIndex: baseIndex, rowCalc: rowCalc, delayStatus: delayStatus, autoRec: autoRec, actState: actState, staffByRow: staffByRow, fieldView: fieldView, hans: hans, clsRank: clsRank,
+           baseIndex: baseIndex, rowCalc: rowCalc, delayStatus: delayStatus, autoRec: autoRec, autoRecRow: autoRecRow, logAutoCells: logAutoCells, reAutoRow: reAutoRow, actState: actState, staffByRow: staffByRow, fieldView: fieldView, hans: hans, clsRank: clsRank,
            toJson: toJson, fromJson: fromJson, labelOf: labelOf, ateKey: ateKey, ateText: ateText, ateToJson: ateToJson, ateFromJson: ateFromJson, syncAte: syncAte, taskOptions: taskOptions, extendDates: extendDates, ankenSummary: ankenSummary, jpHolidays: jpHolidays, offDays: offDays, nextWorkIdx: nextWorkIdx, shiftPerson: shiftPerson, monthSummary: monthSummary, cellKey: cellKey, cellText: cellText, syncFromExcel: syncFromExcel, applyOffOv: applyOffOv, markEdited: markEdited, sample: sample };
 });

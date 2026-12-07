@@ -390,7 +390,7 @@
   </main>
 </div>
 
-<script src="gse_kanri_core.js?v=20261207c"></script>
+<script src="gse_kanri_core.js?v=20261207d"></script>
 <script>
 const G = GseCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -808,24 +808,51 @@ function cellText(c) { const r = S.K.rows[c.ri]; return c.k === 'p' ? (r.plan[c.
 /* 値を入れる。入れられないときは理由を返す */
 function setCell(c, raw) {
   if (!editable(c)) return c.k === 'p' ? '今日と過ぎた日の計画は変えられません（しま模様のマス）。増減は明日以降の計画に入れてください' : 'まだ来ていない日の実績は入れられません';
-  const r = S.K.rows[c.ri], key = c.ri + ':' + c.k + ':' + c.j, before = cellText(c);
+  const r = S.K.rows[c.ri], key = c.ri + ':' + c.k + ':' + c.j, txt = () => c.k === 'p' ? G.planText(r.plan[c.j], r.rec[c.j]) : cellText(c), before = txt();
   if (c.k === 'p') {
     const v = G.parsePlanCell(raw); if (v === undefined) return '計画は「6」か「6+2」（+2 は挽回分）の形で入れてください';
     if (!S.orig[key]) S.orig[key] = { t: r.plan[c.j], r: r.rec[c.j] };
-    if (v && /[+\-]/.test(String(raw).normalize('NFKC'))) { r.plan[c.j] = v.total; r.rec[c.j] = v.rec; }   // 「6+2」と書いたときはそのまま
+    if (v && /[+\-]/.test(String(raw).normalize('NFKC'))) { r.plan[c.j] = v.total; r.rec[c.j] = v.rec; S.orig[key].auto = false; }   // 「6+2」と書いたときはそのまま
     else {
-      /* 普通の数字（または空）：遅れているときに増やした分は挽回分、先行しているときに減らした分（消した分も）は調整分として自動で付ける */
-      const o = S.orig[key], cal = S.calc[c.ri] || {};
+      /* 普通の数字（または空）：遅れているときに増やした分は挽回分、先行しているときに減らした分（消した分も）は調整分として自動で付ける。
+         数え方はフレームの製造計画と同じ（G.autoRecRow：まだ挽回が入っていない遅れの分まで・反対向きは取り消し・計画より多くしない） */
+      const o = S.orig[key];
       r.plan[c.j] = v ? v.total : null;
-      r.rec[c.j] = G.autoRec(o.t, o.r, v ? v.total : 0, cal.delay || 0);
+      r.rec[c.j] = G.autoRecRow(r, S.K.dates, c.j, v ? v.total : 0, o.t, o.r, S.bi, S.ti);
+      o.auto = true;
     }
+    /* 挽回分はそのマスの計画より多くできない */
+    if (r.rec[c.j] > 0 && r.rec[c.j] > (r.plan[c.j] || 0)) r.rec[c.j] = r.plan[c.j] > 0 ? r.plan[c.j] : null;
   } else {
     const v = G.parseActCell(raw); if (v === undefined) return '実績は 0 以上の数で入れてください';
     r.act[c.j] = v;
   }
   if (!S.edits[key]) S.edits[key] = { from: before };
-  if (S.edits[key].from === cellText(c)) delete S.edits[key];
+  if (S.edits[key].from === txt()) delete S.edits[key];   // 計画は挽回・調整の印も含めて比べる
+  if (c.k === 'a') reAuto(c.ri, c.j);
   return '';
+}
+/* 実績を入れた（直した）ら、同じ行の先の計画の挽回・調整を、その実績の日までの遅れ・先行で数え直す（フレームの製造計画と同じ）。
+   ・この画面で＋−を書かずに入れた計画（計画を先に、実績を後に入れたとき）
+   ・前に保存した計画の直しで印が付いていないもの（計画を保存したあとで、実績を別に保存したとき。保存の記録から探す）
+   数え直して変わったら「変えたマス」に。前に保存したマスで変わらなければ変更にしない */
+function reAuto(ri, da) {
+  const K = S.K, r = K.rows[ri], log = (S.kj && S.kj.js && S.kj.js.log) || [];
+  /* 前に保存した直しを見つけたら、元の値（記録の最初の from）と保存してある今の数を覚えておく（2 回目からはこちらで数え直す） */
+  G.logAutoCells(r, K.dates, da, log, j => (ri + ':p:' + j) in S.orig).forEach(x => {
+    S.orig[ri + ':p:' + x.j] = { t: x.ot, r: x.orc, auto: true, saved: G.planText(r.plan[x.j], r.rec[x.j]) };
+  });
+  const cells = [];
+  Object.keys(S.orig).forEach(key => {
+    const [rr, k, j] = key.split(':'), o = S.orig[key];
+    if (+rr !== ri || k !== 'p' || !o.auto) return;
+    cells.push({ j: +j, total: r.plan[+j], ot: o.t, orc: o.r, key, base: o.saved != null ? o.saved : G.planText(o.t, o.r) });
+  });
+  if (!cells.length) return;
+  G.reAutoRow(r, K.dates, da, cells).forEach(c => {
+    const now = G.planText(r.plan[c.j], r.rec[c.j]);
+    if (now === c.base) delete S.edits[c.key]; else if (!S.edits[c.key]) S.edits[c.key] = { from: c.base };
+  });
 }
 /* なぞって選んだ範囲（左上・右下） */
 function selRange() {
@@ -1060,7 +1087,7 @@ $('reloadBtn').onclick = () => S.sample ? startSample() : loadAll();
 window.addEventListener('beforeunload', e => { if (Object.keys(S.edits).length || Object.keys(S.ateEdits).length || Object.keys(S.tbEdits).length || Object.keys(S.rowEdits).length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
 <script src="gse_kanri_calc.js?v=20261203e"></script>
-<script src="gse_kanri_tabs.js?v=20261207c"></script>
+<script src="gse_kanri_tabs.js?v=20261207d"></script>
 <script>init();</script>
 </body>
 </html>

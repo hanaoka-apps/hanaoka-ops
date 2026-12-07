@@ -234,4 +234,68 @@ assert.equal(nAdd, 4); assert.equal(WE.rows[0].plan.length, 10); assert.equal(WE
 const WD2 = C.parseWorkbook(makeBook()); const twin = Object.assign({}, WD2.rows[0], { xlRow: 40, plan: WD2.rows[0].plan.map(() => 9) });
 assert.notEqual(C.rowKey(WD2.rows[0]), C.rowKey(twin));
 
+// ---- 挽回・調整の自動の数え方（フレームの製造計画と同じ：autoRecRow・reAutoRow・logAutoCells） ----
+{
+  const dates = []; for (let i = 0; i < 12; i++) dates.push(new Date(2026, 11, 1 + i));   // 12/1〜12/12（休みは考えない）
+  const BI = 3, TI = 4;                       // 昨日＝12/4、今日＝12/5
+  const mk = (plan, act, rec) => ({ xlRow: 50, order: 100, before: 0, state: '進行中', plan: plan.slice(), act: act.slice(), rec: rec ? rec.slice() : plan.map(() => null) });
+  const N = null;
+  const st = r => C.rowCalc(r, dates, BI, null, TI);
+  // 1) 先行2・調整−2 の行で、先の計画を +10 → 調整が取り消され「調整なし」
+  {
+    const r = mk([2, 2, 2, 2, 2, 2, 2, 3, N, N, N, N], [2, 2, 3, 3, N, N, N, N, N, N, N, N], [N, N, N, N, N, N, -2, N, N, N, N, N]);
+    assert.equal(st(r).delay, -2); assert.equal(st(r).status.text, '調整✓');
+    r.plan[7] = 13; r.rec[7] = C.autoRecRow(r, dates, 7, 13, 3, null, BI, TI);
+    assert.equal(r.rec[7], 2); assert.equal(st(r).status.text, '調整なし');
+  }
+  // 2) 遅れ3・挽回+3 の行で、先の計画を −3 → 挽回が取り消され「挽回なし」
+  {
+    const r = mk([3, 3, 3, 3, N, 6, 3, 3, N, N, N, N], [3, 3, 2, 1, N, N, N, N, N, N, N, N], [N, N, N, N, N, 3, N, N, N, N, N, N]);
+    assert.equal(st(r).delay, 3); assert.equal(st(r).status.text, '挽回✓');
+    r.plan[7] = 0; r.rec[7] = C.autoRecRow(r, dates, 7, 0, 3, null, BI, TI);
+    assert.equal(r.rec[7], -3); assert.equal(st(r).status.text, '挽回なし');
+  }
+  // 3) 遅れ1 の行で先の計画を +5 → 挽回は +1 だけ
+  {
+    const r = mk([3, 3, 3, 3, N, 3, N, N, N, N, N, N], [3, 3, 3, 2, N, N, N, N, N, N, N, N]);
+    assert.equal(st(r).delay, 1);
+    r.plan[5] = 8; r.rec[5] = C.autoRecRow(r, dates, 5, 8, 3, null, BI, TI);
+    assert.equal(r.rec[5], 1); assert.equal(st(r).status.text, '挽回✓');
+  }
+  // 挽回はそのマスの計画より多くしない（計画 0→2 で遅れ 5 → 挽回は 2 まで）
+  {
+    const r = mk([5, 5, 5, 5, N, N, N, N, N, N, N, N], [5, 5, 5, 0, N, N, N, N, N, N, N, N]);
+    assert.equal(C.autoRecRow(r, dates, 6, 2, null, null, BI, TI), 2);
+  }
+  // 4) 同じ画面で、先の計画 +2 → 今日の実績を計画より 2 少なく → 先の +2 が挽回、「挽回✓」
+  {
+    const r = mk([3, 3, 3, 3, 3, 3, N, N, N, N, N, N], [3, 3, 3, 3, N, N, N, N, N, N, N, N]);
+    r.plan[6] = 2; r.rec[6] = C.autoRecRow(r, dates, 6, 2, null, null, BI, TI);
+    assert.equal(r.rec[6], null);                        // まだ遅れていない
+    r.act[TI] = 1;                                       // 今日の実績（計画 3 より 2 少ない）
+    C.reAutoRow(r, dates, TI, [{ j: 6, total: 2, ot: null, orc: null }]);
+    assert.equal(r.rec[6], 2); assert.equal(st(r).status.text, '挽回✓');
+  }
+  // 5) 記録に「今日の朝、3日後の計画 空→2」があり rec が空 → 今日の実績を 2 少なく → 3日後が挽回+2。計画どおりに直すと印は外れる
+  {
+    const r = mk([3, 3, 3, 3, 3, N, N, 2, N, N, N, N], [3, 3, 3, 3, N, N, N, N, N, N, N, N]);
+    const log = [{ at: new Date(2026, 11, 5, 8, 0).toISOString(), kind: '計画', row: 50, day: '2026-12-08', from: '', to: '2' },
+                 { at: new Date(2026, 11, 3, 8, 0).toISOString(), kind: '計画', row: 50, day: '2026-12-09', from: '', to: '' },   // 前の日に直したもの（拾わない）
+                 { at: new Date(2026, 11, 5, 8, 0).toISOString(), kind: '計画', row: 99, day: '2026-12-08', from: '', to: '2' }]; // ほかの行
+    r.act[TI] = 1;
+    const cs = C.logAutoCells(r, dates, TI, log, () => false);
+    assert.deepEqual(cs, [{ j: 7, ot: null, orc: null }]);
+    C.reAutoRow(r, dates, TI, cs.map(c => ({ j: c.j, total: r.plan[c.j], ot: c.ot, orc: c.orc })));
+    assert.equal(r.rec[7], 2); assert.equal(C.planText(r.plan[7], r.rec[7]), '0+2');
+    r.act[TI] = 3;                                       // 計画どおりに直す
+    C.reAutoRow(r, dates, TI, [{ j: 7, total: 2, ot: null, orc: null }]);
+    assert.equal(r.rec[7], null); assert.equal(C.planText(r.plan[7], r.rec[7]), '2');   // 保存してある数（'2'）と同じ＝変更は残らない
+    // 印がもう付いているマス・記録と今の数が違うマスは拾わない
+    const r2 = mk([3, 3, 3, 3, 3, N, N, 2, N, N, N, N], [3, 3, 3, 3, 1, N, N, N, N, N, N, N], [N, N, N, N, N, N, N, 1, N, N, N, N]);
+    assert.deepEqual(C.logAutoCells(r2, dates, TI, log, () => false), []);
+    const r3 = mk([3, 3, 3, 3, 3, N, N, 4, N, N, N, N], [3, 3, 3, 3, 1, N, N, N, N, N, N, N]);
+    assert.deepEqual(C.logAutoCells(r3, dates, TI, log, () => false), []);
+  }
+}
+
 console.log('ok gse_kanri_core');
