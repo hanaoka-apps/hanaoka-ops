@@ -591,16 +591,16 @@ async function loadHolidays(from, to) {
 /* 休み＝土日・祝日（計算）・予定表の「休日」。予定表の「土曜出社日」などは稼働日 */
 /* 過ぎた日は保存してある休みの印のまま（Excel から引き継いだもの）。今日から先を予定表・祝日で出す。
    工場だけの休み・出勤は、管理表の日付の見出しをダブルクリックで切り替え（offOv に残る） */
-/* 会社の年間休日：SharedMasters の「calendar202604-202703.PDF」のような PDF（SMILE のカレンダーマスターリスト）。
-   年度ごとに 1 つ。あるものを全部読む。休みの日の下に「休」があれば休み、なければ（土日でも）出勤日 */
+/* 会社の年間休日：SharedMasters の「calendar202604-202703.PDF」のような PDF（SMILE のカレンダーマスターリスト）か、
+   「calendar202704-202803.csv」（日付,休み(1/0),曜日）。年度ごとに 1 つ。あるものを全部読む。休みの日の下に「休」があれば休み、なければ（土日でも）出勤日 */
 async function loadCalPdf() {
   const d = await smDrive();
   const list = await gget(`/drives/${d}/root/children?$select=name,size&$top=999`);
-  const files = (list.value || []).filter(f => /^calendar\d{6}-\d{6}\.pdf$/i.test(f.name));
+  const files = (list.value || []).filter(f => /^calendar\d{6}-\d{6}\.(pdf|csv)$/i.test(f.name));
   const out = { off: {}, months: new Set(), files: [] };
   for (const f of files) {
     const buf = await gget(`/drives/${d}/root:/${encodeURIComponent(f.name)}:/content`, 'buf');
-    const r = await G.parseCalendarPdf(new Uint8Array(buf));
+    const r = /\.csv$/i.test(f.name) ? G.parseCalendarCsv(new TextDecoder('utf-8').decode(buf)) : await G.parseCalendarPdf(new Uint8Array(buf));
     Object.assign(out.off, r.off); r.months.forEach(m => out.months.add(m));
     out.files.push(f.name + (r.months.length ? '' : '（読めませんでした）'));
   }

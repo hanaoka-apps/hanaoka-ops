@@ -609,6 +609,18 @@
     });
     return out;
   }
+  /* 会社の年間休日（CSV 版）：「calendar202704-202803.csv」のような「日付,休み(1/0),曜日」の表。
+     SMILE の PDF がない年度（年間営業カレンダーから作ったもの）に使う。返すものは parseCalendarPdf と同じ形 */
+  function parseCalendarCsv(text) {
+    var off = {}, months = {};
+    String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).forEach(function (l) {
+      var f = l.split(','), s = String(f[0] || '').trim().replace(/\//g, '-'); if (!/^\d{4}-\d{1,2}-\d{1,2}$/.test(s)) return;
+      var d = fromIso(s);
+      var iso = isoDay(d); months[iso.slice(0, 7)] = true;
+      if (/^(1|休|休み|○|〇)$/.test(String(f[1] || '').trim())) off[iso] = true;
+    });
+    return { off: off, months: Object.keys(months).sort() };
+  }
   /* 会社の年間休日：SharedMasters の「calendar202604-202703.PDF」（SMILE のカレンダーマスターリスト）から読む。
      1 ページに 1 年分。月ごとの段に「1日 2日…」と「(水)(木)…」が並び、休みの日の下に「休」と出ている。
      PDF の中の文字と位置を取り出して、「休」がどの日の下にあるかで休みの日を決める。
@@ -813,7 +825,7 @@
     return { dates: dates, off: off, rows: rows, ate: { dates: dates, people: people } };
   }
 
-  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, sortByModel: sortByModel, modelKey: modelKey, parseCalendarPdf: parseCalendarPdf, salesAggregate: salesAggregate, salesOf: salesOf, salesRule: salesRule, cumActs: cumActs,
+  return { KANRI_SHEET: KANRI_SHEET, ATE_SHEET: ATE_SHEET, COL: COL, CLS_ORDER: CLS_ORDER, HAN_ORDER: HAN_ORDER, hanRank: hanRank, sortByHan: sortByHan, sortByModel: sortByModel, modelKey: modelKey, parseCalendarPdf: parseCalendarPdf, parseCalendarCsv: parseCalendarCsv, salesAggregate: salesAggregate, salesOf: salesOf, salesRule: salesRule, cumActs: cumActs,
            norm: norm, num: num, day0: day0, addDays: addDays, xlDate: xlDate, isoDay: isoDay, fromIso: fromIso, fromSheetJS: fromSheetJS,
            parsePlanCell: parsePlanCell, planText: planText, parseActCell: parseActCell, rowKey: rowKey, isOutside: isOutside,
            parseKanri: parseKanri, parseAte: parseAte, parseTargets: parseTargets, targetKey: targetKey, parseLabel: parseLabel, parseWorkbook: parseWorkbook,
