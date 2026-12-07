@@ -343,7 +343,16 @@ function compute() {
     c.status = statusOf(c, curYm);
     out.products.push(c);
   });
-  out.shiire = IP.shiireMonthly(out.products.filter(c => c.hasCodes).map(c => ({ ledger: ledgerOf(c.p), rcv: c.rcv.list, pos: c.pos, unit: c.cost ? c.cost.fob * c.cost.rate : 0 })), curYm, 1, 2);
+  const shItems = out.products.filter(c => c.hasCodes).map(c => ({ ledger: ledgerOf(c.p), rcv: c.rcv.list, pos: c.pos, unit: c.cost ? c.cost.fob * c.cost.rate : 0, label: c.p.name }));
+  if (STATE.loaded.po || STATE.loaded.rcv) {   // 製品として登録していないSHUNHE向けの発注・入荷（TJMカート・段ボール・部品など）も入れる
+    const known = {}; out.products.forEach(c => { Object.keys(IP.codeSet({ codes: (c.p.codes || []).concat(c.p.rcvCodes || []) })).forEach(k => { known[k] = 1; }); });
+    const re = new RegExp((cfg.statusSupplier) || 'SHUNHE', 'i'), other = x => !known[x.item];
+    const pos = STATE.loaded.po ? IP.openPurchases(DATA.po || [], null, today, 180, re).filter(other) : [], rc = STATE.loaded.rcv ? IP.receipts(DATA.rcv || [], null, IP.addMonths(curYm, -2), re).list.filter(other) : [];
+    const isTjm = x => /TJM/i.test(x.name || ''), mk = (f, l) => ({ ledger: l, rcv: rc.filter(f), pos: pos.filter(f), unit: 0, label: l });
+    shItems.push(mk(isTjm, 'TJMカート（SHUNHE）'), mk(x => !isTjm(x), 'SHUNHE その他（段ボール・部品・値引など）'));
+  }
+  out.shiireItems = shItems;
+  out.shiire = IP.shiireMonthly(shItems, curYm, 1, 2);
   CALC = out;
   if (!STATE.product || !out.products.some(c => c.p.key === STATE.product)) STATE.product = out.products.length ? out.products[0].p.key : null;
   if (!STATE.groups) STATE.groups = new Set(out.products.map(c => c.p.group || 'その他'));
@@ -498,17 +507,17 @@ function stockSection(c, solo) {
   const poOf = r => (r.kind === 'past' ? null : (c.poBy[r.ym] || 0) + (r.kind === 'cur' ? Object.keys(c.poBy).filter(k => +k < r.ym).reduce((s2, k) => s2 + c.poBy[k], 0) : 0));
   h += `<div class="scroll"><table><thead><tr><th></th>${th}</tr></thead><tbody>
     ${rowOf('売上（出荷）', r => r.kind === 'future' ? null : r.sales)}
-    ${inRow('予測出荷（グレー＝平均。変えると保存）', 'fc', r => IP.forecastFor(c.p, r.ym, c.avg), r => r.kind !== 'past')}
+    ${inRow('予測出荷', 'fc', r => IP.forecastFor(c.p, r.ym, c.avg), r => r.kind !== 'past')}
     ${rowOf('　参考：直近3か月の平均', r => r.kind === 'past' ? null : IP.avgMonthly(c.sales, CALC.curYm, 3), 'sub')}
     ${rowOf('　参考：前の年の同じ月の売上', r => r.kind === 'past' ? null : (c.sales[IP.addMonths(r.ym, -12)] != null ? c.sales[IP.addMonths(r.ym, -12)] : null), 'sub')}
     ${rowOf('入荷：SMILEの受入（実績）', r => r.kind === 'future' ? null : (c.rcvRaw[r.ym] || 0), 'sub')}
     ${rowOf('入荷：発注済み（SMILEの発注）', r => r.kind === 'past' ? null : poOf(r), 'sub')}
-    ${rowOf('入荷：在庫表の入庫予定（時期不明→今月）', r => r.kind === 'cur' ? c.incExtra : (r.kind === 'future' ? 0 : null), 'sub')}
-    ${inRow('入荷：入力（実績・予定。SMILEにないもの）', 'rc', () => null, r => true)}
+    ${rowOf('入荷：SMILE在庫表の入庫予定（時期不明・今月に計上）', r => r.kind === 'cur' ? c.incExtra : (r.kind === 'future' ? 0 : null), 'sub')}
+    ${inRow('入荷：手入力（SMILEにない分）', 'rc', () => null, r => true)}
     ${rowOf('入荷（合計）', r => r.kind === 'past' ? r.receipt : (r.kind === 'cur' ? r.receipt + r.arrival : r.arrival))}
     ${rowOf('月末在庫', r => r.end, 'cur')}
     ${rowOf('注残（納期の月）', r => r.kind === 'past' ? null : r.orders, 'sub')}
-    ${rowOf('注残を引いた在庫', r => r.free)}
+    ${rowOf('発注判断の在庫（月末在庫−注残）', r => r.free)}
     </tbody></table></div>
     <p class="note">グレーの数は初期値（直近6か月の平均、または設定の計画）です。数字を入れて確定すると保存され、みんなに反映します。空にすると初期値に戻ります。「在庫表の入庫予定」は、SMILEの有効在庫一覧表にある入庫予定数のうち、発注一覧で説明できない分です（納期が分からないので今月に入れています）。入荷の「入力」は、それでも足りない入荷（パレットレベラー・スプリング・RIDEなど）や、これから入荷する数を入れます。入れた数は、過去の月なら入荷実績、今月以降なら入荷予定として計算し、「発注済み」とは別の行に分けています。${c.p.consume && c.p.consume.length ? '<br>この製品は、本体の出荷・注残に合わせて減ります（' + c.p.consume.map(x => esc((x.label || '') + ' 1台につき' + (x.ratio == null ? 1 : x.ratio) + '本')).join('、') + '）。' : ''}</p></div>`;
   return h;
@@ -577,7 +586,7 @@ function statusLines() {
   const re = new RegExp((DATA.config && DATA.config.statusSupplier) || 'SHUNHE', 'i');
   const nameOf = {}; CALC.products.forEach(c => Object.keys(IP.codeSet(c.p)).forEach(k => { nameOf[k] = c.p.name; }));
   const label = x => nameOf[x.item] || x.name || x.item;
-  IP.openPurchases(DATA.po || [], null, CALC.today, 180, re).forEach(x => lines.push({ no: x.no, product: label(x), supplier: x.supplier, orderDate: x.orderDate, ship: x.ship, due: x.due, qty: x.qty, status: IP.daysBetween(x.due, CALC.today) > 0 ? '遅れ' : '発注済', item: x.item }));
+  IP.openPurchases(DATA.po || [], null, CALC.today, 180, re).forEach(x => lines.push({ no: x.no, orderNo: x.orderNo, product: label(x), supplier: x.supplier, orderDate: x.orderDate, ship: IP.parseShipMemo(x.memo), due: x.due, qty: x.qty, status: IP.daysBetween(x.due, CALC.today) > 0 ? '遅れ' : '発注済', item: x.item }));
   IP.orderStatusLines([], IP.receipts(DATA.rcv || [], null, IP.addMonths(CALC.curYm, -6), re).list, CALC.today, 120).forEach(x => lines.push({ no: x.no, product: label(x), supplier: x.supplier, orderDate: null, ship: null, due: x.date, qty: x.qty, status: '入荷済', item: x.item }));
   lines.sort((a, b) => (a.status === '入荷済') - (b.status === '入荷済') || IP.daysBetween(b.due, a.due));
   return lines;
@@ -590,11 +599,19 @@ function vShiire(view) {
   const yen = v => v ? '¥' + fmt(Math.round(v)) : '—';
   const head = '<tr><th rowspan="2">仕入項目</th>' + yms.map(ym => `<th colspan="3" style="text-align:center">${IP.ymLabel(ym)}${ym === CALC.curYm ? '（当月）' : ''}</th>`).join('') + '</tr><tr>' + yms.map(() => '<th class="num">入荷済</th><th class="num">入荷予定</th><th class="num">合計</th>').join('') + '</tr>';
   const rows = names.map(l => '<tr><td>' + esc(l) + '</td>' + yms.map(ym => `<td class="num">${yen(cell(l, ym, 'actual'))}</td><td class="num">${yen(cell(l, ym, 'plan'))}</td><td class="num"><b>${yen(cell(l, ym, 'total'))}</b></td>`).join('') + '</tr>').join('');
+  const det = [], lo = yms[0], hi = yms[yms.length - 1], unitOf = {};
+  (CALC.shiireItems || []).forEach(it => {
+    (it.rcv || []).forEach(x => { const ym = IP.ymOf(x.date); if (ym >= lo && ym <= hi) det.push({ ym, k: 0, l: it.ledger, name: x.name || it.label, qty: x.qty, amt: x.amount || x.qty * (it.unit || 0), ord: '' }); });
+    (it.pos || []).forEach(x => { let ym = IP.ymOf(x.due); if (ym < lo) ym = CALC.curYm; if (ym <= hi) det.push({ ym, k: 1, l: it.ledger, name: x.name || it.label, qty: x.qty, amt: x.amount || x.qty * (it.unit || 0), ord: x.orderNo || '' }); });
+  });
+  det.sort((p, q) => p.ym - q.ym || p.k - q.k || String(p.l).localeCompare(String(q.l)));
+  const detCard = `<div class="card"><h2>内訳（何を頼んだか）</h2><div class="scroll"><table><thead><tr><th>入荷月</th><th>区分</th><th>仕入項目</th><th>品目</th><th class="num">数量</th><th class="num">金額</th><th>オーダーNo</th></tr></thead><tbody>${det.map(d => `<tr><td>${IP.ymLabel(d.ym)}</td><td>${d.k ? '入荷予定' : '入荷済'}</td><td>${esc(d.l)}</td><td>${esc(d.name)}</td><td class="num">${fmt(d.qty)}</td><td class="num">${yen(d.amt)}</td><td>${esc(d.ord)}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">該当なし</td></tr>'}</tbody></table></div>
+    <p class="note">上の月次の金額の中身です。「SHUNHE その他」は、製品として登録していない品目（段ボール・部品・値引きなど）、TJMカートは別の行にしています。TJMカートは金額・内訳を見るためで、在庫の判断には使いません。</p></div>`;
   const tot = '<tr><td><b>合計</b></td>' + yms.map(ym => ['actual', 'plan', 'total'].map(f => `<td class="num"><b>${yen(names.reduce((s, l) => s + cell(l, ym, f), 0))}</b></td>`).join('')).join('') + '</tr>';
   view.innerHTML = `<div class="card"><h2>月次の仕入（入荷月で数えます・商品代だけ）</h2>
     <div class="scroll"><table><thead>${head}</thead><tbody>${rows}${tot}</tbody></table></div>
     <p class="note">「入荷済」は受入明細の金額、「入荷予定」は発注済みで未入荷のものを納期の月に入れた金額です（納期を過ぎて未入荷のものは当月に入れています）。運賃・通関などの諸掛は含みません。発注の金額が取れないときは、設定の仕入れ値（円換算）×数量で補います。まだ発注していない分（今後の発注）は入っていません。</p>
-    <div class="row"><button class="btn sec" id="shCp">コピー（Excelに貼れる形）</button></div></div>`;
+    <div class="row"><button class="btn sec" id="shCp">コピー（Excelに貼れる形）</button></div></div>${detCard}`;
   document.getElementById('shCp').onclick = async () => {
     const t = ['仕入項目\t' + yms.map(ym => IP.ymLabel(ym) + '入荷済\t' + IP.ymLabel(ym) + '入荷予定\t' + IP.ymLabel(ym) + '合計').join('\t')].concat(names.map(l => l + '\t' + yms.map(ym => ['actual', 'plan', 'total'].map(f => Math.round(cell(l, ym, f))).join('\t')).join('\t'))).join('\n');
     try { await navigator.clipboard.writeText(t); alert('コピーしました。Excelに貼り付けてください。'); } catch (e) { alert('コピーできませんでした：' + e.message); }
@@ -646,21 +663,21 @@ function vTana(view) {
   };
 }
 function vStatus(view) {
-  const groups = [...new Set(CALC.products.map(c => c.p.group || 'その他'))];
-  const lines = statusLines();
-  const pick = groups.map(g => `<label class="${STATE.groups.has(g) ? 'on' : ''}"><input type="checkbox" data-g="${esc(g)}" ${STATE.groups.has(g) ? 'checked' : ''}>${esc(g)}</label>`).join('');
-  const trs = lines.map(x => `<tr><td>${esc(x.no || '—')}</td><td>${esc(x.product)}</td><td>${esc(x.supplier)}</td><td>${dl(x.orderDate)}</td><td>${dl(x.ship)}</td><td>${dl(x.due)}</td><td class="num">${fmt(x.qty)}</td>
-    <td><span class="badge ${x.status === '遅れ' ? 'b-red' : x.status === '入荷済' ? 'b-gray' : 'b-green'}">${x.status}</span></td></tr>`).join('');
-  view.innerHTML = `<div class="card"><h2>発注状況（SMILE の発注から自動で作ります）</h2>
-    <div class="row"><div class="pick" id="grpPick">${pick}</div><span style="flex:1"></span><button class="btn sec" id="cpBtn">コピー（Excelに貼れる形）</button><button class="btn" id="csvBtn">CSVで保存</button></div>
-    <div class="scroll"><table><thead><tr><th>発注番号</th><th>製品</th><th>仕入先</th><th>発注日</th><th>出荷予定</th><th>入荷予定／入荷日</th><th class="num">数量</th><th>状況</th></tr></thead><tbody>${trs || '<tr><td colspan="8" class="muted">発注済みで未入荷のものはありません</td></tr>'}</tbody></table></div>
-    <p class="note">未入荷の発注は「確定済_購買発注一覧」、入荷済みは「受入明細出力」（直近120日・発注番号があるもの）から作っています。発注を SMILE（FUJIN）に入れれば、ここに自動で出ます。納期が過ぎて未入荷のものは「遅れ」です。</p></div>`;
-  document.querySelectorAll('#grpPick input').forEach(i => i.onchange = () => { i.checked ? STATE.groups.add(i.dataset.g) : STATE.groups.delete(i.dataset.g); render(); });
-  const tsv = () => ['発注番号\t製品\t仕入先\t発注日\t出荷予定\t入荷予定／入荷日\t数量\t状況'].concat(lines.map(x => [x.no, x.product, x.supplier, dl(x.orderDate), dl(x.ship), dl(x.due), x.qty, x.status].join('\t'))).join('\n');
+  const lines = statusLines(), gs = IP.groupOrders(lines);
+  gs.sort((a, b) => (a.status === '入荷済') - (b.status === '入荷済') || IP.daysBetween(b.due, a.due));
+  const itemsOf = g => { const m = {}; g.items.forEach(i => { m[i.product] = (m[i.product] || 0) + i.qty; }); return Object.keys(m).map(k => k + ' ×' + fmt(m[k])).join('、'); };
+  const dueTxt = g => g.dueMax && IP.daysBetween(g.due, g.dueMax) > 0 ? dl(g.due) + ' 〜 ' + dl(g.dueMax) : dl(g.due);
+  const trs = gs.map(g => `<tr><td><b>${esc(g.orderNo || '—')}</b></td><td>${dl(g.orderDate)}</td><td>${dl(g.ship)}</td><td>${dueTxt(g)}</td><td>${esc(itemsOf(g))}</td><td class="num">${fmt(g.qty)}</td><td style="font-size:12px;color:var(--sub)">${esc(g.pos.join('、'))}</td>
+    <td><span class="badge ${g.status === '遅れ' ? 'b-red' : g.status === '入荷済' ? 'b-gray' : 'b-green'}">${g.status}</span></td></tr>`).join('');
+  view.innerHTML = `<div class="card"><h2>発注状況（SHUNHE向けすべて・オーダーNoごと）</h2>
+    <div class="row"><span style="flex:1"></span><button class="btn sec" id="cpBtn">コピー（Excelに貼れる形）</button><button class="btn" id="csvBtn">CSVで保存</button></div>
+    <div class="scroll"><table><thead><tr><th>オーダーNo</th><th>発注日</th><th>SHUNHE出荷</th><th>入荷予定／入荷日</th><th>内訳（品目×数量）</th><th class="num">数量</th><th>発注番号（PO）</th><th>状況</th></tr></thead><tbody>${trs || '<tr><td colspan="8" class="muted">該当の発注がありません</td></tr>'}</tbody></table></div>
+    <p class="note">オーダーNoは、SMILEの発注の「備考」に入れた番号（例：20261127-0001）です。同じオーダーNoの発注行をまとめています。未入荷の発注は「確定済_購買発注一覧」、入荷済みは「受入明細出力」（直近120日）から作っています。SHUNHE出荷日は、発注の「メモ１」に書いた出荷日から読み取っています（書き方が違うと空欄になります）。入荷済みの行は、発注の備考が受入にないため、発注番号だけで表示します。</p></div>`;
+  const tsv = () => ['オーダーNo\t発注日\tSHUNHE出荷\t入荷予定／入荷日\t内訳\t数量\t発注番号\t状況'].concat(gs.map(g => [g.orderNo, dl(g.orderDate), dl(g.ship), dueTxt(g), itemsOf(g), g.qty, g.pos.join('、'), g.status].join('\t'))).join('\n');
   document.getElementById('cpBtn').onclick = async () => { try { await navigator.clipboard.writeText(tsv()); alert('コピーしました。Excelに貼り付けてください。'); } catch (e) { alert('コピーできませんでした：' + e.message); } };
   document.getElementById('csvBtn').onclick = () => {
     const csv = '﻿' + tsv().split('\n').map(l => l.split('\t').map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\r\n');
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = '発注状況_' + CALC.today.y + String(CALC.today.m).padStart(2, '0') + String(CALC.today.d).padStart(2, '0') + '.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = '発注状況_' + CALC.today.y + String(CALC.today.m).padStart(2, '0') + String(CALC.today.d).padStart(2, '0') + '.csv'; a.click();
   };
 }
 
@@ -709,7 +726,7 @@ function loadDemo() {
   const dd = (n) => { const x = new Date(Date.now() + n * 86400000); return x.getFullYear() * 10000 + (x.getMonth() + 1) * 100 + x.getDate(); };
   DATA = {
     config: {
-      fx: { rate: 150, updated: '架空' }, freight: { items: [{ label: '海上運賃', usd: 800 }, { label: '通関・陸送など', jpy: 120000 }] },
+      statusSupplier: '架空', fx: { rate: 150, updated: '架空' }, freight: { items: [{ label: '海上運賃', usd: 800 }, { label: '通関・陸送など', jpy: 120000 }] },
       products: [
         { key: 'a', name: 'サンプルカートA', group: 'サンプルカート', supplier: '架空商事', currency: 'USD', codes: ['DEMO-A'], containerQty: 1500, moq: 1500, orderPoint: 600, minPrice: 6000, freight: true, costVersions: [{ label: '2024年版', fob: 28, rate: 140, freightPerUnit: 150 }, { label: '2025年版', fob: 29.5, rate: 150, freightPerUnit: 150 }, { label: '2026年版', fob: 30, rate: 150, freightPerUnit: 160 }] },
         { key: 'b', name: 'サンプルカートB', group: 'サンプルカート', supplier: '架空商事', currency: 'USD', codes: ['DEMO-B'], containerQty: 1200, moq: 1200, orderPointMonths: 3, minPrice: 7000, freight: true, costVersions: [{ label: '2025年版', fob: 33, rate: 150, freightPerUnit: 160 }] },
@@ -719,7 +736,7 @@ function loadDemo() {
       ]
     },
     facts: { rows, order_rows: [ord('DEMO-A', 150, dd(20), '900001', 'ｻﾝﾌﾟﾙ得意先1'), ord('DEMO-A', 90, dd(50), '900002', 'ｻﾝﾌﾟﾙ得意先2'), ord('DEMO-B', 60, dd(15), '900003', 'ｻﾝﾌﾟﾙ得意先3'), ord('DEMO-S', 10, dd(10), '900004', 'ｻﾝﾌﾟﾙ得意先1')], build_meta: { order_status: { kind: 'flag', col: '完納区分名' } } },
-    po: [{ '入出庫区分': '1', '発注区分': '1', '商品コード': 'DEMO-A', '発注数量': '1500', '納期日': String(dd(70)), '発注日': String(dd(-20)), '入出荷予定日': String(dd(40)), '発注番号': 'DEMO-PO1', '仕入先略称': '架空商事' },
+    po: [{ '備考': '20261207-0001', 'メモ１': 'SHIPPING DATE:1.2.2027', '仕入先略称': '架空商事', '入出庫区分': '1', '発注区分': '1', '商品コード': 'DEMO-A', '発注数量': '1500', '納期日': String(dd(70)), '発注日': String(dd(-20)), '入出荷予定日': String(dd(40)), '発注番号': 'DEMO-PO1', '仕入先略称': '架空商事' },
     { '入出庫区分': '1', '発注区分': '1', '商品コード': 'DEMO-L', '発注数量': '100', '納期日': String(dd(-5)), '発注日': String(dd(-90)), '入出荷予定日': String(dd(-30)), '発注番号': 'DEMO-PO2', '仕入先略称': '架空工業' }],
     rcv: [{ '品目コード': 'DEMO-A', '伝票日付': String(dd(-45)), '受入数量': '1500', '発注№': 'DEMO-PO0', '仕入先名略称': '架空商事' }],
     stock: [{ '品目名': 'ｻﾝﾌﾟﾙｶｰﾄA', '現在庫数': '1100' }, { '品目名': 'ｻﾝﾌﾟﾙｶｰﾄB', '現在庫数': '700' }, { '品目名': 'ｻﾝﾌﾟﾙﾚﾍﾞﾗｰ', '現在庫数': '60' }, { '品目名': 'ｻﾝﾌﾟﾙﾚﾍﾞﾗｰ用ｽﾌﾟﾘﾝｸﾞ', '現在庫数': '45' }]
