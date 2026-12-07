@@ -120,7 +120,7 @@
 const IP = ImportPlanningCore;
 const SCOPES = ['User.Read', 'Sites.Read.All', 'Files.Read.All'];
 const MASTERS_DRIVE_ID = 'b!JT-BVyiLrECv-h59BtVoApKOQutjbKlGoUT2oig6LyO5ej8pUQ4QQIYH904CzeZ8';
-const FILES = { config: 'import_planning.json', facts: 'dashboard_facts.json', po: '確定済_購買発注一覧.csv', rcv: '受入明細出力.csv', stock: '有効在庫一覧表.csv' };
+const FILES = { config: 'import_planning.json', facts: 'dashboard_facts.json', po: '確定済_購買発注一覧.csv', rcv: '受入明細出力.csv', rcvMore: ['受入明細出力2604-09.txt', '受入明細出力2610.txt'], stock: '有効在庫一覧表.csv' };
 const TANA = { site: 'hanaokacorp.sharepoint.com,57813f25-8b28-40ac-affa-1e7d06d56802,eb428e92-6c63-46a9-a144-f6a2283a2f23', inputList: '0857ec97-bb34-4d67-bd21-d8555cf99ff4', periodList: 'c8f1396a-35f7-479e-b219-54eaff73c902' };   // FUJIN_棚卸入力・FUJIN_棚卸期間（読むだけ）
 const SRC_LABEL = { tana: '実棚（FUJIN棚卸）', config: '設定', facts: '売上・受注', po: '発注', rcv: '入荷', stock: '現在庫' };
 
@@ -256,7 +256,14 @@ async function loadAll() {
     ['config', async () => { DATA.config = JSON.parse((await fetchMasters(FILES.config)).text); }],
     ['facts', async () => { DATA.facts = JSON.parse((await fetchMasters(FILES.facts)).text); }],
     ['po', async () => { DATA.po = IP.toObjects(IP.parseCsv((await fetchMasters(FILES.po)).text)); }],
-    ['rcv', async () => { DATA.rcv = IP.toObjects(IP.parseCsv((await fetchMasters(FILES.rcv)).text)); }],
+    ['rcv', async () => {   // 今月分のCSV＋過去分のファイル（4〜9月・10月）。無い月のファイルは読み飛ばす。連番で重複を除く
+      const all = IP.toObjects(IP.parseCsv((await fetchMasters(FILES.rcv)).text)), seen = new Set(all.map(o => o['処理連番']).filter(Boolean));
+      for (const n of FILES.rcvMore) {
+        try { IP.toObjects(IP.parseCsv((await fetchMasters(n)).text)).forEach(o => { const k = o['処理連番']; if (k && seen.has(k)) return; if (k) seen.add(k); all.push(o); }); }
+        catch (e) { if (!e.notFound) throw e; }
+      }
+      DATA.rcv = all;
+    }],
     ['stock', async () => { const f = await fetchMasters(FILES.stock); DATA.stock = IP.toObjects(IP.parseCsv(f.text), '品目名'); STATE.stockAt = f.modified; }],
   ];
   const loadT = (async () => {   // 実棚は設定（品目コード）を読んだあと。失敗しても他の画面は止めない
@@ -298,8 +305,9 @@ function compute() {
       });
     } else { c.sales = {}; c.names = Object.assign({}, tanaNames(codes), p.stockNames || {}); c.open = { usable: false, list: [], total: 0, byYm: {}, reason: hasCodes ? '売上・受注データが読めません' : '' }; }
     c.stock = STATE.loaded.stock ? IP.currentStock(stockMap, c.names) : { value: null, hit: 0, miss: [] };
-    c.pos = (hasCodes && STATE.loaded.po) ? IP.openPurchases(DATA.po, codes, today) : [];
-    c.rcv = (hasCodes && STATE.loaded.rcv) ? IP.receipts(DATA.rcv, codes, IP.addMonths(curYm, -10)) : { list: [], byYm: {} };
+    const rcodes = IP.codeSet({ codes: (p.codes || []).concat(p.rcvCodes || []) });   // 受入・発注だけで使う別コード（例：PAL360のフレーム）
+    c.pos = (hasCodes && STATE.loaded.po) ? IP.openPurchases(DATA.po, rcodes, today) : [];
+    c.rcv = (hasCodes && STATE.loaded.rcv) ? IP.receipts(DATA.rcv, rcodes, IP.addMonths(curYm, -10)) : { list: [], byYm: {} };
     const poBy = {};
     c.pos.forEach(x => { const k = IP.ymOf(x.due); poBy[k] = (poBy[k] || 0) + x.qty; });
     c.poTotal = c.pos.reduce((s, x) => s + x.qty, 0);
