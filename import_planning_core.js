@@ -376,6 +376,20 @@
     return last.jisseki + (smileNow - last.book);
   };
 
+  /* ---------- 実棚起点の予想在庫（Excelの「在庫＝前月＋入荷−売上」と同じ考え方）----------
+     実棚の月の翌月から今月までの入荷・売上を使う（月単位の概算。実棚の月の動きは含めない）。
+     差＝いまのSMILE在庫−予想。大きいと、SMILEの在庫がずれている可能性がある。 */
+  IP.expectedFromAnchor = function (anchorYm, qty, sales, rcvByYm, curYm) {
+    var e = +qty || 0, n = 0, m = IP.addMonths(anchorYm, 1);
+    while (m <= curYm && n < 60) { e += ((rcvByYm || {})[m] || 0) - ((sales || {})[m] || 0); m = IP.addMonths(m, 1); n++; }
+    return { expected: e, months: n };
+  };
+  IP.driftFlag = function (expected, smile) {
+    if (smile == null || expected == null) return null;
+    var diff = smile - expected, th = Math.max(10, Math.abs(expected) * 0.03);
+    return { diff: diff, level: Math.abs(diff) >= th * 2 ? 'big' : Math.abs(diff) >= th ? 'warn' : 'ok' };
+  };
+
   root.ImportPlanningCore = IP;
   if (typeof module !== 'undefined' && module.exports) module.exports = IP;
 })(typeof window !== 'undefined' ? window : globalThis);
