@@ -1021,6 +1021,21 @@ def upstream_safety_stock(item_code):
 stock_by_name = {}
 stock_basis_date_ledger = None  # 有効在庫台帳の作成日(file mtime)
 
+stock_dup_names = set()  # 有効在庫一覧表で同名・現在庫違いの行がある品目名
+def _pick_stock_row(rows):
+    """有効在庫一覧表で同じ品目名が複数行あるときに、使う1行を選ぶ（2026-12-07）。
+    RPA の出力を「予定があるもののみ」から全件に変えたため、同名の行が増えた。
+    1) 入庫予定か出庫予定がある行を優先（全件化の前に使っていた行と同じになる。複数なら最後の行）
+    2) どれも予定が無ければ、現在庫が0でない最後の行
+    3) それも無ければ最後の行
+    rows: (現在庫, 入庫予定, 出庫予定, 中身) の並び。中身を返す。"""
+    planned = [r for r in rows if (r[1] or 0) != 0 or (r[2] or 0) != 0]
+    if planned:
+        return planned[-1][3]
+    nonzero = [r for r in rows if (r[0] or 0) != 0]
+    return (nonzero or rows)[-1][3]
+
+
 def _try_read_stock_ledger(path: Path):
     """有効在庫一覧 (UTF-16 TSV / UTF-8 CSV 両対応) を読む。読めなかったら None。"""
     if not path.exists(): return None
@@ -1065,12 +1080,20 @@ def _try_read_stock_ledger(path: Path):
             s = (s or "").strip().strip('"').replace(",","")
             try: return float(s)
             except: return None
-        by_name[name] = {
+        _rec = {
             "current": to_f(cols[2]),
             "incoming": to_f(cols[4]),
             "outgoing": to_f(cols[5]),
             "effective": to_f(cols[6]),
         }
+        by_name.setdefault(name, []).append((_rec["current"], _rec["incoming"], _rec["outgoing"], _rec))
+    # 同名が複数行ある品目名は1行を選ぶ。現在庫が行ごとに違う品目名は帰属未確定として覚えておく
+    for _nm, _rows in by_name.items():
+        if len(_rows) > 1 and len({r[0] for r in _rows}) > 1:
+            stock_dup_names.add(_nm)
+    by_name = {_nm: _pick_stock_row(_rows) for _nm, _rows in by_name.items()}
+    if stock_dup_names:
+        print(f"[有効在庫一覧] ⚠ 同名で現在庫が違う行がある品目名: {len(stock_dup_names)}件 例 {sorted(stock_dup_names)[:5]}")
     return by_name if by_name else None
 
 # 優先順: SharedMasters (CSV/TXT) > data/ (古いTXT)
@@ -1901,8 +1924,8 @@ for code in item_master:
     if s.get('current') is not None:
         node_current[code] = s['current']
         _matched_current += 1
-        if code in _ambig_codes:
-            node_stock_ambiguous.add(code)  # 同名複数 → 帰属未確定
+        if code in _ambig_codes or nm in stock_dup_names:
+            node_stock_ambiguous.add(code)  # 同名複数 → 帰属未確定（品目マスタ側・在庫一覧側のどちらでも）
     # 有効在庫のフォールバックは在庫一覧の effective を使う(古いがゼロよりマシ)
     if code not in node_eff and s.get('effective') is not None:
         node_eff[code] = s['effective']

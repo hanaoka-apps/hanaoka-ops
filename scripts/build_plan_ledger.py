@@ -46,6 +46,20 @@ FRAME_KEY = "ﾌﾚｰﾑ FULL ASSY"
 HANDLE_KEY = "ﾊﾝﾄﾞﾙ FULL ASSY"
 
 
+
+def _pick_stock_row(rows):
+    """有効在庫一覧表で同じ品目名が複数行あるときに、使う1行を選ぶ（2026-12-07）。
+    RPA の出力を「予定があるもののみ」から全件に変えたため、同名の行が増えた。
+    1) 入庫予定か出庫予定がある行を優先（全件化の前に使っていた行と同じになる。複数なら最後の行）
+    2) どれも予定が無ければ、現在庫が0でない最後の行
+    3) それも無ければ最後の行
+    rows: (現在庫, 入庫予定, 出庫予定, 中身) の並び。中身を返す。"""
+    planned = [r for r in rows if (r[1] or 0) != 0 or (r[2] or 0) != 0]
+    if planned:
+        return planned[-1][3]
+    nonzero = [r for r in rows if (r[0] or 0) != 0]
+    return (nonzero or rows)[-1][3]
+
 def nk(s):
     return unicodedata.normalize("NFKC", s or "").strip()
 
@@ -144,10 +158,13 @@ def main():
         hi = next((i for i, r in enumerate(rows) if r and nk(r[0]) == "品目名"), None)
         if hi is not None:
             h = {nk(k): i for i, k in enumerate(rows[hi])}
+            _by = {}
             for r in rows[hi + 1:]:
                 if r and r[0].strip():
                     gg = lambda k: r[h[k]] if k in h and h[k] < len(r) else ""
-                    stock[nk(r[0])] = sf(gg("現在庫数"))
+                    cur = sf(gg("現在庫数"))
+                    _by.setdefault(nk(r[0]), []).append((cur, sf(gg("入庫予定数")), sf(gg("出庫予定数")), cur))
+            stock = {k: _pick_stock_row(v) for k, v in _by.items()}
     stock_mtime = ""
     if (DATA / "_stock_mtime.txt").exists():
         stock_mtime = (DATA / "_stock_mtime.txt").read_text(encoding="utf-8").strip()[:16]
