@@ -1352,12 +1352,14 @@ function cellInput(td, focus) {
 }
 function cellText(inp) { const td = inp && inp.parentElement; if (td && td.classList.contains('ec')) td.textContent = inp.value; }
 const tdOf = key => document.querySelector(`#planBody td[data-k="${key}"]`);
-/* ＋−を書かずに入れた今日から先の計画：増やした分は遅れの挽回、減らした分は先行の調整として数える。
-   このマスを元のままにしたときの遅れ・先行を見て決める */
-function autoRec(ri, di, total, ot, orc) {
+/* ＋−を書かずに入れた先の計画：増やした分は遅れの挽回、減らした分は先行の調整として数える。
+   このマスを元のままにしたときの遅れ・先行を見て決める。asOf を渡したときは「その日までの遅れ・先行」で見る（実績を後から入れたとき） */
+function autoRec(ri, di, total, ot, orc, asOf) {
   const key = ri + ':p:' + di, keep = S.edits[key], had = key in S.edits;
   S.edits[key] = { total: ot == null ? 0 : ot, rec: orc };
-  const c0 = kcalc(ri), diff = total - (ot || 0);
+  let c0;
+  if (asOf) { const { p, a, rc } = krow(ri); c0 = NC.kanriCalc(S.FR.kanri.dates, p, a, asOf, S.FR.hol, rc); } else c0 = kcalc(ri);
+  const diff = total - (ot || 0);
   if (had) S.edits[key] = keep; else delete S.edits[key];
   let add = 0;
   if (diff > 0) {
@@ -1369,19 +1371,50 @@ function autoRec(ri, di, total, ot, orc) {
     /* 遅れの挽回分があるのに計画を減らしたら、その分は挽回を取り消す（上と同じ考え方） */
     add -= Math.min(-diff + add, Math.max(0, c0.recPlan));
   }
-  return ((orc || 0) + add) || null;
+  let rc = ((orc || 0) + add) || null;
+  if (rc > 0 && rc > total) rc = total > 0 ? total : null;     // 挽回はそのマスの計画より多くしない
+  return rc;
 }
-/* 実績を入れ直したら、同じ行でこの画面で入れた（＋−なしの）先の計画の挽回・調整を数え直す。
-   計画を先に、実績を後に入れても挽回として数える（12/7 花岡専務：DL 鍍金出し 12/4 の分を 12/7 に入れたのに挽回なしだった） */
-function reAuto(ri) {
-  const keys = Object.keys(S.edits).filter(k => { const [r, kk] = k.split(':'); return +r === ri && kk === 'p' && S.edits[k] && S.edits[k].auto; })
+/* 前に保存した計画の直しのうち、印（挽回・調整）が付いていないもの（保存の記録から探す）。
+   実績の日（da）の 0 時から後に直された、da より後の日の計画。工場が「計画を保存 → 後で実績を保存」と分けて入れても拾う（12/7 花岡専務） */
+function logAutoCells(ri, da) {
+  const K = S.FR.kanri, r = K.rows[ri], log = (S.kj && S.kj.js && S.kj.js.log) || [], start = day0(K.dates[da]).getTime();
+  const ix = {}; K.dates.forEach((d, i) => { ix[iso(d)] = i; });
+  const first = {}, last = {};
+  log.forEach(l => {
+    if (l.kind !== '計画' || l.item !== r.item || l.proc !== r.proc) return;
+    const j = ix[l.day]; if (j == null || j <= da || new Date(l.at).getTime() < start) return;
+    if (!(j in first)) first[j] = l; last[j] = l;
+  });
+  const out = [];
+  Object.keys(first).forEach(js => {
+    const j = +js, key = ri + ':p:' + j;
+    if (key in S.edits) return;                                   // この画面で入れたマスは別に数える
+    if (r.rec && r.rec[j]) return;                                 // もう印が付いている
+    if (last[j].to !== NC.planText(r.plan[j], r.rec ? r.rec[j] : null)) return;   // 記録と今の数が合わない（ほかで直された）
+    const o = NC.parsePlanCell(first[j].from);
+    if (o === undefined) return;
+    out.push({ key, j, ot: o ? o.total : null, orc: o ? o.rec : null });
+  });
+  return out;
+}
+/* 実績を入れ直したら、同じ行の先の計画の挽回・調整を、その実績の日までの遅れ・先行で数え直す。
+   ・この画面で＋−を書かずに入れた先の計画（計画を先に、実績を後に入れたとき）
+   ・前に保存した計画の直しで、印が付いていないもの（計画を保存したあとで、実績を別に保存したとき）
+   （12/7 花岡専務：DL 鍍金出し 12/4 の分を 12/7 に入れたのに挽回なしだった） */
+function reAuto(ri, da) {
+  const K = S.FR.kanri, r = K.rows[ri];
+  const asOf = da == null ? null : new Date(K.dates[da].getFullYear(), K.dates[da].getMonth(), K.dates[da].getDate() + 1);
+  if (da != null) logAutoCells(ri, da).forEach(c => { S.edits[c.key] = { total: r.plan[c.j], rec: r.rec ? r.rec[c.j] : null, auto: { ot: c.ot, orc: c.orc, saved: true } }; });
+  const keys = Object.keys(S.edits).filter(k => { const [rr, kk] = k.split(':'); return +rr === ri && kk === 'p' && S.edits[k] && S.edits[k].auto; })
     .sort((a, b) => +a.split(':')[2] - +b.split(':')[2]);
   keys.forEach(k => { const v = S.edits[k]; S.edits[k] = { total: v.auto.ot == null ? 0 : v.auto.ot, rec: v.auto.orc, auto: v.auto, _tmp: v.total }; });
   keys.forEach(k => { const v = S.edits[k], di = +k.split(':')[2], total = v._tmp;
-    let rc = autoRec(ri, di, total, v.auto.ot, v.auto.orc);
-    if (rc > 0 && rc > total) rc = total > 0 ? total : null;
+    const rc = autoRec(ri, di, total, v.auto.ot, v.auto.orc, asOf);
     S.edits[k] = { total, rec: rc, auto: v.auto };
-    const td = tdOf(k); if (td) { td.classList.toggle('rec', !!rc); if (!td.querySelector('input')) td.textContent = total; }
+    /* 前に保存したマスで、数え直しても同じなら変更にしない */
+    if (v.auto.saved && total === r.plan[di] && (rc || null) === ((r.rec && r.rec[di]) || null)) delete S.edits[k];
+    const td = tdOf(k); if (td) { td.classList.toggle('rec', !!rc); td.classList.toggle('chg', k in S.edits); if (!td.querySelector('input')) td.textContent = total; }
   });
 }
 function onEdit(e) {
@@ -1409,7 +1442,7 @@ function onEdit(e) {
     if (raw !== '' && !/^\d{1,5}$/.test(raw)) { inp.value = raw.replace(/[^\d]/g, ''); return; }
     const v = raw === '' ? null : +raw, orig = r.act[+di];
     if (v === orig || (v == null && orig == null)) delete S.edits[key]; else S.edits[key] = v;
-    reAuto(+ri);
+    reAuto(+ri, +di);
   }
   inp.parentElement.classList.toggle('chg', key in S.edits);
   const { p, a } = krow(+ri), c = kcalc(+ri);
