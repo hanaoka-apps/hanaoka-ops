@@ -1053,6 +1053,13 @@ def _try_read_stock_ledger(path: Path):
         try:
             with open(path, encoding="utf-8-sig") as f:
                 content = f.read()
+        except UnicodeDecodeError:
+            # 2026-12-07: RPA の全件出力は Shift-JIS(cp932) で置かれる。UTF-8 で読めなければ cp932 で読む
+            try:
+                with open(path, encoding="cp932", errors="replace") as f:
+                    content = f.read()
+            except Exception:
+                return None
         except Exception:
             return None
     if not content: return None

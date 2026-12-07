@@ -29,6 +29,7 @@
 出力: data/plan_ledger.json (公開Pagesに置かず upload_fujin_data.py で SharePoint へ)
 """
 import csv
+import io
 import json
 import unicodedata
 from collections import defaultdict
@@ -153,8 +154,13 @@ def main():
     stock = {}
     p = DATA / "有効在庫一覧表.csv"
     if p.exists():
-        with open(p, "r", encoding="utf-8-sig", errors="replace") as f:
-            rows = list(csv.reader(f))
+        # 2026-12-07: RPA の全件出力は Shift-JIS(cp932)。UTF-8 で読めなければ cp932 で読む
+        _raw = p.read_bytes()
+        try:
+            _txt = _raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            _txt = _raw.decode("cp932", errors="replace")
+        rows = list(csv.reader(io.StringIO(_txt)))
         hi = next((i for i, r in enumerate(rows) if r and nk(r[0]) == "品目名"), None)
         if hi is not None:
             h = {nk(k): i for i, k in enumerate(rows[hi])}
