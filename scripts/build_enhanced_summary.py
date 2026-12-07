@@ -478,6 +478,9 @@ bom_default_parent_to_children: dict[str, set[str]] = {}
 bom_default_child_to_parents: dict[str, set[str]] = {}
 bom_seiban_parent_to_children: dict[str, dict[str, set[str]]] = {}  # {seiban: {parent: {children}}}
 bom_seiban_child_to_parents:  dict[str, dict[str, set[str]]] = {}   # {seiban: {child: {parents}}}
+# 通常構成の取数（1個の親に子がいくつ要るか）= 取数(分子)÷取数(分母)。
+# 同じ親子が何行もあるときは最初の行の値を使う（足さない。build_work_instructions.py と同じ決まり）
+bom_default_qty: dict[str, dict[str, float]] = {}
 # Phase 2 BOM は SharedMasters (最新) を直読 (data/ は古いスナップショット保管庫)
 _bom_src_phase2 = SHARED / "構成マスタ.csv" if (SHARED / "構成マスタ.csv").exists() else DATA / "構成マスタ.csv"
 print(f"[構成マスタ Phase 2] 読込元: {_bom_src_phase2}")
@@ -501,6 +504,12 @@ with open(_bom_src_phase2, encoding="utf-8-sig") as f:
         else:
             bom_default_parent_to_children.setdefault(parent, set()).add(child)
             bom_default_child_to_parents .setdefault(child,  set()).add(parent)
+            try: _qn = float((row.get("取数(分子)") or "1").replace(",", ""))
+            except: _qn = 1.0
+            try: _qd = float((row.get("取数(分母)") or "1").replace(",", ""))
+            except: _qd = 1.0
+            _q = (_qn / _qd) if _qd else 1.0
+            bom_default_qty.setdefault(parent, {}).setdefault(child, _q)
 print(f"[構成マスタ Phase 2] 通常BOM 親{len(bom_default_parent_to_children):,} / "
       f"製番別BOM {len(bom_seiban_parent_to_children):,}製番")
 
@@ -1971,6 +1980,13 @@ for r in records:
 #    Phase 2 設計のまま変更しない(判定結果への影響は別途レビュー)。
 bom_p2c = {p: sorted(cs) for p, cs in bom_default_parent_to_children.items()}
 bom_c2p = {c: sorted(ps) for c, ps in bom_default_child_to_parents.items()}
+# 取数が1でない親子だけ出す（画面は「親子があって ここに無ければ 1」と読む）
+bom_q = {}
+for _p, _cs in bom_default_qty.items():
+    for _c, _q in _cs.items():
+        if abs(_q - 1.0) > 1e-9:
+            bom_q.setdefault(_p, {})[_c] = round(_q, 4)
+print(f"[構成マスタ 取数] 1以外の親子 {sum(len(v) for v in bom_q.values()):,}件")
 
 # 発注残: 確定済_購買発注一覧の (発注数量 - 受入数量) を品目別に合算
 order_residual_by_code = {}
@@ -2782,6 +2798,10 @@ body.fullpanel #detail .dv-meta { font-size: 11px !important; }
 .dv-svg-host text.tn{font-family:"SF Mono","Menlo",monospace;font-size:9.5px;fill:#1e40af}
 .dv-svg-host text.bd{font-size:9.5px;font-weight:700}
 .dv-svg-host path.edge{fill:none;stroke:#cbd5e1;stroke-width:1}
+/* 取数（2026-12-07）：ノード右上の札 */
+.dv-svg-host .node rect.qty-pill,.dv-svg-host .node:hover rect.qty-pill,.dv-svg-host .node.focus rect.qty-pill{fill:#e0f2fe;stroke:#7dd3fc;stroke-width:.8;stroke-dasharray:none;filter:none}
+.dv-svg-host .node rect.qty-pill.vary,.dv-svg-host .node:hover rect.qty-pill.vary,.dv-svg-host .node.focus rect.qty-pill.vary{fill:#fef3c7;stroke:#f59e0b}
+.dv-svg-host text.qty{font-size:9px;font-weight:700;fill:#0c4a6e}
 .dv-svg-host rect.lvbox{fill:#475569}
 
 /* 凡例 */
@@ -3397,6 +3417,7 @@ try {
   if (_nc) _nc.title = "現在庫(" + TODAY + "基準・物理在庫)＜0。出荷済売上で枯渇";
 } catch (_) {}
 const BOM_P2C = _RP.BOM_P2C || {};  // parent → [children]  (2026-07-14〜 通常構成のみ・全件。製番別はWI_BOM_BY_SEIBANで補完)
+const BOM_Q   = _RP.BOM_Q   || {};  // 取数 {親: {子: 取数}}。1の親子は入っていない（2026-12-07〜）
 const BOM_C2P = _RP.BOM_C2P || {};  // child → [parents]   (2026-07-14〜 通常構成のみ・全件。親方向は dvGetParentsSeiban を使う)
 const NODE_INFO = _RP.NODE_INFO || {};  // code → {n, e, d, s, rid, ol}
 const KOUTEI_MASTER = _RP.KOUTEI_MASTER || [];  // 工程マスタ全件(工程検索用。手配に出ない工程も含む)
@@ -3422,9 +3443,33 @@ function _wiBomChildren(code, seiban) {
   if (window.WI_BOM_DEFAULT && window.WI_BOM_DEFAULT[code]) {
     return { rows: window.WI_BOM_DEFAULT[code], mode: seiban ? 'fallback' : 'default' };
   }
-  // フォールバック: merged BOM (work_instructions.js 不在時 or 構成マスタにない品目)
+  // フォールバック: 通常構成 (BOM_P2C) と取数 (BOM_Q)
   const codes = BOM_P2C[code] || [];
-  return { rows: codes.map(c => ({ c: c, q: 1 })), mode: 'merged' };
+  const qm = BOM_Q[code] || {};
+  return { rows: codes.map(c => ({ c: c, q: (qm[c] !== undefined ? qm[c] : 1) })), mode: 'merged' };
+}
+// 親1個あたりの子の取数。分からないときは null
+function dvQty(parent, child, seiban) {
+  const rows = _wiBomChildren(parent, seiban).rows;
+  for (const r of rows) { if (r.c === child) return (typeof r.q === 'number') ? r.q : 1; }
+  return null;
+}
+// 取数の見せ方（0.5 や 1.25 もそのまま。最大4桁）
+function dvFmtQty(q) {
+  return (Math.round(q * 10000) / 10000).toLocaleString('ja-JP', {maximumFractionDigits: 4});
+}
+// その品目が親によって何個ずつ使われるか → {min, max, n}（親が無ければ null）
+function dvQtyRange(code, seiban) {
+  const parents = dvGetParentsSeiban(code, seiban);
+  let min = Infinity, max = -Infinity, n = 0;
+  for (const p of parents) {
+    const q = dvQty(p, code, seiban);
+    if (q === null) continue;
+    if (q < min) min = q;
+    if (q > max) max = q;
+    n++;
+  }
+  return n ? {min, max, n} : null;
 }
 function dvGetChildrenSeiban(code, seiban) {
   const r = _wiBomChildren(code, seiban);
@@ -4500,6 +4545,10 @@ function dvRenderSvg(){
       svg += `<path class="edge" style="${edgeStyle}" d="M ${e.x1} ${e.y1} C ${e.x1} ${midY} ${e.x2} ${midY} ${e.x2} ${e.y2}"/>`;
     }
   }
+  // ---- 取数（ノード右上の札で使う。線の上には出さない：つながりが多いと潰れるため 2026-12-07）----
+  const _qSb = dvCurrentSeiban();
+  const _qRange = {};
+  for(const nd of dvLayout.nodes){ _qRange[nd.code] = dvQtyRange(nd.code, _qSb); }
   // ---- 工程ドット: ノード直下中央に大きめで固定表示 ----
   // 雅さん指示 2026-05-13: バッジは見えにくいのでドットに戻し、視認性アップ
   // - 親ノード下端のすぐ下中央に横一列(縦ツリー) / 右側中央に縦一列(横ツリー)
@@ -4583,6 +4632,21 @@ function dvRenderSvg(){
       svg += `<text class="metric" x="${n.x+7}" y="${n.y+63}">現在庫 ${cur}</text>`;
     }
     if(!isDummy) svg += `<text class="metric" x="${n.x+DV_NODE_W-7}" y="${n.y+63}" text-anchor="end" fill="#78350f">共通 ${commonCount}</text>`;
+    // 右上に取数（親1個あたりの使用数）。親によって違うときは「2〜8」と幅で出す
+    const rg = _qRange[n.code];
+    if(rg){
+      const qv = '×' + (rg.min === rg.max ? dvFmtQty(rg.min) : dvFmtQty(rg.min) + '〜' + dvFmtQty(rg.max));
+      // 幅を文字から見積もる（漢字・かなは広め）。Lv の札に重なるなら「取数」を省く
+      const _tw = (t) => Array.from(t).reduce((a, ch) => a + (/[\u3000-\u9fff\uff00-\uffef]/.test(ch) ? 9 : 5.8), 0);
+      const qOff = isDummy ? 58 : 0;  // ダミーの札が右上にあるときは、その左に置く
+      const qRoom = DV_NODE_W - 8 - lvW - 6 - qOff;
+      let qt = '取数 ' + qv;
+      if(_tw(qt) + 10 > qRoom) qt = qv;
+      const qw = Math.min(qRoom, _tw(qt) + 10);
+      const qTip = rg.min === rg.max ? `親1個あたり ${dvFmtQty(rg.min)}個使う（親${rg.n}件）` : `親によって ${dvFmtQty(rg.min)}〜${dvFmtQty(rg.max)}個（親${rg.n}件）。親ごとの取数は右側の「使われている親品目」で見られます`;
+      svg += `<rect class="qty-pill${rg.min===rg.max?'':' vary'}" x="${n.x+DV_NODE_W-4-qOff-qw}" y="${n.y+4}" width="${qw}" height="13" rx="6.5"><title>${escapeHtml(qTip)}</title></rect>`;
+      svg += `<text class="qty" x="${n.x+DV_NODE_W-4-qOff-qw/2}" y="${n.y+13.5}" text-anchor="middle">${escapeHtml(qt)}</text>`;
+    }
     svg += `</g>`;
   }
   svg += `</svg>`;
@@ -5150,7 +5214,9 @@ function dvRenderTabInfo(){
       <ul style="list-style:none;padding:0;margin:0;font-size:11.5px">`;
     parents.slice(0, 30).forEach(p=>{
       const pni = NODE_INFO[p] || {};
-      html += `<li style="padding:3px 0"><span class="dv-link" onclick="setDetailFocus('${escapeHtml(p)}')">${escapeHtml(p)}</span> ${escapeHtml(pni.n||"")}</li>`;
+      const pq = dvQty(p, code, _sbInfo);
+      const pqBadge = (pq === null) ? '' : `<span style="margin-left:auto;padding-left:8px;white-space:nowrap;color:#0e7490;font-weight:700;font-size:11px" title="この親1個に使う数（構成マスタの取数）">×${dvFmtQty(pq)}</span>`;
+      html += `<li style="padding:3px 0;display:flex;align-items:baseline;gap:4px"><span class="dv-link" onclick="setDetailFocus('${escapeHtml(p)}')">${escapeHtml(p)}</span> <span style="min-width:0">${escapeHtml(pni.n||"")}</span>${pqBadge}</li>`;
     });
     html += `</ul></div>`;
   }
@@ -6807,6 +6873,7 @@ _rp_data = {
     "NAMES": item_names,
     "BOM_P2C": bom_p2c,
     "BOM_C2P": bom_c2p,
+    "BOM_Q": bom_q,  # 取数（1以外の親子だけ。{親: {子: 取数}}）2026-12-07〜
     "NODE_INFO": node_info,
     "KOUTEI_MASTER": _koutei_master,
     "ITEM_MASTER": _item_master,
