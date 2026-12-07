@@ -107,6 +107,7 @@
     <button class="tab" data-tab="status">発注状況</button>
     <button class="tab" data-tab="shiire">月次の仕入</button>
     <button class="tab" data-tab="tana">実棚の履歴</button>
+    <button class="tab" data-tab="tjm">TJM見積もり</button>
     <button class="tab" data-tab="find">品目を探す</button>
   </div>
   <main>
@@ -314,10 +315,13 @@ function compute() {
     const fyStart = (today.m >= 4 ? today.y : today.y - 1) * 100 + 4, fyBack = Math.max(3, (Math.floor(curYm / 100) - Math.floor(fyStart / 100)) * 12 + (curYm % 100) - 4);   // 表は今年度の4月から
     c.pl = (DATA.plans && DATA.plans[p.key]) || { fc: {}, rc: {} };
     c.poBy = poBy; c.rcvRaw = c.rcv.byYm;
-    const rcvAll = Object.assign({}, c.rcv.byYm), poBy2 = Object.assign({}, poBy); c.planRcTotal = 0; c.incAll = STATE.loaded.stock ? IP.incomingFor(incMap, c.names) : 0;
-    Object.keys(c.pl.rc).forEach(k => { const ym = +k, q = c.pl.rc[k]; if (ym < curYm) rcvAll[ym] = (rcvAll[ym] || 0) + q; else { poBy2[ym] = (poBy2[ym] || 0) + q; c.planRcTotal += q; } });
-    c.incExtra = Math.max(0, Math.round(c.incAll - c.poTotal - c.planRcTotal));   // 在庫表の入庫予定のうち、発注一覧や入力で説明できない分（時期不明のため今月に入れる）
-    if (c.incExtra) poBy2[curYm] = (poBy2[curYm] || 0) + c.incExtra;   // 過去の月の入力＝入荷実績、今月以降＝入荷予定
+    const rcvAll = Object.assign({}, c.rcv.byYm), poBy2 = Object.assign({}, poBy); c.planRcTotal = 0;
+    Object.keys(c.pl.rc).sort().forEach(k => {   // 入荷に数字を入れた月は、SMILEの受入・発注の数の代わりにその数を使う
+      const ym = +k, q = c.pl.rc[k];
+      if (ym < curYm) rcvAll[ym] = q;
+      else { if (ym === curYm) { rcvAll[ym] = 0; Object.keys(poBy2).forEach(y => { if (+y <= curYm) delete poBy2[y]; }); } poBy2[ym] = q; c.planRcTotal += q; }
+    });
+    c.incExtra = 0;
     c.tana = (hasCodes && STATE.loaded.tana && DATA.tana) ? IP.tanaByPeriod(DATA.tana.inputs, DATA.tana.books, codes) : [];
     (DATA.confirms || []).filter(x => x.key === p.key && isFinite(x.qty)).forEach(x => {
       const d = new Date(x.at), lab = '確認 ' + d.toLocaleDateString('ja-JP');
@@ -449,7 +453,7 @@ function render() {
     return;
   }
   if (!CALC) { view.innerHTML = '<div class="card"><span class="spin"></span> 読み込み中…</div>'; return; }
-  ({ overview: vOverview, stock: vStock, cost: vCost, orders: vOrders, status: vStatus, shiire: vShiire, tana: vTana, find: vFind }[STATE.tab] || vOverview)(view);
+  ({ overview: vOverview, stock: vStock, cost: vCost, orders: vOrders, status: vStatus, shiire: vShiire, tjm: vTjm, tana: vTana, find: vFind }[STATE.tab] || vOverview)(view);
   bindProductSelect();
 }
 
@@ -498,7 +502,7 @@ function stockSection(c, solo) {
     <div class="kpi"><div class="v">${fmt(c.stock.value)}</div><div class="l">現在庫（SMILE）</div></div>
     ${c.stockAdj != null ? `<div class="kpi"><div class="v">${fmt(c.stockAdj)}</div><div class="l">実棚補正後（${esc(c.tanaLast.period)}の実棚起点）</div></div>` : ''}
     <div class="kpi"><div class="v">${c.open.usable ? fmt(c.open.total) : '—'}</div><div class="l">注残</div></div>
-    <div class="kpi"><div class="v">${fmt(c.poTotal + c.incExtra)}${c.planRcTotal ? `<span style="font-size:13px">＋入力${fmt(c.planRcTotal)}</span>` : ''}</div><div class="l">入荷予定（発注済＋入力）</div></div>
+    <div class="kpi"><div class="v">${fmt(c.poTotal)}${c.planRcTotal ? `<span style="font-size:13px">＋入力${fmt(c.planRcTotal)}</span>` : ''}</div><div class="l">入荷予定（発注済＋入力）</div></div>
     <div class="kpi"><div class="v">${fmt(c.orderPoint)}</div><div class="l">発注点</div></div>
     <div class="kpi"><div class="v"><span class="badge ${c.status.cls}">${esc(c.status.text)}</span></div><div class="l">判定</div></div></div>`;
   h += `<div class="card"><h2>在庫の推移</h2>${lineChart(labels, [
@@ -508,18 +512,12 @@ function stockSection(c, solo) {
   h += `<div class="scroll"><table><thead><tr><th></th>${th}</tr></thead><tbody>
     ${rowOf('売上（出荷）', r => r.kind === 'future' ? null : r.sales)}
     ${inRow('予測出荷', 'fc', r => IP.forecastFor(c.p, r.ym, c.avg), r => r.kind !== 'past')}
-    ${rowOf('　参考：直近3か月の平均', r => r.kind === 'past' ? null : IP.avgMonthly(c.sales, CALC.curYm, 3), 'sub')}
-    ${rowOf('　参考：前の年の同じ月の売上', r => r.kind === 'past' ? null : (c.sales[IP.addMonths(r.ym, -12)] != null ? c.sales[IP.addMonths(r.ym, -12)] : null), 'sub')}
-    ${rowOf('入荷：SMILEの受入（実績）', r => r.kind === 'future' ? null : (c.rcvRaw[r.ym] || 0), 'sub')}
-    ${rowOf('入荷：発注済み（SMILEの発注）', r => r.kind === 'past' ? null : poOf(r), 'sub')}
-    ${rowOf('入荷：SMILE在庫表の入庫予定（時期不明・今月に計上）', r => r.kind === 'cur' ? c.incExtra : (r.kind === 'future' ? 0 : null), 'sub')}
-    ${inRow('入荷：手入力（SMILEにない分）', 'rc', () => null, r => true)}
-    ${rowOf('入荷（合計）', r => r.kind === 'past' ? r.receipt : (r.kind === 'cur' ? r.receipt + r.arrival : r.arrival))}
+    ${inRow('入荷', 'rc', r => r.kind === 'past' ? (c.rcvRaw[r.ym] || 0) : poOf(r) + (r.kind === 'cur' ? (c.rcvRaw[r.ym] || 0) : 0), r => true)}
     ${rowOf('月末在庫', r => r.end, 'cur')}
     ${rowOf('注残（納期の月）', r => r.kind === 'past' ? null : r.orders, 'sub')}
     ${rowOf('発注判断の在庫（月末在庫−注残）', r => r.free)}
     </tbody></table></div>
-    <p class="note">グレーの数は初期値（直近6か月の平均、または設定の計画）です。数字を入れて確定すると保存され、みんなに反映します。空にすると初期値に戻ります。「在庫表の入庫予定」は、SMILEの有効在庫一覧表にある入庫予定数のうち、発注一覧で説明できない分です（納期が分からないので今月に入れています）。入荷の「入力」は、それでも足りない入荷（パレットレベラー・スプリング・RIDEなど）や、これから入荷する数を入れます。入れた数は、過去の月なら入荷実績、今月以降なら入荷予定として計算し、「発注済み」とは別の行に分けています。${c.p.consume && c.p.consume.length ? '<br>この製品は、本体の出荷・注残に合わせて減ります（' + c.p.consume.map(x => esc((x.label || '') + ' 1台につき' + (x.ratio == null ? 1 : x.ratio) + '本')).join('、') + '）。' : ''}</p></div>`;
+    <p class="note">グレーの数は、システムが出した数です（予測出荷＝直近6か月の平均、入荷＝過去は SMILE の受入・今月以降は SMILE の発注済み）。黒い数は、あなたが入れた数です。数字を入れて確定すると保存されて、みんなに反映します。空にするとグレーに戻ります。<br>月末在庫＝前の月末在庫＋入荷−出荷（過去の月は、いまの SMILE 在庫から逆算）。発注判断の在庫＝月末在庫−注残（受注済みで未出荷の数）。<br>参考：直近3か月の平均 ${fmt(IP.avgMonthly(c.sales, CALC.curYm, 3))}、直近6か月の平均 ${fmt(c.avg)}${c.p.consume && c.p.consume.length ? '<br>この製品は、本体の出荷・注残に合わせて減ります（' + c.p.consume.map(x => esc((x.label || '') + ' 1台につき' + (x.ratio == null ? 1 : x.ratio) + '本')).join('、') + '）。' : ''}</p></div>`;
   return h;
 }
 function vStock(view) {
@@ -681,6 +679,30 @@ function vStatus(view) {
   };
 }
 
+function vTjm(view) {   // TJMへの見積もり：基準価格（円・基準レート）÷基準レート×支払いレート。基準価格は SharedMasters の設定（tjm）にあり、コードには書かない
+  const t = DATA.config && DATA.config.tjm;
+  if (!t) { view.innerHTML = '<div class="card"><h2>TJM見積もり</h2><div class="warn">設定ファイル（import_planning.json）に tjm の項目がありません。</div></div>'; return; }
+  const S = STATE.tjm = STATE.tjm || { rate: t.payRate, qty: {}, freight: t.freightUsd };
+  const rate = +S.rate || 0, base = +t.baseRate || 140;
+  const lines = (t.items || []).map((it, i) => { const q = S.qty[i] != null ? S.qty[i] : (it.qty || 0), unit = Math.round(it.base / base * rate); return { it, q, unit, sum: unit * q }; });
+  const fUsd = +S.freight || 0, fUnit = Math.floor(fUsd * rate), total = lines.reduce((a, l) => a + l.sum, 0) + fUnit;
+  const trs = lines.map((l, i) => `<tr><td>${esc(l.it.label)}${l.it.note ? `<div class="muted" style="font-size:12px">${esc(l.it.note)}</div>` : ''}</td><td class="num">${fmt(l.unit)}</td><td class="num"><input type="number" class="plIn" data-i="${i}" value="${l.q}" min="0"></td><td class="num">${fmt(l.sum)}</td></tr>`).join('');
+  view.innerHTML = `<div class="card"><h2>TJM見積もり（${esc(t.customer || 'TJM')}）</h2>
+    <div class="row"><label>支払いレート（円／ドル） <input type="number" step="0.01" id="tjRate" value="${esc(S.rate)}" style="width:100px"></label><span class="muted">基準レート ${base}円。レートは経理（福田さん）から連絡のあった数を入れます。</span></div>
+    <div class="scroll"><table><thead><tr><th>品目</th><th class="num">単価（円）</th><th class="num">個数</th><th class="num">合計（円）</th></tr></thead><tbody>${trs}
+      <tr><td>追加運賃費用（＄<input type="number" id="tjFr" value="${fUsd}" style="width:70px;text-align:right;border:1px solid var(--line);border-radius:4px;padding:2px 4px">）<div class="muted" style="font-size:12px">運賃は価格改定の対象外。支払いレートで円に換算</div></td><td class="num">${fmt(fUnit)}</td><td class="num">1</td><td class="num">${fmt(fUnit)}</td></tr>
+      <tr><td colspan="3" class="num"><b>御見積り合計（税別）</b></td><td class="num"><b>${fmt(total)}</b></td></tr></tbody></table></div>
+    <div class="row"><button class="btn sec" id="tjCp">コピー（Excelの見積書に貼れる形）</button></div>
+    <p class="note">単価＝基準価格（円）÷基準レート×支払いレート（円未満は四捨五入）。基準価格は直近の価格改定後のものです（設定ファイル）。追加運賃は、ドル額×支払いレート（円未満は切り捨て）。この画面は金額の計算用です。見積書の様式は、これまでのExcelを使ってください。</p></div>`;
+  document.getElementById('tjRate').onchange = e => { S.rate = e.target.value; setTimeout(render, 0); };
+  document.getElementById('tjFr').onchange = e => { S.freight = e.target.value; setTimeout(render, 0); };
+  view.querySelectorAll('input[data-i]').forEach(el => el.onchange = () => { S.qty[el.dataset.i] = Math.max(0, parseFloat(el.value) || 0); setTimeout(render, 0); });
+  document.getElementById('tjCp').onclick = async () => {
+    const tsv = ['品目\t単価\t個数\t合計'].concat(lines.map(l => [l.it.label.replace(/\n/g, ' '), l.unit, l.q, l.sum].join('\t')), ['追加運賃費用（$' + fUsd + '）\t' + fUnit + '\t1\t' + fUnit, '合計\t\t\t' + total]).join('\n');
+    try { await navigator.clipboard.writeText(tsv); alert('コピーしました。'); } catch (e) { alert('コピーできませんでした：' + e.message); }
+  };
+}
+
 function vFind(view) {
   view.innerHTML = `<div class="card"><h2>品目を探す（設定ファイルに書く品目コードを調べる）</h2>
     <div class="row"><input type="text" id="findQ" placeholder="品目名やコードの一部（例：PAL、ﾌﾗｯﾄ）" style="min-width:320px"><button class="btn" id="findBtn">探す</button></div>
@@ -726,6 +748,7 @@ function loadDemo() {
   const dd = (n) => { const x = new Date(Date.now() + n * 86400000); return x.getFullYear() * 10000 + (x.getMonth() + 1) * 100 + x.getDate(); };
   DATA = {
     config: {
+      tjm: { customer: '架空商会', baseRate: 140, payRate: 150, freightUsd: 500, items: [{ label: '架空カート本体', base: 7000, qty: 100 }, { label: '架空キャスター', note: '２個で１セット', base: 2000, qty: 50 }] },
       statusSupplier: '架空', fx: { rate: 150, updated: '架空' }, freight: { items: [{ label: '海上運賃', usd: 800 }, { label: '通関・陸送など', jpy: 120000 }] },
       products: [
         { key: 'a', name: 'サンプルカートA', group: 'サンプルカート', supplier: '架空商事', currency: 'USD', codes: ['DEMO-A'], containerQty: 1500, moq: 1500, orderPoint: 600, minPrice: 6000, freight: true, costVersions: [{ label: '2024年版', fob: 28, rate: 140, freightPerUnit: 150 }, { label: '2025年版', fob: 29.5, rate: 150, freightPerUnit: 150 }, { label: '2026年版', fob: 30, rate: 150, freightPerUnit: 160 }] },
