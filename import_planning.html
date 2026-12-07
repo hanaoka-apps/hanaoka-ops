@@ -7,7 +7,7 @@
 <link rel="icon" type="image/svg+xml" href="favicon_ship.svg">
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.10.0/lib/msal-browser.min.js" crossorigin="anonymous"></script>
 <script src="hanaoka_auth.js"></script>
-<script src="import_planning_core.js?v=20261206b"></script>
+<script src="import_planning_core.js?v=20261207a"></script>
 <link rel="stylesheet" href="hanaoka_theme.css?v=20261004"><!-- 色・フォントは共通ファイル -->
 <style>
   /* 色・角丸・影・フォントは hanaoka_theme.css のトークンだけを使う。ここに色の値は書かない */
@@ -121,7 +121,7 @@ const SRC_LABEL = { tana: '実棚（FUJIN棚卸）', config: '設定', facts: '�
 
 let msal_ = null, account = null, DEMO = false;
 let DATA = null;          // 読み込んだ元データ
-let STATE = { tab: 'overview', product: null, groups: null, loaded: {}, errs: {}, at: null };
+let STATE = { planEdit: {}, tab: 'overview', product: null, groups: null, loaded: {}, errs: {}, at: null };
 let CALC = null;          // 製品ごとの計算結果
 
 /* ---------- サインイン ---------- */
@@ -276,8 +276,17 @@ function compute() {
     c.tanaLast = c.tana.length ? c.tana[c.tana.length - 1] : null;
     c.stockAdj = IP.adjustedStock(c.stock.value, c.tanaLast);
     c.avg = IP.avgMonthly(c.sales, curYm, 6);
+    c.drift = null;   // 実棚起点の予想在庫とSMILEの差
+    if (c.tanaLast && c.stock.value != null && STATE.loaded.rcv && STATE.loaded.facts) {
+      const a = c.tanaLast, at = a.lastAt ? new Date(a.lastAt) : null;
+      const aym = at ? (() => { const j = new Date(at.getTime() + 9 * 3600e3); return j.getUTCFullYear() * 100 + j.getUTCMonth() + 1; })() : parseInt(String(a.period).replace(/\D/g, '').slice(0, 6), 10);
+      if (aym && aym >= IP.addMonths(curYm, -10)) {
+        const e = IP.expectedFromAnchor(aym, a.jisseki, c.sales, c.rcv.byYm, curYm), f = IP.driftFlag(e.expected, c.stock.value);
+        c.drift = { at: at, days: at ? Math.floor((Date.now() - at.getTime()) / 86400e3) : null, label: a.confirm ? '確認' : '棚卸', qty: a.jisseki, expected: e.expected, diff: f.diff, level: f.level };
+      }
+    }
     c.orderPoint = p.orderPoint != null ? +p.orderPoint : Math.round(c.avg * (p.orderPointMonths || 3));
-    c.proj = IP.project({ curYm, stockNow: c.stock.value, sales: c.sales, receipts: c.rcv.byYm, poByYm: poBy, ordersByYm: c.open.byYm, ordersTotal: c.open.usable ? c.open.total : 0, forecast: ym => IP.forecastFor(p, ym, c.avg), back: 3, fwd: 12 });
+    c.proj = IP.project({ curYm, stockNow: c.stock.value, sales: c.sales, receipts: c.rcv.byYm, poByYm: poBy, ordersByYm: c.open.byYm, ordersTotal: c.open.usable ? c.open.total : 0, forecast: ym => { const e = STATE.planEdit[p.key]; return e && e[ym] != null ? e[ym] : IP.forecastFor(p, ym, c.avg); }, back: 3, fwd: 12 });
     c.trigger = IP.orderTrigger(c.proj, c.orderPoint);
     c.cost = IP.currentCost(p, out.fx, out.freight);
     c.status = statusOf(c, curYm);
@@ -320,6 +329,7 @@ function renderStatus() {
   const parts = ['tana'].concat(Object.keys(FILES)).map(k => {
     if (DEMO) return `<span class="chip ok">${SRC_LABEL[k]}：見本</span>`;
     if (STATE.errs[k]) return `<span class="chip ng" title="${esc(STATE.errs[k])}">${SRC_LABEL[k]}：${esc(STATE.errs[k])}</span>`;
+    if (STATE.loaded[k] && k === 'stock' && STATE.stockAt) { const d = new Date(STATE.stockAt), old = (Date.now() - d.getTime()) > 2 * 86400e3; return `<span class="chip ${old ? 'ng' : 'ok'}" title="SharedMasters の有効在庫一覧表.csv の更新日時">${SRC_LABEL[k]}：読込済（ファイル更新 ${esc(d.toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}${old ? '・古い' : ''}）</span>`; }
     if (STATE.loaded[k]) return `<span class="chip ok">${SRC_LABEL[k]}：読込済</span>`;
     return `<span class="chip wait"><span class="spin"></span> ${SRC_LABEL[k]}</span>`;
   });
@@ -383,6 +393,10 @@ function render() {
   bindProductSelect();
 }
 
+function driftBadge(c) {   // 概要の製品名の下：SMILEの在庫が実棚起点の予想とずれているとき
+  const d = c.drift; if (!d || d.level === 'ok') return '';
+  return `<div style="font-size:12px"><span class="badge ${d.level === 'big' ? 'b-red' : 'b-amber'}" title="${esc(d.label)}の${fmt(d.qty)}を起点に入荷・売上を足し引きした予想は${fmt(d.expected)}。SMILEは${fmt(c.stock.value)}">SMILEの在庫が実棚起点の予想と${d.diff > 0 ? '+' : ''}${fmt(d.diff)}ずれています</span></div>`;
+}
 function vOverview(view) {
   const rows = CALC.products.slice().sort((a, b) => a.status.rank - b.status.rank);
   const warns = [];
@@ -390,7 +404,7 @@ function vOverview(view) {
   CALC.products.forEach(c => { if (c.hasCodes && !c.open.usable && c.open.reason && !warns.includes(c.open.reason)) warns.push(c.open.reason + '（注残は引かずに表示しています）'); });
   const trs = rows.map(c => {
     const free = c.proj.free0;
-    return `<tr><td><b>${esc(c.p.name)}</b><div class="muted" style="font-size:12px">${esc(c.p.group || '')}　${esc(c.p.supplier || '')}</div></td>
+    return `<tr><td><b>${esc(c.p.name)}</b><div class="muted" style="font-size:12px">${esc(c.p.group || '')}　${esc(c.p.supplier || '')}</div>${driftBadge(c)}</td>
       <td class="num">${fmt(c.stock.value)}</td>
       <td class="num">${c.open.usable ? fmt(c.open.total) : '—'}</td>
       <td class="num">${fmt(c.poTotal)}</td>
@@ -417,7 +431,7 @@ function vStock(view) {
   const th = rs.map(r => `<th class="num">${IP.ymLabel(r.ym)}${r.kind === 'cur' ? '<br>今月' : r.kind === 'past' ? '<br>実績' : '<br>予測'}</th>`).join('');
   const rowOf = (label, f, cls) => `<tr class="${cls || ''}"><th>${label}</th>${rs.map(r => { const v = f(r); return `<td class="num${negc(v)}">${v == null ? '—' : fmt(v)}</td>`; }).join('')}</tr>`;
   h += `<div class="kpis">
-    <div class="kpi"><div class="v">${fmt(c.stock.value)}</div><div class="l">現在庫（SMILE）</div></div>
+    <div class="kpi"><div class="v">${fmt(c.stock.value)}</div><div class="l">現在庫（SMILE）${STATE.stockAt ? '<br>ファイル更新 ' + esc(new Date(STATE.stockAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })) : ''}</div></div>
     ${c.stockAdj != null ? `<div class="kpi"><div class="v">${fmt(c.stockAdj)}</div><div class="l">実棚補正後の在庫（${esc(c.tanaLast.period)}の実棚起点）</div></div>` : ''}
     <div class="kpi"><div class="v">${c.open.usable ? fmt(c.open.total) : '—'}</div><div class="l">注残</div></div>
     <div class="kpi"><div class="v">${fmt(c.poTotal)}</div><div class="l">入荷予定（発注済）</div></div>
@@ -428,14 +442,29 @@ function vStock(view) {
     { name: '注残を引いた在庫（発注判断）', color: 'cyan', dash: true, v: rs.map(r => r.free) }], c.orderPoint)}</div>`;
   h += `<div class="card"><h2>月ごとの数字</h2><div class="scroll"><table><thead><tr><th></th>${th}</tr></thead><tbody>
     ${rowOf('売上（出荷）', r => r.kind === 'future' ? null : r.sales)}
-    ${rowOf('予測出荷', r => r.kind === 'past' ? null : r.forecast, 'sub')}
+    ${rowOf('予測出荷（いま使っている数）', r => r.kind === 'past' ? null : r.forecast, 'sub')}
+    <tr><th>予測出荷を変える（空欄＝そのまま）</th>${rs.map(r => r.kind === 'past' ? '<td></td>' : `<td class="num"><input class="plIn" type="number" data-ym="${r.ym}" value="${(STATE.planEdit[c.p.key] || {})[r.ym] != null ? STATE.planEdit[c.p.key][r.ym] : ''}" style="width:68px;text-align:right"></td>`).join('')}</tr>
+    ${rowOf('　参考：直近6か月の平均', r => r.kind === 'past' ? null : c.avg, 'sub')}
+    ${rowOf('　参考：直近3か月の平均', r => r.kind === 'past' ? null : IP.avgMonthly(c.sales, CALC.curYm, 3), 'sub')}
+    ${rowOf('　参考：前の年の同じ月の売上', r => r.kind === 'past' ? null : (c.sales[IP.addMonths(r.ym, -12)] != null ? c.sales[IP.addMonths(r.ym, -12)] : null), 'sub')}
     ${rowOf('入荷', r => r.kind === 'past' ? r.receipt : (r.kind === 'cur' ? r.receipt + r.arrival : r.arrival))}
     ${rowOf('月末在庫', r => r.end, 'cur')}
     ${rowOf('注残（納期の月）', r => r.kind === 'past' ? null : r.orders, 'sub')}
     ${rowOf('注残を引いた在庫', r => r.free)}
     </tbody></table></div>
     <p class="note">過去の月末在庫は、今の在庫から入荷・売上をさかのぼって計算した数です（実棚とのずれは含みません）。今月の「入荷」は、今月に入荷済みの数＋今月の入荷予定です。納期が過ぎても入荷していない発注・注残は、今月に入れています。</p></div>`;
+  h += `<div class="row"><button class="btn sec" id="plReset">変えた予測をもとに戻す</button><button class="btn sec" id="plCopy">変えた予測をコピー（設定ファイルに書く形）</button><span class="muted">変えた数はこの画面を開いている間だけ有効です。ずっと使う数は、コピーして設定ファイルの plan に入れます。</span></div>`;
   view.innerHTML = h;
+  view.querySelectorAll('.plIn').forEach(el => el.onchange = () => {
+    const e = STATE.planEdit[c.p.key] = STATE.planEdit[c.p.key] || {}, ym = +el.dataset.ym, v = parseFloat(el.value);
+    if (isFinite(v)) e[ym] = v; else delete e[ym];
+    compute(); render();
+  });
+  const rb = document.getElementById('plReset'); if (rb) rb.onclick = () => { delete STATE.planEdit[c.p.key]; compute(); render(); };
+  const cb = document.getElementById('plCopy'); if (cb) cb.onclick = async () => {
+    const e = STATE.planEdit[c.p.key] || {}, o = {}; Object.keys(e).sort().forEach(ym => { o[IP.ymLabel(+ym).replace('/', '-')] = e[ym]; });
+    try { await navigator.clipboard.writeText('"plan": ' + JSON.stringify(o)); alert('コピーしました（' + c.p.name + '）'); } catch (x) { alert('コピーできませんでした：' + x.message); }
+  };
 }
 
 function vCost(view) {
@@ -535,6 +564,9 @@ function vTana(view) {
     if (last.whList.length) h += `<div class="card"><h2>最新の棚卸（${esc(last.period)}）の倉庫別</h2><div class="scroll"><table><thead><tr><th>倉庫</th><th class="num">実棚</th><th class="num">帳簿</th><th class="num">差</th></tr></thead><tbody>${wr}</tbody></table></div>
       <p class="note">差がどの倉庫に出ているかで、数え漏れ（未入力）か、SMILEの入力ミスかを見分けます。</p></div>`;
   }
+  const dr = CALC.products.filter(x => x.drift).map(x => { const d = x.drift; return `<tr><td>${esc(x.p.name)}</td><td>${d.at ? esc(d.at.toLocaleDateString('ja-JP')) : '—'}（${d.label}）</td><td class="num">${d.days == null ? '—' : d.days + '日'}</td><td class="num">${fmt(d.qty)}</td><td class="num">${fmt(d.expected)}</td><td class="num">${fmt(x.stock.value)}</td><td class="num${d.level === 'ok' ? '' : ' neg'}">${d.diff > 0 ? '+' : ''}${fmt(d.diff)}</td><td><span class="badge ${d.level === 'big' ? 'b-red' : d.level === 'warn' ? 'b-amber' : 'b-green'}">${d.level === 'big' ? '大きくずれ' : d.level === 'warn' ? '要確認' : 'ほぼ一致'}</span></td></tr>`; }).join('');
+  if (dr) h += `<div class="card"><h2>SMILEの在庫は合っているか（実棚を起点に確かめる）</h2><div class="scroll"><table><thead><tr><th>製品</th><th>最後の実棚（確認）</th><th class="num">経過</th><th class="num">その実棚</th><th class="num">実棚＋入荷−売上<br><span style="font-weight:400">いままでの予想</span></th><th class="num">いまのSMILE</th><th class="num">差<br><span style="font-weight:400">SMILE−予想</span></th><th>判定</th></tr></thead><tbody>${dr}</tbody></table></div>
+    <p class="note">Excelの「在庫＝前月＋入荷−売上」と同じ考え方です。実棚の月の翌月から今月までの入荷（受入明細）と売上を足し引きしています（月単位の概算。実棚の月の動きは含めません）。差が大きいと、SMILEの在庫がずれているか、入荷・売上の取りこぼしがあります。印は、差が3%（最低10）以上で「要確認」、その2倍以上で「大きくずれ」。経過日数が長いほど、この確かめは粗くなります。</p></div>`;
   const all = CALC.products.filter(x => x.tanaLast).map(x => `<tr><td>${esc(x.p.name)}</td><td>${esc(x.tanaLast.period)}</td><td class="num">${fmt(x.tanaLast.jisseki)}</td><td class="num">${fmt(x.tanaLast.book)}</td><td class="num${dcls(x.tanaLast.diff)}">${dd(x.tanaLast.diff)}</td><td class="num">${fmt(x.stock.value)}</td><td class="num">${fmt(x.stockAdj)}</td></tr>`).join('');
   if (all) h += `<div class="card"><h2>全製品：最新の実棚とSMILEのずれ</h2><div class="scroll"><table><thead><tr><th>製品</th><th>期間</th><th class="num">実棚</th><th class="num">帳簿</th><th class="num">差</th><th class="num">いまのSMILE</th><th class="num">実棚補正後</th></tr></thead><tbody>${all}</tbody></table></div>
     <p class="note">実棚補正後の在庫＝最新の実棚＋（いまのSMILE在庫−実棚の時の帳簿）。実棚のあとの出荷・入荷はSMILEの動きをそのまま使います。差がずっと大きい品目は、SMILEの在庫がずれている可能性があります。</p></div>`;

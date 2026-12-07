@@ -151,4 +151,13 @@ assert.equal(tp[0].whList.length, 2);
 assert.equal(IP.adjustedStock(500, tp[0]), 320 + (500 - 340));
 assert.equal(IP.adjustedStock(500, tp[1]), null);
 
+// ---- 実棚起点の予想在庫 ----
+const ex = IP.expectedFromAnchor(202609, 1000, { 202610: 100, 202611: 50, 202609: 999 }, { 202610: 30, 202612: 20 }, 202612);
+assert.equal(ex.expected, 1000 + 30 - 100 - 50 + 20);
+assert.equal(ex.months, 3);
+assert.equal(IP.driftFlag(900, 905).level, 'ok');
+assert.equal(IP.driftFlag(900, 930).level, 'warn');
+assert.equal(IP.driftFlag(900, 990).level, 'big');
+assert.equal(IP.driftFlag(900, null), null);
+
 console.log('OK: import_planning_core');
