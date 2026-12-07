@@ -457,3 +457,18 @@ console.log('ok-proc');
   assert2.equal(C2.useDays('UDALS/T', 'DA'), 7); assert2.equal(C2.useDays('UDAAST/T', 'DA'), 14);
   assert2.equal(C2.useDays('UDALS', 'DA'), 0); assert2.equal(C2.useDays('UDL15/T', 'UDL15'), 0);
   console.log('ok-toku'); }
+
+/* 拠点間移動：移動した日に数え、あとで同じ型式を売ったときは引かない。デモ機は数えない（2026/12/7） */
+{ const C3 = require('../nouki_kaitou_core.js'), A3 = require('assert');
+  const bom = BOM;
+  const idx = { ships: [
+    { date: '2026-12-01', cust: '991000', custName: '本社', lines: [['IDO', 'UDALS（本社在庫）', '2', '1']] },
+    { date: '2026-12-01', cust: '991000', custName: '本社', lines: [['IDO', 'UDALS（デモ機）', '1', '2']] },
+    { date: '2026-12-03', cust: '100001', custName: 'お客', lines: [['UDALS', '', '3', '3']] } ] };
+  const hist = { as_of: '2026-12-05', sales_order_details: { '9': { header: { shipment_date: '2026-12-10' }, lines: [{ code: 'UDALS', remaining_qty: 2 }] } } };
+  const r = C3.ordersFromHistory(hist, bom, idx);
+  const sumS = r.ships.reduce((a, x) => a + x.need, 0), sumO = r.orders.reduce((a, x) => a + x.need, 0);
+  if (sumS !== 3 || sumO !== 2) { console.log('ships', JSON.stringify(r.ships), 'orders', JSON.stringify(r.orders)); }
+  A3.equal(sumS, 3);   // 移動2 ＋ 売上3のうち持ち分2を除いた1
+  A3.equal(sumO, 2);
+  console.log('ok-move'); }
