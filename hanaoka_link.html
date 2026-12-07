@@ -291,6 +291,23 @@ button{cursor:pointer}
 .vchip{font-size:12px;border-radius:999px;padding:2px 10px;background:var(--navy-soft);color:var(--navy);font-weight:500}
 .reads{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--sub)}
 .reads .avs{display:flex;padding-left:6px}
+/* 既読の状況：押すと見た人・まだの人の小窓 */
+.rdbtn{display:inline-flex;align-items:center;gap:8px;border:0;background:transparent;padding:4px 6px;border-radius:8px;color:var(--sub);font:inherit}
+.rdbtn:hover{background:var(--bg)}.rdbtn .icon{width:14px;height:14px}
+.rdlink{border:0;background:transparent;padding:0;color:var(--navy);font:inherit;display:inline-flex;align-items:center;gap:2px;text-decoration:underline;text-underline-offset:2px}
+.rdlink .icon{width:13px;height:13px}
+/* カードの既読：顔と人数（TUNAG と同じ見せ方）。押すと見た人・まだの人 */
+.creads{align-self:flex-end;margin-top:auto;display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--sub);padding:3px 6px;border-radius:8px;cursor:pointer}
+.creads:hover,.creads:focus-visible{background:var(--bg);color:var(--txt)}.creads .avs{display:flex;padding-left:6px}
+.creads+.card-foot{margin-top:6px}
+.rdbg{position:fixed;inset:0;z-index:60;background:rgba(10,16,22,.55);display:grid;place-items:center;padding:16px}
+.rdbox{background:var(--surface);border-radius:14px;width:min(720px,100%);max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.3)}
+.rdtabs{padding:0 12px;flex:none}
+.rdbody{overflow-y:auto;overscroll-behavior:contain;padding:14px;background:var(--bg);flex:1 1 auto;min-height:160px}
+.rdlist{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}
+.rdlist li{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;padding:8px 12px;min-width:0}
+.rdlist li>div{min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px}
+.rdlist b{font-size:14px}.rdlist .d{flex-basis:100%;font-size:12px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cmts{display:flex;flex-direction:column;gap:12px}
 .cmt{display:flex;gap:10px}
 .cmt .b{background:var(--bg);border-radius:10px;padding:8px 12px;min-width:0;flex:1}
@@ -1047,6 +1064,10 @@ const notices=!DEMO?[]:[
  {id:'n4',sender:'president',aud:'exec',must:true,title:'今週の重点事項',from:'u13',ts:new Date(2026,10,9,8,0).getTime(),body:'年末の駆け込み需要に備えて、見積回答のスピードを最優先にしてください。\n各部の進捗は金曜の幹部会で確認します。',read:6,readers:['u13'],files:[]},
  {id:'n5',sender:'ga',aud:'honsha',must:false,title:'本社 会議室の予約ルール変更',from:'u11',ts:new Date(2026,10,11,10,0).getTime(),body:'12月から、本社会議室の予約はOutlookの会議室予約に統一します。',read:12,readers:[],files:[{name:'会議室予約の手順.pdf'}]},
 ].map(n=>({...n,files:n.files.map(regFile)}));
+// 見本：確認した人を、見本の名簿から宛先の人の割合（read / 宛先の人数）で決めておく（見た人の一覧が数字と合うように）
+function fillDemoReaders(){notices.forEach((n,k)=>{const aud=MEMBERS.filter(m=>m.id!==n.from&&canSee(n,m.id)).map(m=>m.id);const want=Math.round(aud.length*Math.min(1,n.read/AUD[n.aud].total));
+  const pick=aud.filter(u=>!n.readers.includes(u)).sort((a,b)=>((a.length*7+k*13+a.charCodeAt(1)*31)%11)-((b.length*7+k*13+b.charCodeAt(1)*31)%11));
+  n.readers=[n.from,...new Set([...n.readers.filter(u=>u!==n.from),...pick])].slice(0,Math.max(want,n.readers.filter(u=>u!==n.from).length)+1);n.read=n.readers.length})}   // M365（見本の名簿）を作ったあとに呼ぶ
 const VIEWERS=['u1','u11','u13','u7','u12'];
 
 /* ---------- ニュース ----------
@@ -1108,7 +1129,11 @@ const stampCount=p=>Object.values(p.stamps).reduce((a,b)=>a+b.length,0);
 // 未読：自分の部署の日報で、3日以内のものだけ（件数バッジには数えない）
 const daysAgo=d=>Math.round((new Date(TODAY)-new Date(d))/864e5);
 // ニュースは全員向けなので、部署に関係なく3日以内のものを未読に数える
-const isUnread=p=>p.user!==ME&&(p.isNews||canPost(p.dept))&&daysAgo(p.date)<3&&!p.readBy.includes(ME);
+// 役員（M365 の部署が「役員」の人。社長を含む）は、全部署の日報を、読み込んだ期間（約2か月）すべて未読に数える。
+// 役員は日報に全部目を通すので、ほかの部署・4日以上前の分も取りこぼさないように（2026-12 社長の要望）
+const isYakuin=u=>!!(M[u]&&(M[u].exec||M[u].president));
+const isUnread=p=>p.user!==ME&&!p.readBy.includes(ME)&&(isYakuin(ME)||((p.isNews||canPost(p.dept))&&daysAgo(p.date)<3));
+const unreadLabel=()=>isYakuin(ME)?'未読（全部署）':'部署の未読';
 // 自分宛て：自分の日報へのコメント、または自分へのメンションで、まだ見ていないもの。ニュースは宛先に入っていて、まだ開いていないものも
 const forMeC=(p,c)=>c.user!==ME&&!(c.seen||[]).includes(ME)&&(p.user===ME||(c.text||'').includes('@'+M[ME].name));
 const forMe=p=>p.comments.some(c=>forMeC(p,c))||(!!p.isNews&&newsForMe(p));
@@ -1125,7 +1150,7 @@ const VIEWS=[['timeline','タイムライン','home'],['news','ニュース','fi
 const MENU_VIEWS=['export','admin'];
 const navViews=()=>VIEWS.filter(v=>!MENU_VIEWS.includes(v[0]));
 const menuViews=()=>VIEWS.filter(v=>MENU_VIEWS.includes(v[0])&&(v[0]!=='admin'||M[ME].admin));
-function route(){const h=location.hash.slice(1);state.view=VIEWS.some(v=>v[0]===h)?h:'timeline';if(state.view!=='notices')state.nsender='';render()}   // 社長からの絞り込みは、お知らせの画面を離れたら解除
+function route(){if(rdState)closeReaders();const h=location.hash.slice(1);state.view=VIEWS.some(v=>v[0]===h)?h:'timeline';if(state.view!=='notices')state.nsender='';render()}   // 社長からの絞り込みは、お知らせの画面を離れたら解除
 window.addEventListener('hashchange',route);
 
 function renderChrome(){const pb=$('#protoBadge');if(pb)pb.hidden=!DEMO;
@@ -1158,7 +1183,8 @@ function render(){renderChrome();({timeline:renderTimeline,news:renderNews,notic
 
 /* ---------- timeline ---------- */
 function visiblePosts(){
-  return posts.filter(p=>p.date>=TL_FROM&&canSeePost(p)).filter(p=>{
+  // 未読は期間で切らない（ふつうの人は isUnread が3日以内に絞る。役員は読み込んだ分すべて）
+  return posts.filter(p=>(state.filter==='unread'||p.date>=TL_FROM)&&canSeePost(p)).filter(p=>{
     if(state.dept&&p.dept!==state.dept)return false;
     if(state.filter==='unread')return isUnread(p);
     if(state.filter==='forme')return forMe(p);
@@ -1170,7 +1196,7 @@ function visiblePosts(){
 function visibleNews(){
   if(state.dept&&state.dept!=='news')return [];
   const f=state.filter;
-  return news.filter(w=>(f==='forme'||f==='bookmark'||w.date>=TL_FROM)&&(f==='unread'?isUnread(w):f==='forme'?forMe(w):f==='bookmark'?w.bookmarked:f==='mine'?w.user===ME:true)).sort((a,b)=>b.ts-a.ts);
+  return news.filter(w=>(f==='forme'||f==='bookmark'||f==='unread'||w.date>=TL_FROM)&&(f==='unread'?isUnread(w):f==='forme'?forMe(w):f==='bookmark'?w.bookmarked:f==='mine'?w.user===ME:true)).sort((a,b)=>b.ts-a.ts);
 }
 // ニュースのカード（日報のカードの部署名の代わりに、内容タグを出す）
 function newsCard(w,lane){
@@ -1180,7 +1206,7 @@ function newsCard(w,lane){
    <div class="ntags">${w.tags.map(t=>`<span class="ntag">#${esc(tagName(t))}</span>`).join('')}${w.products.map(t=>`<span class="ntag prod">${esc(tagName(t))}</span>`).join('')}</div>
    <h3 class="ntitle">${esc(w.title)}</h3>
    ${media.length?`<div class="cmedia n${Math.min(2,media.length)}">${media.slice(0,2).map((f,i)=>`<span class="cm">${f.video?`${vidThumb(f)}<span class="play">${ic('play')}</span>`:`<img ${thumbAttr(f)} alt="${esc(f.name)}">`}${i===1&&media.length>2?`<span class="cmore">他${media.length-2}枚</span>`:''}</span>`).join('')}</div>`:`<div class="excerpt">${esc(plain(w.body))}</div>`}
-   <div class="card-foot"><span>${ic('cmt')}<span class="num">${w.comments.length}</span></span><div class="mini-stamps">${top.map(([k,v])=>ST[k].react?`<span class="rmini" title="${esc(ST[k].label)}">${esc(reactEmoji(ST[k]))}<span class="c num">${v.length}</span></span>`:`<span class="stamp ${ST[k].img?'stamp-img':''}" style="background:${stampBg(ST[k])}">${stampFace(ST[k])}<span class="c">${v.length}</span></span>`).join('')}</div><span class="seemore">詳細を見る</span></div>
+   ${readMark(w)}<div class="card-foot"><span>${ic('cmt')}<span class="num">${w.comments.length}</span></span><div class="mini-stamps">${top.map(([k,v])=>ST[k].react?`<span class="rmini" title="${esc(ST[k].label)}">${esc(reactEmoji(ST[k]))}<span class="c num">${v.length}</span></span>`:`<span class="stamp ${ST[k].img?'stamp-img':''}" style="background:${stampBg(ST[k])}">${stampFace(ST[k])}<span class="c">${v.length}</span></span>`).join('')}</div><span class="seemore">詳細を見る</span></div>
   </button>`;
 }
 const fmtTs=ts=>{const d=new Date(ts);return `${d.getMonth()+1}月${d.getDate()}日 ${d.getHours()}:${String(d.getMinutes()).padStart(2,'0')}`};
@@ -1195,7 +1221,7 @@ function card(p,lane){
    <div class="kf"><h6>日報日付</h6><div>${fmtD(p.date)}</div></div>
    ${nf.map(f=>`<div class="kf"><h6>${esc(f.label)}</h6><div><b class="num">${p.fields[f.k]}</b>${f.unit||''}</div></div>`).join('')}
    ${media.length?`<div class="cmedia n${Math.min(2,media.length)}">${media.slice(0,2).map((f,i)=>`<span class="cm">${f.video?`${vidThumb(f)}<span class="play">${ic('play')}</span>`:`<img ${thumbAttr(f)} alt="${esc(f.name)}">`}${i===1&&media.length>2?`<span class="cmore">他${media.length-2}枚</span>`:''}</span>`).join('')}</div>`:`<div class="excerpt">${esc(plain(mainText(p)))}</div>`}
-   <div class="card-foot"><span>${ic('cmt')}<span class="num">${p.comments.length}</span></span><div class="mini-stamps">${top.map(([k,v])=>ST[k].react?`<span class="rmini" title="${esc(ST[k].label)}">${esc(reactEmoji(ST[k]))}<span class="c num">${v.length}</span></span>`:`<span class="stamp ${ST[k].img?'stamp-img':''}" style="background:${stampBg(ST[k])}">${stampFace(ST[k])}<span class="c">${v.length}</span></span>`).join('')}</div><span class="seemore">詳細を見る</span></div>
+   ${readMark(p)}<div class="card-foot"><span>${ic('cmt')}<span class="num">${p.comments.length}</span></span><div class="mini-stamps">${top.map(([k,v])=>ST[k].react?`<span class="rmini" title="${esc(ST[k].label)}">${esc(reactEmoji(ST[k]))}<span class="c num">${v.length}</span></span>`:`<span class="stamp ${ST[k].img?'stamp-img':''}" style="background:${stampBg(ST[k])}">${stampFace(ST[k])}<span class="c">${v.length}</span></span>`).join('')}</div><span class="seemore">詳細を見る</span></div>
   </button>`;
 }
 /* 社長からのお知らせ：左のバーのいちばん上に最新の1件。押すと、お知らせの画面で社長からの一覧 */
@@ -1210,15 +1236,15 @@ function noticeCard(n){return `<button class="card ncard" data-goto="notices">
    <div class="did"><span class="dl">${esc(senderName(n))}${n.sender&&n.sender!=='me'?'より':''}</span>お知らせを投稿しました</div>
    <div class="kf"><h6>表題</h6><div>${esc(n.title)}</div></div>
    ${(()=>{const m=n.files.filter(isMedia)[0];return m?`<div class="cmedia n1"><span class="cm"><img ${m.poster&&!m.url&&!m.itemId?`src="${m.poster}"`:thumbAttr(m)} alt="${esc(m.name)}"></span></div>`:`<div class="excerpt">${esc(plain(n.body))}</div>`})()}
-   <div class="card-foot"><span class="pill a-${n.aud}">${AUD[n.aud].label}</span><span class="seemore">詳細を見る</span></div></button>`}
+   ${readMark(n)}<div class="card-foot"><span class="pill a-${n.aud}">${AUD[n.aud].label}</span><span class="seemore">詳細を見る</span></div></button>`}
 function renderTimeline(){
   const vis=visiblePosts();
   const P=posts.filter(p=>canSeePost(p));
   const today=P.filter(p=>p.date===TODAY);
   const dailyForms=myForms().filter(k=>DEPTS[k].posters!=='any');const mine=!dailyForms.length||today.some(p=>p.user===ME&&dailyForms.includes(p.dept));
   const NW=news.filter(w=>w.date>=TL_FROM);   // タイムラインに出すニュース（件数にも入れる）
-  const cnt={all:P.filter(p=>p.date>=TL_FROM).length+NW.length,forme:forMeCount(),unread:P.filter(p=>p.date>=TL_FROM&&isUnread(p)).length+NW.filter(isUnread).length,bookmark:P.filter(p=>p.bookmarked).length+news.filter(w=>w.bookmarked).length,mine:P.filter(p=>p.date>=TL_FROM&&p.user===ME).length+NW.filter(w=>w.user===ME).length};
-  const F2=[['all','すべて'],['forme','自分宛て'],['unread','部署の未読'],['bookmark','ブックマーク'],['mine','自分の投稿']];
+  const cnt={all:P.filter(p=>p.date>=TL_FROM).length+NW.length,forme:forMeCount(),unread:P.filter(isUnread).length+news.filter(isUnread).length,bookmark:P.filter(p=>p.bookmarked).length+news.filter(w=>w.bookmarked).length,mine:P.filter(p=>p.date>=TL_FROM&&p.user===ME).length+NW.filter(w=>w.user===ME).length};
+  const F2=[['all','すべて'],['forme','自分宛て'],['unread',unreadLabel()],['bookmark','ブックマーク'],['mine','自分の投稿']];
   // 部署：自分が書く日報の部署を上に、ほかは「ほかの部署」に畳む（選んでいる部署がほかにあるときは開く）
   const mf=myForms(),mineD=DORDER.filter(d=>mf.includes(d)),othersD=mineD.length&&mineD.length<DORDER.length?DORDER.filter(d=>!mf.includes(d)):[];
   const othOpen=sideOthers||othersD.includes(state.dept);
@@ -1262,6 +1288,40 @@ function renderTimeline(){
    </div></div>`;
 }
 
+/* ---------- 見た人・まだの人（日報・ニュース・お知らせ） ----------
+   見た人＝既読の記録（お知らせは「確認しました」を押した人）。まだの人＝その投稿を見られる人のうち、まだの人。
+   見られる人：お知らせは宛先、日報は置き場の公開範囲（総務部日報・幹部用日報）、ニュースは全員。投稿した本人は除く */
+const isNoticeItem=p=>Array.isArray(p.readers);
+const authorOf=p=>isNoticeItem(p)?p.from:p.user;
+const visTo=(p,u)=>{const v=DEPTS[p.dept]&&DEPTS[p.dept].vis;return !v||(v.depts||[]).includes(M[u].dept)||(v.exec&&M[u].exec)||(v.kanbu&&isKanbu(u))};
+const seenBy=p=>[...new Set(isNoticeItem(p)?p.readers:p.readBy)].filter(u=>u&&u!==authorOf(p)).map(u=>(M[u]||ensureMember(u),u));
+const audienceOf=p=>MEMBERS.filter(m=>!m.gone&&m.id!==authorOf(p)&&(isNoticeItem(p)?canSee(p,m.id):p.isNews||visTo(p,m.id))).map(m=>m.id);
+// 役員を上に、あとは部署の順・名前の順（札は付けない）
+const deptLabel=u=>{const r=typeof M365!=='undefined'&&M365[u]&&M365[u].dept;return r||(M[u].exec?'役員':(DEPTS[M[u].dept]||{name:''}).name)};
+const rdSort=(a,b)=>(isYakuin(b)-isYakuin(a))||(M[b].president-M[a].president)||((DORDER.indexOf(M[a].dept)+1||99)-(DORDER.indexOf(M[b].dept)+1||99))||M[a].name.localeCompare(M[b].name,'ja');
+// カードの既読：見た人の顔（役員を先頭に、5人まで）と人数。押すと見た人・まだの人の小窓（カードを開くのとは別）
+function readMark(p){const ss=seenBy(p).sort(rdSort);if(!ss.length)return '';
+  return `<span class="creads" data-readers="${p.id}" role="button" tabindex="0" aria-label="既読 ${ss.length}人。見た人・まだの人を見る" title="既読 ${ss.length}人"><span class="avs">${ss.slice(0,5).map(u=>av(u,'xs')).join('')}</span><span class="num">${ss.length}</span></span>`}
+let rdState=null;   // {id, tab:'seen'|'not'}
+function openReaders(id){rdState={id,tab:'seen'};drawReaders()}
+function closeReaders(){rdState=null;drawReaders()}
+function drawReaders(){
+  const old=document.getElementById('rd-root');
+  const p=rdState&&(findItem(rdState.id)||notices.find(n=>n.id===rdState.id));
+  if(!p){if(old)old.remove();rdState=null;return}
+  const note=isNoticeItem(p),seen=seenBy(p).sort(rdSort),aud=audienceOf(p),not=aud.filter(u=>!seen.includes(u)).sort(rdSort);
+  const L=note?['確認した人','まだの人']:['見た人','まだの人'];
+  const list=rdState.tab==='not'?not:seen;
+  const row=u=>`<li>${av(u)}<div><b>${esc(M[u].name)}</b><span class="d">${esc(deptLabel(u))}</span></div></li>`;
+  const el=old||Object.assign(document.createElement('div'),{id:'rd-root'});
+  el.innerHTML=`<div class="rdbg"><div class="rdbox" role="dialog" aria-modal="true" aria-label="${L[0]}・${L[1]}">
+   <div class="modal-top"><span class="ttl">${note?'確認の状況':'既読の状況'}</span><div class="r"><button class="iconbtn" data-rdclose aria-label="閉じる">${ic('x')}</button></div></div>
+   <div class="tabs rdtabs" role="tablist">${[['seen',L[0],seen.length],['not',L[1],not.length]].map(t=>`<button role="tab" data-rdtab="${t[0]}" aria-selected="${rdState.tab===t[0]}">${t[1]} <span class="num">${t[2]}</span>人</button>`).join('')}</div>
+   <div class="rdbody">${list.length?`<ul class="rdlist">${list.map(row).join('')}</ul>`:`<div class="empty">${rdState.tab==='not'?'全員が'+(note?'確認しました':'見ました')+'。':'まだだれも'+(note?'確認していません':'見ていません')+'。'}</div>`}</div>
+  </div></div>`;
+  if(!old)document.body.appendChild(el);
+}
+
 /* ---------- detail modal ---------- */
 let cur=null;let cfiles=[];let drawnFor=null;
 const cfilesHTML=()=>cfiles.map((f,i)=>`<span class="cf">${f.img&&f.url?`<img ${srcAttr(f)} alt="">`:ic(f.video?'play':'clip')}<span>${esc(f.name)}</span><button data-rmfile="${i}" aria-label="${esc(f.name)}を外す">${ic('x')}</button></span>`).join('');
@@ -1288,7 +1348,7 @@ function drawDetail(palette=false){
   const palBtn=s=>`<button class="stamp ${s.img?'stamp-img':''}" style="background:${stampBg(s)};--r:${s.r}" data-stamp="${s.id}" title="${esc(s.label)}">${stampFace(s)}${isNewStamp(s)?'<span class="newb">NEW</span>':''}</button>`;
   const palSec=(h,list,cls='')=>list.length?`<div class="palsec ${cls}"><h6>${h}</h6><div class="palette">${list.map(palBtn).join('')}</div></div>`:'';
   const sform='';   // スタンプを作る画面は、名前のメニューの「スタンプを作る」に移した（openStampMaker）
-  const reads=p.readBy.slice(0,8);
+  const reads=seenBy(p).sort(rdSort).slice(0,8);   // カードと同じ並び（役員が先）
   const keep=drawnFor===cur?((document.getElementById('cmt-in')||{}).value||''):'';
   $('#modal-root').innerHTML=`<div class="mbg" data-close><div class="mwrap">
    <button class="navarrow l" data-nav="-1" ${i<=0?'disabled':''} aria-label="前の日報">${ic('l')}</button>
@@ -1305,7 +1365,7 @@ function drawDetail(palette=false){
      <div style="display:flex;flex-direction:column;gap:8px">
       <div class="rxrow" aria-label="リアクション">${reacts}${stamps}</div>
      </div>
-     <div class="reads"><span class="avs">${reads.map(u=>av(u,'xs')).join('')}</span><span class="rl">既読 <span class="num">${p.readBy.length}</span>人</span></div>
+     <div class="reads"><button type="button" class="rdbtn" data-readers="${p.id}" aria-label="見た人・まだの人を見る"><span class="avs">${reads.map(u=>av(u,'xs')).join('')}</span><span class="rl">既読 <span class="num">${seenBy(p).length}</span>人</span>${ic('r')}</button></div>
      <div class="cmts">${p.comments.map((c,ci)=>`<div class="cmt">${av(c.user)}<div class="b ${c._new?'is-new':''} ${c.sticker?'plain':''}"><div class="h"><b>${esc(M[c.user].name)}</b> ・ ${rel(c.ts)}</div>${c.sticker&&ST[c.sticker]?`<div class="sticker ${ST[c.sticker].img?'':'txt'}" style="${ST[c.sticker].img?'':`background:${ST[c.sticker].c}`}" title="${esc(ST[c.sticker].label)}">${stampFace(ST[c.sticker])}</div>`:''}${c.text?`<div class="ctext">${hl(c.text)}</div>`:''}${filesHTML(c.files)}
        ${c.user===ME?`<div class="cdel">${delAsk===ci?`<span>このコメントを削除しますか？</span><button class="btn btn-sm danger" data-delcmt="${ci}">削除する</button><button class="btn btn-sm" data-delno>やめる</button>`:`<button class="dellink" data-delask="${ci}">${ic('trash')}削除</button>`}</div>`:''}</div></div>`).join('')}</div>
     </div>
@@ -1627,12 +1687,12 @@ function renderNotices(){
    ${!DEMO?'':`<div class="panel" style="padding:12px 16px"><div class="frow"><span class="lbl" style="font-size:12px;color:var(--sub)">見本用：見る人を切り替えて、宛先ごとの表示の違いを確認できます</span><div class="seg">${VIEWERS.map(u=>`<label><input type="radio" name="nv" value="${u}" data-nv ${v===u?'checked':''}>${esc(whoLabel(u))}</label>`).join('')}</div></div></div>`}
    ${state.nsender?`<div class="nfilter"><span>発信元：<b>${esc(SENDERS[state.nsender]||'')}</b> のお知らせだけを表示しています（${list.length}件）</span><button class="btn btn-sm" data-nsender="">${ic('x')}すべてのお知らせ</button></div>`:''}
    <div class="tabs" role="tablist">${tabs.map(t=>`<button role="tab" data-naud="${t[0]}" aria-selected="${state.naud===t[0]}">${t[1]} <span class="num" style="color:var(--sub)">${t[2]}</span></button>`).join('')}</div>
-   ${list.length?list.map(n=>{const tot=AUD[n.aud].total;const pct=Math.round(n.read/tot*100);const own=n.sender&&n.sender!=='me';return `<article class="panel notice">
+   ${list.length?list.map(n=>{const tot=audienceOf(n).length,got=seenBy(n).length;const pct=tot?Math.round(got/tot*100):0;const own=n.sender&&n.sender!=='me';return `<article class="panel notice">
     <div class="top"><span class="pill a-${n.aud}">${AUD[n.aud].label}</span>${n.must?'<span class="pill must">必読</span>':''}<h3>${esc(n.title)}</h3></div>
     <div class="meta"><b style="color:var(--txt)">${esc(senderName(n))}${own?'より':''}</b>${own?` ・ 投稿：${esc(M[n.from].name)}`:''} ・ ${rel(n.ts)}</div>
     <div class="nbody">${rich(n.body)}</div>
     ${filesHTML(n.files)}
-    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><div style="flex:1;min-width:180px"><div class="progress"><div style="width:${pct}%"></div></div><div class="meta" style="margin-top:4px">確認済み <span class="num">${n.read}</span> / <span class="num">${tot}</span>人（<span class="num">${pct}</span>%）</div></div>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><div style="flex:1;min-width:180px"><div class="progress"><div style="width:${pct}%"></div></div><div class="meta" style="margin-top:4px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><button type="button" class="rdlink" data-readers="${n.id}">確認済み <span class="num">${got}</span> / <span class="num">${tot}</span>人（<span class="num">${pct}</span>%）・確認した人を見る ${ic('r')}</button></div></div>
      ${n.readers.includes(v)?`<span class="pill p-demo">確認済み</span>`:`<button class="btn btn-primary btn-sm" data-ack="${n.id}">確認しました</button>`}
      ${n.from===v||n.must?`<button class="btn btn-sm" data-remind="${n.id}">${ic('bell')}未確認の人にリマインド</button>`:''}</div>
    </article>`}).join(''):`<div class="empty">この宛先のお知らせはありません。</div>`}
@@ -1764,6 +1824,7 @@ const M365=!DEMO?{}:{
  u13:{dept:'役員',title:'',office:'本社',groups:['HL-社長','HL-幹部']},
 };
 if(DEMO)MEMBERS.forEach(m=>m.branch=BRANCHES.includes((M365[m.id]||{}).dept));   // 見本の名古屋・大阪の人
+if(DEMO)fillDemoReaders();
 const CANON={...Object.fromEntries(DORDER.map(d=>[DEPTS[d].name,d])),'役員':'exec'};
 // 部署欄の読み替え（拠点・工場 → アプリの部署）
 const ALIAS={'東京営業':'domestic','大阪':'domestic','名古屋':'domestic','国内営業部':'domestic','ソリューション営業部':'solution','第一工場':'mfg','第二工場':'mfg','第三工場':'mfg','工場':'mfg'};
@@ -1892,8 +1953,13 @@ document.addEventListener('click',e=>{
     if(lb._swiped&&Date.now()-lb._swiped<500)return;   // フリックの直後は閉じない
     if(e.target===lb||e.target.classList.contains('lbstage'))lbClose();   // 写真そのものを押しても閉じない（背景を押すと閉じる）
     return}
+  // 見た人・まだの人の小窓：切り替え・閉じる（背景を押しても閉じる）。小窓の中の操作はここで止める
+  const rd=e.target.closest('.rdbg');if(rd){const tb=e.target.closest('[data-rdtab]');if(tb){rdState.tab=tb.dataset.rdtab;drawReaders();return}
+    if(e.target===rd||e.target.closest('[data-rdclose]'))closeReaders();return}
+  const cr=e.target.closest('.creads[data-readers]');if(cr){e.preventDefault();openReaders(cr.dataset.readers);return}   // カードの既読の顔（カードは開かない）
   if(!e.target.closest('.memenu,[data-memenu]'))toggleMeMenu(false);   // メニューの外を押したら閉じる
   const t=e.target.closest('button,a,[data-close]');if(!t)return;
+  if(t.dataset.readers){openReaders(t.dataset.readers);return}
   if(t.hasAttribute('data-memenu')){toggleMeMenu();return}
   if(t.hasAttribute('data-signout')){signOut(t);return}
   if(t.hasAttribute('data-stmaker')){stEdit=stDelAsk=null;openStampMaker();const i=$('#sf-text');i&&i.focus();return}
@@ -1967,7 +2033,7 @@ document.addEventListener('click',e=>{
   if(t.hasAttribute('data-voice')){voicePanel();return}
   if(t.hasAttribute('data-aifill')){aiFill();return}
   if(t.dataset.ack){const n=notices.find(x=>x.id===t.dataset.ack);n.readers.push(state.nv);n.read++;Store.ack(n);render();toast('確認済みにしました');return}
-  if(t.dataset.remind){const n=notices.find(x=>x.id===t.dataset.remind);teams(`${AUD[n.aud].label}のうち未確認の${AUD[n.aud].total-n.read}人に「${n.title}」のリマインドを送りました`);return}
+  if(t.dataset.remind){const n=notices.find(x=>x.id===t.dataset.remind);teams(`${AUD[n.aud].label}のうち未確認の${audienceOf(n).filter(u=>!n.readers.includes(u)).length}人に「${n.title}」のリマインドを送りました`);return}
   if(t.dataset.naud){state.naud=t.dataset.naud;renderNotices();return}
   if(t.hasAttribute('data-ncompose')){openNoticeCompose();return}
   if(t.hasAttribute('data-close-n')){$('#modal-root').innerHTML='';return}
@@ -2004,6 +2070,8 @@ document.addEventListener('change',e=>{
   const f=e.target.closest('#expform');if(f){const n=e.target.name;if(n==='ai')state.exp.ai=e.target.checked;else state.exp[n]=e.target.value;if(n==='scope'&&e.target.value!=='all')state.exp.dept='all';renderExport();}
 });
 document.addEventListener('keydown',e=>{
+  if(document.querySelector('.rdbg')){if(e.key==='Escape')closeReaders();return}
+  if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.creads[data-readers]')){e.preventDefault();openReaders(e.target.dataset.readers);return}   // 見た人の小窓が開いているときは、ほかに送らない
   const lb=document.querySelector('.lb');if(lb){if(e.key==='Escape')lbClose();else if(e.key==='ArrowLeft')lbGo(-1);else if(e.key==='ArrowRight')lbGo(1);return}
   if(e.key==='Escape'&&$('.memenu')&&!$('.memenu').hidden){toggleMeMenu(false);$('[data-memenu]').focus();return}
   if(!cur||!$('#modal-root').innerHTML)return;

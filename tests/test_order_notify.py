@@ -108,8 +108,8 @@ class T(unittest.TestCase):
         self.assertEqual(N.app_footer(p), 'アプリ：https://example.invalid/a.html')
 
     def test_repo_configs_have_the_app_urls(self):
-        self.assertEqual(N.app_footer(ROOT / 'ec_sales_config.json'), 'アプリ：https://hanaoka-apps.github.io/hanaoka-ops/ec_sales.html')
-        self.assertEqual(N.app_footer(ROOT / 'furusato_config.json'), 'アプリ：https://hanaoka-apps.github.io/hanaoka-ops/furusato_sales.html')
+        self.assertEqual(N.app_footer(ROOT / 'ec_sales_config.json'), 'アプリ：https://apps.hanaoka-corp.co.jp/ec_sales.html')
+        self.assertEqual(N.app_footer(ROOT / 'furusato_config.json'), 'アプリ：https://apps.hanaoka-corp.co.jp/furusato_sales.html')
 
     # ---- 最初の1回
     def test_first_run_only_records(self):

@@ -76,6 +76,21 @@
      手順ごとに `timeoutMinutes` を書けば、その手順だけ待ち時間の上限を変えられる
    - 後処理が要るときは `"after": "regenerate_facts"`（今はこれだけ対応。増やすときは `rpa_queue_worker.ps1` の `Invoke-NextJob` に足す）
    - 出力ファイルで完了を判断できないジョブ（SMILEへの取込など）は `"type": "import"`。PADフローの結果ファイルと `_rpa_import/<バッチ番号>/result.json` の出現で完了を判断し、依頼ごとに別の仕事として1件ずつ実行する（今は EC売上の `ec_smile_import` だけ。`scripts/rpa_setup/EC売上_RPA専用機への依頼内容.md`・`ec_import.md`）
+   - PAD を使わず Python のスクリプトを引数付きで動かすだけのジョブは `"type": "script"`（SMILE も起動しない）
+     ```json
+     "<ジョブ名>": {
+       "label": "画面と知らせに出す名前",
+       "type": "script",
+       "script": "<scripts の中のファイル名>.py",
+       "args": ["--holidays", "{shared}/_calendar/syukujitsu.csv"],
+       "needsSmile": false,
+       "notify": { "webhookEnv": "<成功の知らせの環境変数>", "onOutputContains": "<最後の行にこの文字があれば知らせる>", "onFailure": true }
+     }
+     ```
+     - `{shared}` は SharedMasters のフォルダに置き換わる。`args` に `"` と改行は使えない。スクリプト名は英数字と `_` だけ
+     - スクリプトは**標準出力の最後の行**に結果を1行で書き、失敗なら終了コードを 0 以外にする（秘密・個人情報は出力しない。最後の行はログ・依頼の失敗理由・Teams の知らせに入る）
+     - 知らせは `scripts/post_teams.py` で送る。成功は最後の行に `onOutputContains` の文字があるときだけ `webhookEnv` へ。失敗は `onFailure: true` のとき `failureEnv`（省略時 `ALERT_TEAMS_WEBHOOK_URL`＝「自動処理アラート」）へ。環境変数が未設定・送れないときはログだけで、ジョブの成否は変えない
+     - 新しい型を足したときは、**ps1 の変更をマージ → 専用機で常駐スクリプトを再起動 → そのあとで rpa_jobs.json にジョブを足す**の順にする（古い ps1 は新しい型を知らない）
    - ジョブ名は英数字と `_` にする（ファイル名に入るため）
 3. アプリから依頼する
    ```js
@@ -123,7 +138,8 @@
 - 動いているかの確認：タスクの状態が「実行中」で、ログ（`%USERPROFILE%\regenerate_watcher.log`）に「監視を開始します」が出ていること。
   Claude Codeなどから手動で起動した常駐スクリプトは、そのセッションが閉じると一緒に止まることがあるので、運用はタスクからの起動だけにする
 - PADが画面を操作するので、ログオン中のユーザーとして（対話型で）実行する
-- 環境変数の設定は不要（以前の `SMILE_EXPORT_COMMAND` / `AZURE_*` は使わない）
+- SharePoint 用の環境変数は不要（以前の `SMILE_EXPORT_COMMAND` / `AZURE_*` は使わない）。Teams への知らせの Webhook の URL だけはユーザー環境変数に入れる：
+  `ALERT_TEAMS_WEBHOOK_URL`（自動処理アラート。失敗の知らせ）、`EC_TEAMS_WEBHOOK_URL`（EC売上の報告）、`SOMU_TEAMS_WEBHOOK_URL`（総務向け。社内為替レートの確定のお願い・資材価格の新しい月）。URL はチャット・ファイル・ログに書かない
 
 ### 4. 通し確認
 - [ ] ダッシュボードで「🔄 再集計をリクエスト」→ 画面に「受付待ち／順番待ち」→「SMILE出力・集計中」と出る

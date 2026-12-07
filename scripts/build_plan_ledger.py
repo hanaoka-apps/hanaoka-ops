@@ -29,6 +29,7 @@
 出力: data/plan_ledger.json (公開Pagesに置かず upload_fujin_data.py で SharePoint へ)
 """
 import csv
+import io
 import json
 import unicodedata
 from collections import defaultdict
@@ -45,6 +46,20 @@ FUTURE_DAYS = 100   # 表示する先の日数(まとめ計画を拾えるよう
 FRAME_KEY = "ﾌﾚｰﾑ FULL ASSY"
 HANDLE_KEY = "ﾊﾝﾄﾞﾙ FULL ASSY"
 
+
+
+def _pick_stock_row(rows):
+    """有効在庫一覧表で同じ品目名が複数行あるときに、使う1行を選ぶ（2026-12-07）。
+    RPA の出力を「予定があるもののみ」から全件に変えたため、同名の行が増えた。
+    1) 入庫予定か出庫予定がある行を優先（全件化の前に使っていた行と同じになる。複数なら最後の行）
+    2) どれも予定が無ければ、現在庫が0でない最後の行
+    3) それも無ければ最後の行
+    rows: (現在庫, 入庫予定, 出庫予定, 中身) の並び。中身を返す。"""
+    planned = [r for r in rows if (r[1] or 0) != 0 or (r[2] or 0) != 0]
+    if planned:
+        return planned[-1][3]
+    nonzero = [r for r in rows if (r[0] or 0) != 0]
+    return (nonzero or rows)[-1][3]
 
 def nk(s):
     return unicodedata.normalize("NFKC", s or "").strip()
@@ -139,15 +154,23 @@ def main():
     stock = {}
     p = DATA / "有効在庫一覧表.csv"
     if p.exists():
-        with open(p, "r", encoding="utf-8-sig", errors="replace") as f:
-            rows = list(csv.reader(f))
+        # 2026-12-07: RPA の全件出力は Shift-JIS(cp932)。UTF-8 で読めなければ cp932 で読む
+        _raw = p.read_bytes()
+        try:
+            _txt = _raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            _txt = _raw.decode("cp932", errors="replace")
+        rows = list(csv.reader(io.StringIO(_txt)))
         hi = next((i for i, r in enumerate(rows) if r and nk(r[0]) == "品目名"), None)
         if hi is not None:
             h = {nk(k): i for i, k in enumerate(rows[hi])}
+            _by = {}
             for r in rows[hi + 1:]:
                 if r and r[0].strip():
                     gg = lambda k: r[h[k]] if k in h and h[k] < len(r) else ""
-                    stock[nk(r[0])] = sf(gg("現在庫数"))
+                    cur = sf(gg("現在庫数"))
+                    _by.setdefault(nk(r[0]), []).append((cur, sf(gg("入庫予定数")), sf(gg("出庫予定数")), cur))
+            stock = {k: _pick_stock_row(v) for k, v in _by.items()}
     stock_mtime = ""
     if (DATA / "_stock_mtime.txt").exists():
         stock_mtime = (DATA / "_stock_mtime.txt").read_text(encoding="utf-8").strip()[:16]
@@ -436,6 +459,20 @@ def main():
                 out[k] = per
         return out
 
+    # 決めた部品だけで見る型式（2026-12-07 尚さん指示）。CA1・CA2 は本体の在庫で見ず、CA フレーム・車軸・タイヤの在庫で見る。
+    #   数は構成マスタの子の数（無ければ 1）。CA2 はエアーなので車軸・タイヤが CA1 と別コード（構成マスタのとおり）
+    FIXED_PARTS = {
+        "CA1": ["61070901001", "61070930001", "M00219"],                # CA フレーム・CA-1用 車軸・W-150 タイヤのみ
+        "CA2": ["61070901001", "61073030001", "M00220", "M00221"],      # CA フレーム・CA-2 の車軸・タイヤ（要確認）
+    }
+    # 部品（または完成品）がそろってから出荷までの日数（営業日）。2026-12-07 尚さん指示：
+    #   CA1・CA2 は在庫があれば受注後1週間（5営業日）、シャリエワゴン（CW・CWH の T2・T3）は完成品の在庫があれば受注後2〜3日（3営業日で答える）
+    ANSWER_LT = {"CA1": 5, "CA2": 5, "CW-T2": 3, "CW-T3": 3, "CWH-T2": 3, "CWH-T3": 3}
+    SELF_ONLY = {"CW-T2", "CW-T3", "CWH-T2", "CWH-T3"}                   # 完成品（本体）の在庫だけで見る（同じ名前の /G も含む）
+
+    def fixed_parts(c):
+        return [(k, float(bom.get(c, {}).get(k) or 1)) for k in FIXED_PARTS.get(c, []) if k in master and not master[k]["banned"]]
+
     ANSWER_PRODUCTS = ANSWER_PRODUCTS + ALT_PRODUCTS
     products |= {c for c in ANSWER_PRODUCTS if c in master and not master[c]["banned"]}
 
@@ -447,7 +484,12 @@ def main():
             kind_of.setdefault(ch, k)
     for c in products:
         kind_of.setdefault(c, "product")
-        if c in ALT_PRODUCTS:
+        if c in FIXED_PARTS:
+            for k, _ in fixed_parts(c):
+                kind_of.setdefault(k, "part")
+        elif c in SELF_ONLY:
+            pass
+        elif c in ALT_PRODUCTS:
             for k in alt_parts(c):
                 kind_of.setdefault(k, "part")
         elif c in ANSWER_PRODUCTS and not stocked(c):
@@ -646,13 +688,19 @@ def main():
             m = master[c]
             parts = [[c, 1, "product"]]
             alt = None
-            if c in ALT_PRODUCTS:
+            if c in FIXED_PARTS:
+                fp = [[k, round(per, 4), "part"] for k, per in fixed_parts(c) if k in out_items]
+                if fp:
+                    parts = fp
+            elif c in SELF_ONLY:
+                pass                                      # 完成品の在庫だけ
+            elif c in ALT_PRODUCTS:
                 alt = [[k, round(per, 4), "part"] for k, per in alt_parts(c).items() if k in out_items] or None
             elif c in ANSWER_PRODUCTS and not stocked(c):
                 sp = [[k, round(per, 4), "part"] for k, (per, _) in stocked_parts(c).items() if k in out_items]
                 if sp:
                     parts = sp                            # 完成品に在庫が無い（組んで出す）ものは中の部品で見る（例 CA1 → CA フレーム）
-            out_models[c] = {"name": m["name"], "grp": m["big"], "lt": 0, "stock": stock.get(m["name"]),
+            out_models[c] = {"name": m["name"], "grp": m["big"], "lt": ANSWER_LT.get(c, 0), "stock": stock.get(m["name"]),
                              "parts": parts, "self": True}
             if alt:
                 out_models[c]["alt"] = alt                # 完成品で足りない分は、この部品（本体など）で組む

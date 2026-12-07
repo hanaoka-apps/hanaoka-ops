@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>輸入品の発注計画 — 花岡車輌</title>
+<link rel="icon" type="image/svg+xml" href="favicon_ship.svg">
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.10.0/lib/msal-browser.min.js" crossorigin="anonymous"></script>
+<script src="hanaoka_auth.js"></script>
+<script src="import_planning_core.js?v=20261207d"></script>
+<link rel="stylesheet" href="hanaoka_theme.css?v=20261004"><!-- 色・フォントは共通ファイル -->
+<style>
+  /* 色・角丸・影・フォントは hanaoka_theme.css のトークンだけを使う。ここに色の値は書かない */
+  *{box-sizing:border-box}
+  body{margin:0;font-family:var(--font);background:var(--bg);color:var(--txt);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+  .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .muted{color:var(--sub)} .nowrap{white-space:nowrap}
+  button{font-family:inherit}
+
+  #loginScreen{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:100}
+  .login-card{background:var(--surface);border-radius:16px;padding:40px 44px;width:380px;max-width:90vw;box-shadow:var(--shadow);text-align:center}
+  .login-card h1{font-size:19px;margin:0 0 4px;color:var(--navy);font-weight:800}
+  .login-card p{color:var(--sub);font-size:13px;margin:0 0 24px}
+  .login-card button{width:100%;padding:12px;border:none;border-radius:10px;cursor:pointer;background:var(--navy);color:#fff;font-size:15px;font-weight:700}
+  .login-card button:hover{background:var(--navy-deep)}
+  .login-card .demo{margin-top:10px;background:var(--navy-soft);color:var(--navy)}
+  #loginError{display:none;margin-top:16px;color:var(--red);font-size:13px;background:var(--red-soft);border-radius:8px;padding:10px}
+
+  #app{display:none;flex-direction:column;min-height:100vh}
+  .top{display:flex;align-items:center;gap:14px;padding:12px 22px;background:var(--surface);border-bottom:1px solid var(--line)}
+  .top h1{font-size:17px;margin:0;color:var(--navy);font-weight:800}
+  .top .sp{flex:1}
+  .top a,.top button{color:var(--navy);background:none;border:1px solid var(--line-strong);border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer;text-decoration:none}
+  .top button:hover,.top a:hover{background:var(--navy-soft)}
+  .user{font-size:12px;color:var(--sub)}
+  #statusBar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 22px;font-size:12px;color:var(--sub)}
+  .chip{padding:2px 9px;border-radius:99px;background:var(--line);color:var(--sub)}
+  .chip.ok{background:var(--green-soft);color:var(--green)} .chip.ng{background:var(--red-soft);color:var(--red)} .chip.wait{background:var(--amber-soft);color:var(--amber)}
+  .tabs{display:flex;gap:4px;padding:0 22px;border-bottom:1px solid var(--line);background:var(--surface);overflow-x:auto}
+  .tab{padding:10px 16px;border:none;background:none;font-size:14px;color:var(--sub);cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap}
+  .tab.on{color:var(--navy);border-bottom-color:var(--navy);font-weight:700}
+  main{padding:18px 22px;max-width:1500px;width:100%}
+  .card{background:var(--surface);border-radius:12px;box-shadow:var(--shadow);padding:16px 18px;margin-bottom:16px}
+  .card h2{font-size:15px;margin:0 0 10px;color:var(--navy)}
+  .row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:12px}
+  select,input[type=text]{font-family:inherit;font-size:14px;padding:7px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--txt)}
+  table{border-collapse:collapse;width:100%;font-size:13px}
+  th,td{padding:7px 9px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  th{background:var(--bg);color:var(--sub);font-weight:600;white-space:nowrap;position:sticky;top:0}
+  th.prodTh{color:var(--text,#222);font-size:13px;min-width:120px}
+  th.prodTh .sub{font-size:11px;font-weight:500;color:var(--sub)}
+  td.num,th.num{text-align:right}
+  .scroll{overflow-x:auto}
+  tr.cur td,tr.cur th{background:var(--navy-soft)}
+  tr.sub td{color:var(--sub);font-size:12px}
+  .curm{background:var(--navy-soft)!important;border-left:2px solid var(--navy)!important;border-right:2px solid var(--navy)!important}
+  thead th.curm{border-top:2px solid var(--navy)!important}
+  tbody tr:last-child .curm{border-bottom:2px solid var(--navy)!important}
+  input.plIn{width:66px;text-align:right;border:1px solid var(--line);border-radius:4px;padding:2px 4px;font:inherit;color:var(--navy)}
+  input.plIn.def{color:#9aa3af}
+  .badge{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:700;white-space:nowrap}
+  .b-red{background:var(--red-soft);color:var(--red)} .b-amber{background:var(--amber-soft);color:var(--amber)} .b-green{background:var(--green-soft);color:var(--green)} .b-gray{background:var(--line);color:var(--sub)}
+  .neg{color:var(--red);font-weight:700}
+  .note{font-size:12px;color:var(--sub);line-height:1.7}
+  .warn{background:var(--amber-soft);color:var(--amber);border-radius:8px;padding:8px 12px;font-size:13px;margin-bottom:12px}
+  .btn{background:var(--navy);color:#fff;border:none;border-radius:8px;padding:7px 14px;font-size:13px;cursor:pointer}
+  .btn.sec{background:var(--navy-soft);color:var(--navy)}
+  .pick{display:flex;flex-wrap:wrap;gap:6px}
+  .pick label{display:flex;align-items:center;gap:4px;padding:3px 10px;border:1px solid var(--line-strong);border-radius:99px;cursor:pointer;font-size:13px}
+  .pick label.on{background:var(--navy-soft);border-color:var(--navy);color:var(--navy)}
+  .kpis{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:14px}
+  .kpi{background:var(--bg);border-radius:10px;padding:10px 16px;min-width:140px}
+  .kpi .v{font-size:20px;font-weight:800;font-variant-numeric:tabular-nums}
+  .kpi .l{font-size:12px;color:var(--sub)}
+  svg text{font-family:var(--font);fill:var(--sub);font-size:11px}
+  .legend{display:flex;gap:14px;font-size:12px;color:var(--sub);margin:4px 0 0}
+  .legend i{display:inline-block;width:12px;height:3px;margin-right:5px;vertical-align:middle;border-radius:2px}
+  .spin{display:inline-block;width:10px;height:10px;border:2px solid var(--line-strong);border-top-color:var(--navy);border-radius:50%;animation:sp 1s linear infinite;vertical-align:-1px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .demo-banner{background:var(--amber-soft);color:var(--amber);text-align:center;padding:6px;font-size:13px;font-weight:700}
+</style>
+</head>
+<body>
+<div id="loginScreen">
+  <div class="login-card">
+    <h1>輸入品の発注計画</h1>
+    <p>花岡車輌のMicrosoftアカウントでサインインします</p>
+    <button id="loginBtn" data-ha-login>Microsoft アカウントでサインイン</button>
+    <button id="demoBtn" class="demo">架空のデータで見てみる（サインイン不要）</button>
+    <div id="loginError"></div>
+  </div>
+</div>
+
+<div id="app">
+  <div id="demoBanner" class="demo-banner" style="display:none">架空のデータで表示しています（実際の数字ではありません）</div>
+  <div class="top">
+    <h1>輸入品の発注計画</h1>
+    <span class="sp"></span>
+    <span class="user" id="userName"></span>
+    <button id="reloadBtn">読み直す</button>
+    <a href="hanaoka_hub.html">HUBへ</a>
+  </div>
+  <div id="statusBar"></div>
+  <div class="tabs" id="tabs">
+    <button class="tab on" data-tab="overview">概要（いつ発注するか）</button>
+    <button class="tab" data-tab="stock">在庫の推移</button>
+    <button class="tab" data-tab="cost">原価の推移</button>
+    <button class="tab" data-tab="orders">注残</button>
+    <button class="tab" data-tab="status">発注状況</button>
+    <button class="tab" data-tab="shiire">月次の仕入</button>
+    <button class="tab" data-tab="tana">実棚の履歴</button>
+    <button class="tab" data-tab="tjm">TJM見積もり</button>
+    <button class="tab" data-tab="find">品目を探す</button>
+  </div>
+  <main>
+    <div id="msg"></div>
+    <div id="view"></div>
+  </main>
+</div>
+
+<script>
+'use strict';
+const IP = ImportPlanningCore;
+const SCOPES = ['User.Read', 'Sites.Read.All', 'Files.Read.All'];
+const MASTERS_DRIVE_ID = 'b!JT-BVyiLrECv-h59BtVoApKOQutjbKlGoUT2oig6LyO5ej8pUQ4QQIYH904CzeZ8';
+const FILES = { config: 'import_planning.json', facts: 'dashboard_facts.json', po: '確定済_購買発注一覧.csv', rcv: '受入明細出力.csv', rcvMore: ['受入明細出力2604-09.txt', '受入明細出力2610.txt'], stock: '有効在庫一覧表.csv' };
+const TANA = { site: 'hanaokacorp.sharepoint.com,57813f25-8b28-40ac-affa-1e7d06d56802,eb428e92-6c63-46a9-a144-f6a2283a2f23', inputList: '0857ec97-bb34-4d67-bd21-d8555cf99ff4', periodList: 'c8f1396a-35f7-479e-b219-54eaff73c902' };   // FUJIN_棚卸入力・FUJIN_棚卸期間（読むだけ）
+const SRC_LABEL = { tana: '実棚（FUJIN棚卸）', config: '設定', facts: '売上・受注', po: '発注', rcv: '入荷', stock: '現在庫' };
+
+let msal_ = null, account = null, DEMO = false;
+let DATA = null;          // 読み込んだ元データ
+let STATE = { groupView: true, tab: 'overview', product: null, groups: null, loaded: {}, errs: {}, at: null };
+let CALC = null;          // 製品ごとの計算結果
+
+/* ---------- サインイン ---------- */
+async function init() {
+  document.getElementById('demoBtn').onclick = startDemo;
+  if (new URLSearchParams(location.search).get('demo') === '1') { startDemo(); return; }
+  msal_ = new msal.PublicClientApplication(HanaokaAuth.msalConfig());
+  await msal_.initialize();
+  await msal_.handleRedirectPromise();
+  document.getElementById('loginBtn').onclick = login;
+  document.getElementById('reloadBtn').onclick = loadAll;
+  account = await HanaokaAuth.restore(msal_, SCOPES);
+  if (account) { showApp(); await loadAll(); }
+}
+async function login() {
+  try { account = await HanaokaAuth.login(msal_, SCOPES); showApp(); await loadAll(); }
+  catch (e) { const el = document.getElementById('loginError'); el.textContent = 'サインインに失敗しました: ' + e.message; el.style.display = 'block'; }
+}
+function showApp() {
+  document.getElementById('loginScreen').style.display = 'none';
+  document.getElementById('app').style.display = 'flex';
+  document.getElementById('userName').textContent = DEMO ? '' : (account.name || account.username);
+}
+async function getToken(scopes) {
+  const sc = scopes || SCOPES;
+  try { return (await msal_.acquireTokenSilent({ scopes: sc, account })).accessToken; }
+  catch (e) { return (await msal_.acquireTokenPopup({ scopes: sc })).accessToken; }
+}
+
+/* ---------- SharedMasters から読む（読むだけ） ---------- */
+function decodeText(buf) {
+  let t = new TextDecoder('utf-8').decode(buf);
+  if ((t.match(/�/g) || []).length > 5) { try { t = new TextDecoder('shift_jis').decode(buf); } catch (e) {} }
+  return t.charCodeAt(0) === 0xFEFF ? t.slice(1) : t;
+}
+async function fetchMasters(name) {
+  const tk = await getToken();
+  const base = `https://graph.microsoft.com/v1.0/drives/${MASTERS_DRIVE_ID}/root:/${encodeURIComponent(name)}`;
+  const m = await fetch(base + '?select=id,size,lastModifiedDateTime,@microsoft.graph.downloadUrl', { headers: { Authorization: 'Bearer ' + tk } });
+  if (m.status === 404) { const e = new Error('ファイルがありません'); e.notFound = true; throw e; }
+  if (!m.ok) throw new Error('取得に失敗（' + m.status + '）');
+  const meta = await m.json();
+  const dl = meta['@microsoft.graph.downloadUrl'];
+  const r = dl ? await fetch(dl, { cache: 'no-store' }) : await fetch(base + ':/content', { headers: { Authorization: 'Bearer ' + tk } });
+  if (!r.ok) throw new Error('読み込みに失敗（' + r.status + '）');
+  return { text: decodeText(await r.arrayBuffer()), modified: meta.lastModifiedDateTime };
+}
+
+async function graphList(listId, filter) {   // SharePoint リストを読むだけ
+  let url = `https://graph.microsoft.com/v1.0/sites/${TANA.site}/lists/${listId}/items?$expand=fields&$top=999` + (filter ? '&$filter=' + encodeURIComponent(filter) : '');
+  const out = [];
+  while (url) {
+    const tk = await getToken();
+    const r = await fetch(url, { cache: 'no-store', headers: { Authorization: 'Bearer ' + tk, Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' } });
+    if (!r.ok) throw new Error('リスト取得 ' + r.status);
+    const j = await r.json(); out.push(...(j.value || [])); url = j['@odata.nextLink'] || null;
+  }
+  return out;
+}
+async function loadTana() {
+  const codes = [...new Set(((DATA.config && DATA.config.products) || []).flatMap(p => p.codes || []))];
+  if (!codes.length) { DATA.tana = { inputs: [], books: [] }; return; }
+  const filter = codes.map(c => `fields/Title eq '${String(c).replace(/'/g, "''")}'`).join(' or ');
+  const [inp, per] = await Promise.all([graphList(TANA.inputList, filter), graphList(TANA.periodList)]);
+  const inputs = inp.map(i => { const f = i.fields || {}; return { period: f.PeriodId || '', code: f.Title, name: f.ItemName || '', wh: f.WhCode, whName: f.WhName || '', qty: Number(f.Qty) || 0, canceled: !!f.Canceled, at: i.createdDateTime }; });
+  const want = new Set(codes.map(c => IP.nk(c))), books = [];
+  per.forEach(i => {
+    const f = i.fields || {}, t = String(f.Title || '').split('|');
+    if (t[0] !== 'BOOK') return;
+    String(f.Data || '').split('\n').forEach(l => { const a = l.split('\t'); if (a.length >= 3 && want.has(IP.nk(a[1]))) books.push({ period: t[1], ts: t[2], wh: a[0], code: a[1], qty: parseFloat(a[2]) || 0 }); });
+  });
+  DATA.tana = { inputs, books };
+}
+/* 工場に電話などで確認した在庫数（専用リスト。リストの場所は設定ファイルの confirmList に書く） */
+const S_LIST = ['https://graph.microsoft.com/Lists.SelectedOperations.Selected'];
+function confirmListId() { const c = DATA && DATA.config && DATA.config.confirmList; return c && c.listId ? c.listId : ''; }
+async function loadConfirms() {
+  DATA.confirms = [];
+  const id = confirmListId(); if (!id) return;
+  let url = `https://graph.microsoft.com/v1.0/sites/${TANA.site}/lists/${id}/items?$expand=fields&$top=999`;
+  while (url) {
+    const r = await fetch(url, { cache: 'no-store', headers: { Authorization: 'Bearer ' + await getToken() } });
+    if (!r.ok) throw new Error('確認数リスト取得 ' + r.status);
+    const j = await r.json();
+    (j.value || []).forEach(i => { const f = i.fields || {}, u = (i.createdBy && i.createdBy.user) || {}; if (!f.Canceled) DATA.confirms.push({ key: f.Title, qty: Number(f.Qty), smile: f.SmileQty == null ? null : Number(f.SmileQty), memo: f.Memo || '', at: f.CheckedOn || i.createdDateTime, by: u.displayName || '' }); });   // CheckedOn（確認した日）があればそれを使う。過去のExcelの実棚を入れた行用
+    url = j['@odata.nextLink'] || null;
+  }
+}
+function planListId() { const c = DATA && DATA.config && DATA.config.planList; return c && c.listId ? c.listId : ''; }
+async function loadPlans() {   // 予測出荷(fc)と入荷(rc)の入力。追記のみで、同じ製品・種類・月は新しい行が有効
+  DATA.plans = {};
+  const id = planListId(); if (!id) return;
+  const rows = [];
+  let url = `https://graph.microsoft.com/v1.0/sites/${TANA.site}/lists/${id}/items?$expand=fields&$top=999`;
+  while (url) {
+    const r = await fetch(url, { cache: 'no-store', headers: { Authorization: 'Bearer ' + await getToken() } });
+    if (!r.ok) throw new Error('計画入力リスト取得 ' + r.status);
+    const j = await r.json(); rows.push(...(j.value || [])); url = j['@odata.nextLink'] || null;
+  }
+  rows.sort((a, b) => String(a.createdDateTime).localeCompare(String(b.createdDateTime)));
+  rows.forEach(i => { const f = i.fields || {}, m = DATA.plans[f.Title] = DATA.plans[f.Title] || { fc: {}, rc: {} }, t = m[f.Kind]; if (!t) return; if (f.Canceled || f.Qty == null) delete t[+f.Ym]; else t[+f.Ym] = Number(f.Qty); });
+}
+async function savePlan(c, kind, ym, qty) {   // qty が null なら取り消し
+  const id = planListId(); if (!DEMO && !id) throw new Error('入力の保存先リストが設定されていません');
+  if (!DEMO) {
+  const tk = await getToken(S_LIST);
+  const r = await fetch(`https://graph.microsoft.com/v1.0/sites/${TANA.site}/lists/${id}/items`, { method: 'POST', headers: { Authorization: 'Bearer ' + tk, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: { Title: c.p.key, Kind: kind, Ym: ym, Qty: qty == null ? 0 : qty, Memo: c.p.name, Canceled: qty == null } }) });
+  if (r.status !== 201) throw new Error('保存できません（' + r.status + '）');
+  }
+  const m = DATA.plans[c.p.key] = DATA.plans[c.p.key] || { fc: {}, rc: {} };
+  if (qty == null) delete m[kind][ym]; else m[kind][ym] = qty;
+}
+async function saveConfirm(c, qty, memo) {
+  const id = confirmListId(); if (!id) throw new Error('確認数のリストが設定されていません');
+  const tk = await getToken(S_LIST);
+  const r = await fetch(`https://graph.microsoft.com/v1.0/sites/${TANA.site}/lists/${id}/items`, { method: 'POST', headers: { Authorization: 'Bearer ' + tk, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: { Title: c.p.key, ProductName: c.p.name, Qty: qty, SmileQty: c.stock.value, Memo: memo || '', Canceled: false } }) });
+  if (r.status !== 201) throw new Error('登録できません（' + r.status + '）');
+}
+
+async function loadAll() {
+  if (DEMO) { loadDemo(); return; }
+  STATE.loaded = {}; STATE.errs = {}; DATA = { config: null, facts: null, po: [], rcv: [], stock: [], tana: { inputs: [], books: [] }, confirms: [], plans: {} };
+  renderStatus();
+  const jobs = [
+    ['config', async () => { DATA.config = JSON.parse((await fetchMasters(FILES.config)).text); }],
+    ['facts', async () => { DATA.facts = JSON.parse((await fetchMasters(FILES.facts)).text); }],
+    ['po', async () => { DATA.po = IP.toObjects(IP.parseCsv((await fetchMasters(FILES.po)).text)); }],
+    ['rcv', async () => {   // 今月分のCSV＋過去分のファイル（4〜9月・10月）。無い月のファイルは読み飛ばす。連番で重複を除く
+      const all = IP.toObjects(IP.parseCsv((await fetchMasters(FILES.rcv)).text)), seen = new Set(all.map(o => o['処理連番']).filter(Boolean));
+      for (const n of FILES.rcvMore) {
+        try { IP.toObjects(IP.parseCsv((await fetchMasters(n)).text)).forEach(o => { const k = o['処理連番']; if (k && seen.has(k)) return; if (k) seen.add(k); all.push(o); }); }
+        catch (e) { if (!e.notFound) throw e; }
+      }
+      DATA.rcv = all;
+    }],
+    ['stock', async () => { const f = await fetchMasters(FILES.stock); DATA.stock = IP.toObjects(IP.parseCsv(f.text), '品目名'); STATE.stockAt = f.modified; }],
+  ];
+  const loadT = (async () => {   // 実棚は設定（品目コード）を読んだあと。失敗しても他の画面は止めない
+    try { await jobs[0][1](); STATE.loaded.config = true; await loadTana(); try { await loadConfirms(); } catch (e2) { STATE.errs.confirm = e2.message; } try { await loadPlans(); } catch (e3) { STATE.errs.plan = e3.message; } STATE.loaded.tana = true; }
+    catch (e) { if (!STATE.loaded.config) STATE.errs.config = e.notFound ? 'SharedMasters にありません' : e.message; else STATE.errs.tana = e.message; }
+    renderStatus();
+  })();
+  await Promise.all(jobs.slice(1).map(async ([k, fn]) => {
+    try { await fn(); STATE.loaded[k] = true; }
+    catch (e) { STATE.errs[k] = e.notFound ? 'SharedMasters にありません' : e.message; }
+    renderStatus();
+  }));
+  await loadT;
+  STATE.at = new Date();
+  compute(); render();
+}
+
+/* ---------- 計算 ---------- */
+function compute() {
+  CALC = null;
+  const cfg = DATA && DATA.config;
+  if (!cfg) return;
+  const today = IP.todayJst(), curYm = today.y * 100 + today.m;
+  const facts = DATA.facts || { rows: [], order_rows: [], build_meta: {} };
+  const stockMap = IP.stockByName(DATA.stock || []), incMap = IP.incomingByName(DATA.stock || []);
+  const out = { today, curYm, products: [], fx: cfg.fx || { rate: 0 }, freight: cfg.freight || { items: [] } };
+  (cfg.products || []).forEach(p => {
+    const codes = IP.codeSet(p), hasCodes = Object.keys(codes).length > 0;
+    const c = { p, hasCodes, notes: [] };
+    if (hasCodes && STATE.loaded.facts) {
+      c.sales = IP.salesByMonth(facts.rows || [], codes);
+      c.names = Object.assign(IP.itemNames(facts.rows || [], codes), tanaNames(codes), p.stockNames || {});
+      c.open = IP.openOrders(facts.order_rows || [], codes, (facts.build_meta || {}).order_status);
+      (p.consume || []).forEach(cs => {   // 本体の出荷にともなって出ていく部品（例：PAL360本体1台＝オレンジスプリング1本）
+        const cc = IP.codeSet({ codes: cs.codes }), k = cs.ratio == null ? 1 : +cs.ratio;
+        const s2 = IP.salesByMonth(facts.rows || [], cc); Object.keys(s2).forEach(ym => { c.sales[ym] = (c.sales[ym] || 0) + s2[ym] * k; });
+        const o2 = IP.openOrders(facts.order_rows || [], cc, (facts.build_meta || {}).order_status);
+        if (o2.usable && c.open.usable) { c.open.total += o2.total * k; Object.keys(o2.byYm).forEach(ym => { c.open.byYm[ym] = (c.open.byYm[ym] || 0) + o2.byYm[ym] * k; }); c.open.list = c.open.list.concat(o2.list.map(x => Object.assign({}, x, { qty: x.qty * k, via: cs.label || '本体' }))); }
+      });
+    } else { c.sales = {}; c.names = Object.assign({}, tanaNames(codes), p.stockNames || {}); c.open = { usable: false, list: [], total: 0, byYm: {}, reason: hasCodes ? '売上・受注データが読めません' : '' }; }
+    c.stock = STATE.loaded.stock ? IP.currentStock(stockMap, c.names) : { value: null, hit: 0, miss: [] };
+    const rcodes = IP.codeSet({ codes: (p.codes || []).concat(p.rcvCodes || []) });   // 受入・発注だけで使う別コード（例：PAL360のフレーム）
+    c.pos = (hasCodes && STATE.loaded.po) ? IP.openPurchases(DATA.po, rcodes, today) : [];
+    c.rcv = (hasCodes && STATE.loaded.rcv) ? IP.receipts(DATA.rcv, rcodes, IP.addMonths(curYm, -10)) : { list: [], byYm: {} };
+    const poBy = {};
+    c.pos.forEach(x => { const k = IP.ymOf(x.due); poBy[k] = (poBy[k] || 0) + x.qty; });
+    c.poTotal = c.pos.reduce((s, x) => s + x.qty, 0);
+    const fyStart = (today.m >= 4 ? today.y : today.y - 1) * 100 + 4, fyBack = Math.max(3, (Math.floor(curYm / 100) - Math.floor(fyStart / 100)) * 12 + (curYm % 100) - 4);   // 表は今年度の4月から
+    c.pl = (DATA.plans && DATA.plans[p.key]) || { fc: {}, rc: {} };
+    c.poBy = poBy; c.rcvRaw = c.rcv.byYm;
+    const rcvAll = Object.assign({}, c.rcv.byYm), poBy2 = Object.assign({}, poBy); c.planRcTotal = 0;
+    Object.keys(c.pl.rc).sort().forEach(k => {   // 入荷に数字を入れた月は、SMILEの受入・発注の数の代わりにその数を使う
+      const ym = +k, q = c.pl.rc[k];
+      if (ym < curYm) rcvAll[ym] = q;
+      else { if (ym === curYm) { rcvAll[ym] = 0; Object.keys(poBy2).forEach(y => { if (+y <= curYm) delete poBy2[y]; }); } poBy2[ym] = q; c.planRcTotal += q; }
+    });
+    c.incExtra = 0;
+    c.tana = (hasCodes && STATE.loaded.tana && DATA.tana) ? IP.tanaByPeriod(DATA.tana.inputs, DATA.tana.books, codes) : [];
+    (DATA.confirms || []).filter(x => x.key === p.key && isFinite(x.qty)).forEach(x => {
+      const d = new Date(x.at), lab = '確認 ' + d.toLocaleDateString('ja-JP');
+      c.tana.push({ period: lab, jisseki: x.qty, book: x.smile, diff: x.smile == null ? null : x.qty - x.smile, n: 1, lastAt: x.at, whList: [], confirm: true, memo: x.memo, by: x.by });
+    });
+    c.tana.sort((a, b) => String(a.lastAt || a.period).localeCompare(String(b.lastAt || b.period)));
+    c.tanaLast = c.tana.length ? c.tana[c.tana.length - 1] : null;
+    c.stockAdj = IP.adjustedStock(c.stock.value, c.tanaLast);
+    c.avg = IP.avgMonthly(c.sales, curYm, 6);
+    c.drift = null;   // 実棚起点の予想在庫とSMILEの差
+    if (p.anchor && c.stock.value != null && STATE.loaded.rcv && STATE.loaded.facts) {   // 設定で決めた基準（例：4/1の実棚）があれば、それを起点にする
+      const e = IP.expectedFromAnchor(p.anchor.ym, p.anchor.qty, c.sales, c.rcv.byYm, curYm), f = IP.driftFlag(e.expected, c.stock.value);
+      c.drift = { at: null, days: null, label: p.anchor.label || '基準', qty: p.anchor.qty, expected: e.expected, diff: f.diff, level: f.level };
+    } else if (c.tanaLast && c.stock.value != null && STATE.loaded.rcv && STATE.loaded.facts) {
+      const a = c.tanaLast, at = a.lastAt ? new Date(a.lastAt) : null;
+      const pm = /^(\d{4})-(\d{2})$/.exec(String(a.period)); const aym = pm ? (+pm[1]) * 100 + (+pm[2]) : at ? (() => { const j = new Date(at.getTime() + 9 * 3600e3); return j.getUTCFullYear() * 100 + j.getUTCMonth() + 1; })() : parseInt(String(a.period).replace(/\D/g, '').slice(0, 6), 10);
+      if (aym && aym >= IP.addMonths(curYm, -10)) {
+        const e = IP.expectedFromAnchor(aym, a.jisseki, c.sales, c.rcv.byYm, curYm), f = IP.driftFlag(e.expected, c.stock.value);
+        c.drift = { at: at, days: at ? Math.floor((Date.now() - at.getTime()) / 86400e3) : null, label: a.confirm ? '確認' : '棚卸', qty: a.jisseki, expected: e.expected, diff: f.diff, level: f.level };
+      }
+    }
+    c.orderPoint = p.orderPoint != null ? +p.orderPoint : Math.round(c.avg * (p.orderPointMonths || 3));
+    c.proj = IP.project({ curYm, stockNow: c.stock.value, sales: c.sales, receipts: rcvAll, poByYm: poBy2, ordersByYm: c.open.byYm, ordersTotal: c.open.usable ? c.open.total : 0, forecast: ym => c.pl.fc[ym] != null ? c.pl.fc[ym] : IP.forecastFor(p, ym, c.avg), back: fyBack, fwd: 12 });
+    c.trigger = IP.orderTrigger({ hasStock: c.proj.hasStock, rows: c.proj.rows.map(r => Object.assign({}, r, { free: r.end })) }, c.orderPoint);   // 判定は、表の「月末在庫」が発注点を切る月
+    c.arrivals = [];   // 入荷予定：発注済み（SMILE）か、発注見込み（在庫推移の表に自分で入れた数）か
+    c.proj.rows.forEach(r => {
+      if (r.kind === 'past') return;
+      const sm = (c.poBy[r.ym] || 0) + (r.kind === 'cur' ? Object.keys(c.poBy).filter(k => +k < r.ym).reduce((s2, k) => s2 + c.poBy[k], 0) : 0), inp = c.pl.rc[r.ym];
+      if (inp != null) { if (inp > 0) c.arrivals.push({ ym: r.ym, qty: inp, kind: inp === sm ? 'ordered' : 'plan', sm }); }
+      else if (sm > 0) c.arrivals.push({ ym: r.ym, qty: sm, kind: 'ordered', sm });
+    });
+    c.cost = IP.currentCost(p, out.fx, out.freight);
+    c.status = statusOf(c, curYm);
+    out.products.push(c);
+  });
+  const shItems = out.products.filter(c => c.hasCodes).map(c => ({ ledger: ledgerOf(c.p), rcv: c.rcv.list, pos: c.pos, unit: c.cost ? c.cost.fob * c.cost.rate : 0, label: c.p.name }));
+  if (STATE.loaded.po || STATE.loaded.rcv) {   // 製品として登録していないSHUNHE向けの発注・入荷（TJMカート・段ボール・部品など）も入れる
+    const known = {}; out.products.forEach(c => { Object.keys(IP.codeSet({ codes: (c.p.codes || []).concat(c.p.rcvCodes || []) })).forEach(k => { known[k] = 1; }); });
+    const re = new RegExp((cfg.statusSupplier) || 'SHUNHE', 'i'), other = x => !known[x.item];
+    const pos = STATE.loaded.po ? IP.openPurchases(DATA.po || [], null, today, 180, re).filter(other) : [], rc = STATE.loaded.rcv ? IP.receipts(DATA.rcv || [], null, IP.addMonths(curYm, -2), re).list.filter(other) : [];
+    const isTjm = x => /TJM/i.test(x.name || ''), mk = (f, l) => ({ ledger: l, rcv: rc.filter(f), pos: pos.filter(f), unit: 0, label: l });
+    shItems.push(mk(isTjm, 'TJMカート（SHUNHE）'), mk(x => !isTjm(x), 'SHUNHE その他（段ボール・部品・値引など）'));
+  }
+  out.shiireItems = shItems;
+  out.shiire = IP.shiireMonthly(shItems, curYm, 1, 2);
+  CALC = out;
+  if (!STATE.product || !out.products.some(c => c.p.key === STATE.product)) STATE.product = out.products.length ? out.products[0].p.key : null;
+  if (!STATE.groups) STATE.groups = new Set(out.products.map(c => c.p.group || 'その他'));
+}
+function tanaNames(codes) {   // 棚卸の入力にある品目名（SMILEの品目マスタの名前）。有効在庫一覧表を品目名で探すのに使う
+  const out = {};
+  ((DATA.tana && DATA.tana.inputs) || []).forEach(x => { const k = IP.nk(x.code); if (codes[k] && !out[k] && IP.nk(x.name)) out[k] = IP.nk(x.name); });
+  return out;
+}
+function ledgerOf(p) {   // 月次の仕入表の行。設定（import_planning.json）の製品ごとの ledger、無ければ supplier（仕入先の名前はコードに書かない＝公開されるため）
+  return p.ledger || p.supplier || 'その他';
+}
+function monthsAhead(from, to) { return (Math.floor(to / 100) - Math.floor(from / 100)) * 12 + (to % 100 - from % 100); }
+function statusOf(c, curYm) {
+  if (!c.hasCodes) return { cls: 'b-gray', text: '品目コード未設定', rank: 9 };
+  if (c.stock.value == null) return { cls: 'b-gray', text: '現在庫が取れません', rank: 8, why: c.stock.miss.length ? '有効在庫一覧表に品目名が見つかりません：' + c.stock.miss.join('、') : '有効在庫一覧表が読めません' };
+  if (!c.trigger) return { cls: 'b-green', text: '十分（1年先まで）', rank: 5 };
+  if (c.trigger.now) {   // いま発注点を切っていても、入荷予定でそのあと回復するなら「入荷待ち」
+    const fa = (c.arrivals || [])[0];
+    if (fa && !c.proj.rows.some(r => r.kind !== 'past' && r.ym >= fa.ym && r.end != null && r.end < c.orderPoint)) return { cls: 'b-amber', text: `入荷待ち（${IP.ymLabel(fa.ym)}に${fmt(fa.qty)}台）`, rank: 1, why: fa.kind === 'ordered' ? '発注済みの入荷で、発注点まで回復します' : '発注見込み（入力）の入荷で、発注点まで回復します' };
+    return { cls: 'b-red', text: '要発注（今）', rank: 0 };
+  }
+  const n = monthsAhead(curYm, c.trigger.ym);
+  return { cls: n <= 3 ? 'b-amber' : 'b-green', text: `${IP.ymLabel(c.trigger.ym)} に発注点を切る（${n}か月後）`, rank: n <= 3 ? 1 : 3 };
+}
+
+/* ---------- 表示の道具 ---------- */
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmt = n => n == null ? '—' : Math.round(n).toLocaleString('ja-JP');
+const fmt1 = n => n == null ? '—' : (Math.round(n * 100) / 100).toLocaleString('ja-JP', { maximumFractionDigits: 2 });
+const pct = n => n == null ? '—' : (n * 100).toFixed(1) + '%';
+const negc = n => (n != null && n < 0) ? ' neg' : '';
+const dl = d => IP.dateLabel(d) || '—';
+function cur() { return CALC && CALC.products.find(c => c.p.key === STATE.product); }
+
+function renderStatus() {
+  const el = document.getElementById('statusBar');
+  const parts = ['tana'].concat(Object.keys(FILES)).map(k => {
+    if (DEMO) return `<span class="chip ok">${SRC_LABEL[k]}：見本</span>`;
+    if (STATE.errs[k]) return `<span class="chip ng" title="${esc(STATE.errs[k])}">${SRC_LABEL[k]}：${esc(STATE.errs[k])}</span>`;
+    if (STATE.loaded[k] && k === 'stock' && STATE.stockAt) { const d = new Date(STATE.stockAt), old = (Date.now() - d.getTime()) > 2 * 86400e3; return `<span class="chip ${old ? 'ng' : 'ok'}" title="SharedMasters の有効在庫一覧表.csv の更新日時">${SRC_LABEL[k]}：読込済（ファイル更新 ${esc(d.toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}${old ? '・古い' : ''}）</span>`; }
+    if (STATE.loaded[k]) return `<span class="chip ok">${SRC_LABEL[k]}：読込済</span>`;
+    return `<span class="chip wait"><span class="spin"></span> ${SRC_LABEL[k]}</span>`;
+  });
+  const at = STATE.at ? `　読み込み ${STATE.at.toLocaleString('ja-JP')}` : '';
+  el.innerHTML = parts.join('') + `<span>${at}</span>`;
+}
+
+function productSelect() {
+  const groups = {};
+  CALC.products.forEach(c => (groups[c.p.group || 'その他'] = groups[c.p.group || 'その他'] || []).push(c));
+  return `<select id="prodSel">` + Object.keys(groups).map(g => `<optgroup label="${esc(g)}">` +
+    groups[g].map(c => `<option value="${esc(c.p.key)}"${c.p.key === STATE.product ? ' selected' : ''}>${esc(c.p.name)}</option>`).join('') + '</optgroup>').join('') + '</select>';
+}
+function bindProductSelect() {
+  const s = document.getElementById('prodSel');
+  if (s) s.onchange = () => { STATE.product = s.value; render(); };
+}
+
+function lineChart(labels, series, hline, noZero) {
+  const W = 900, H = 240, L = 54, R = 34, T = 12, B = 28;
+  const all = [];
+  series.forEach(s => s.v.forEach(v => { if (v != null) all.push(v); }));
+  if (hline != null) all.push(hline);
+  if (!all.length) return '<div class="note">表示できる数字がありません</div>';
+  let mn = Math.min(0, ...all), mx = Math.max(...all);
+  if (noZero) { const lo = Math.min(...all); mn = lo - (mx - lo || 1) * 0.3; }   // 原価のように0から始めると差が見えないとき
+  if (mx === mn) mx = mn + 1;
+  const x = i => L + (W - L - R) * (labels.length <= 1 ? 0.5 : i / (labels.length - 1));
+  const y = v => T + (H - T - B) * (1 - (v - mn) / (mx - mn));
+  let g = '';
+  for (let k = 0; k <= 4; k++) {
+    const v = mn + (mx - mn) * k / 4;
+    g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" style="stroke:var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`;
+  }
+  if (mn < 0) g += `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" style="stroke:var(--line-strong)"/>`;
+  const step = Math.ceil(labels.length / 12);
+  labels.forEach((lb, i) => { if (i % step === 0) g += `<text x="${x(i)}" y="${H - 8}" text-anchor="middle">${esc(lb)}</text>`; });
+  if (hline != null) g += `<line x1="${L}" x2="${W - R}" y1="${y(hline)}" y2="${y(hline)}" style="stroke:var(--red);stroke-dasharray:5 4"/><text x="${W - R}" y="${y(hline) - 4}" text-anchor="end" style="fill:var(--red)">発注点 ${fmt(hline)}</text>`;
+  series.forEach(s => {
+    let d = '';
+    s.v.forEach((v, i) => { if (v != null) d += (d ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1); });
+    g += `<path d="${d}" fill="none" style="stroke:var(--${s.color});stroke-width:2.2${s.dash ? ';stroke-dasharray:6 4' : ''}"/>`;
+    s.v.forEach((v, i) => { if (v != null) g += `<circle cx="${x(i)}" cy="${y(v)}" r="2.6" style="fill:var(--${s.color})"/>`; });
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img">${g}</svg>` +
+    `<div class="legend">${series.map(s => `<span><i style="background:var(--${s.color})"></i>${esc(s.name)}</span>`).join('')}</div>`;
+}
+
+/* ---------- 画面 ---------- */
+function render() {
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === STATE.tab));
+  const msg = document.getElementById('msg'), view = document.getElementById('view');
+  msg.innerHTML = '';
+  if (!DATA) { view.innerHTML = '<div class="card"><span class="spin"></span> 読み込み中…</div>'; return; }
+  if (STATE.errs.config) {
+    view.innerHTML = `<div class="card"><h2>設定ファイルがありません</h2><p>製品の設定（品目コード・原価の版・発注点など）は、SharedMasters の <b>${FILES.config}</b> から読みます。このファイルを SharedMasters に置いてください（${esc(STATE.errs.config)}）。書き方の見本はリポジトリの <code>sample/import_planning.sample.json</code>（架空のデータ）です。</p></div>`;
+    return;
+  }
+  if (!CALC) { view.innerHTML = '<div class="card"><span class="spin"></span> 読み込み中…</div>'; return; }
+  ({ overview: vOverview, stock: vStock, cost: vCost, orders: vOrders, status: vStatus, shiire: vShiire, tjm: vTjm, tana: vTana, find: vFind }[STATE.tab] || vOverview)(view);
+  bindProductSelect();
+}
+
+function driftBadge(c) {   // 概要の製品名の下：SMILEの在庫が実棚起点の予想とずれているとき
+  const d = c.drift; if (!d || d.level === 'ok') return '';
+  return `<div style="font-size:12px"><span class="badge ${d.level === 'big' ? 'b-red' : 'b-amber'}" title="${esc(d.label)}の${fmt(d.qty)}を起点に入荷・売上を足し引きした予想は${fmt(d.expected)}。SMILEは${fmt(c.stock.value)}">SMILEの在庫が実棚起点の予想と${d.diff > 0 ? '+' : ''}${fmt(d.diff)}ずれています</span></div>`;
+}
+function vOverview(view) {
+  const rows = CALC.products.slice().sort((a, b) => a.status.rank - b.status.rank);
+  const warns = [];
+  if (STATE.errs.facts) warns.push('売上・受注のデータが読めていません：' + STATE.errs.facts);
+  const arrTxt = c => (c.arrivals || []).length ? c.arrivals.map(a => `<div style="white-space:nowrap">${IP.ymLabel(a.ym)}　<b>${fmt(a.qty)}</b>${a.kind === 'ordered' ? ' <span class="badge b-green">発注済み</span>' : ' <span class="badge b-amber">見込み</span>'}</div>`).join('') : '<span class="muted">なし</span>';
+  const trs = rows.map(c => `<tr><td><b>${esc(c.p.name)}</b><div class="muted" style="font-size:12px">${esc(c.p.group || '')}　${esc(c.p.supplier || '')}</div>${driftBadge(c)}</td>
+      <td class="num"><b>${fmt(c.stock.value)}</b></td>
+      <td class="num">${fmt(c.avg)}</td>
+      <td class="num">${fmt(c.orderPoint)}</td>
+      <td>${arrTxt(c)}</td>
+      <td><span class="badge ${c.status.cls}" title="${esc(c.status.why || '')}">${esc(c.status.text)}</span>${c.p.moq ? `<div class="muted" style="font-size:12px">発注の最小：${fmt(c.p.moq)}${esc(c.p.moqNote ? '（' + c.p.moqNote + '）' : '')}</div>` : (c.p.moqNote ? `<div class="muted" style="font-size:12px">${esc(c.p.moqNote)}</div>` : '')}${c.p.containerQty ? `<div class="muted" style="font-size:12px">40FT ${fmt(c.p.containerQty)}台${c.p.ft20Qty ? '／20FT ' + fmt(c.p.ft20Qty) + '台' : ''}</div>` : ''}${c.p.mixNote ? `<div class="muted" style="font-size:12px">${esc(c.p.mixNote)}</div>` : ''}</td></tr>`).join('');
+  view.innerHTML = (warns.length ? `<div class="warn">${warns.map(esc).join('<br>')}</div>` : '') +
+    `<div class="card"><h2>いつ発注するか（要発注の製品が上）</h2><div class="scroll"><table>
+      <thead><tr><th>製品</th><th class="num">現在庫（SMILE）</th><th class="num">月販（直近6か月）</th><th class="num">発注点</th><th>入荷予定（月・数量）</th><th>判定</th></tr></thead>
+      <tbody>${trs}</tbody></table></div>
+      <p class="note">入荷予定は、<b>発注済み</b>（SMILEの発注の納期の月）と、<b>見込み</b>（「在庫推移」の表の入荷に自分で入れた数）の2種類です。判定は、「在庫推移」の表の月末在庫が発注点を切る月で見ます。いま切っていても、入荷予定でそのあと発注点まで回復する場合は「入荷待ち」です。発注点は設定の固定値、なければ月販×3か月。予測は設定の月別の計画、なければ直近6か月の月販。現在庫は SMILE の数です。</p></div>`;
+}
+
+function stockSection(c, solo) {
+  let h = `<div class="card"><h2>${esc(c.p.name)}${solo ? '' : `<span class="muted" style="font-weight:400;font-size:12px">　品目コード：${esc((c.p.codes || []).join('、') || '未設定')}</span>`}</h2>`;
+  if (!c.hasCodes) return h + '<div class="warn">この製品は品目コードが未設定です。</div></div>';
+  if (c.stock.value == null) h += `<div class="warn">${esc(c.status.why || '現在庫が取れません')}。月末在庫は表示できません（0と偽りません）。売上・入荷だけ表示します。</div>`;
+  const rs = c.proj.rows, key = esc(c.p.key);
+  const labels = rs.map(r => IP.ymLabel(r.ym));
+  const cm = r => r.kind === 'cur' ? ' curm' : '';
+  const th = rs.map(r => `<th class="num${cm(r)}">${IP.ymLabel(r.ym)}${r.kind === 'cur' ? '<br>今月' : r.kind === 'past' ? '<br>実績' : '<br>予測'}</th>`).join('');
+  const rowOf = (label, f, cls) => `<tr class="${cls || ''}"><th>${label}</th>${rs.map(r => { const v = f(r); return `<td class="num${negc(v)}${cm(r)}">${v == null ? '—' : fmt(v)}</td>`; }).join('')}</tr>`;
+  const inRow = (label, kind, f, show) => `<tr><th>${label}</th>${rs.map(r => {
+    if (!show(r)) return `<td class="${cm(r).trim()}"></td>`;
+    const set = c.pl[kind][r.ym], def = f(r);
+    return `<td class="num${cm(r)}"><input class="plIn${set == null ? ' def' : ''}" type="number" data-key="${key}" data-kind="${kind}" data-ym="${r.ym}" placeholder="${def == null ? '' : fmt(def)}" value="${set != null ? set : ''}"></td>`;
+  }).join('')}</tr>`;
+  h += `<div class="kpis">
+    <div class="kpi"><div class="v">${fmt(c.stock.value)}</div><div class="l">現在庫（SMILE）</div></div>
+    ${c.stockAdj != null ? `<div class="kpi"><div class="v">${fmt(c.stockAdj)}</div><div class="l">実棚補正後（${esc(c.tanaLast.period)}の実棚起点）</div></div>` : ''}
+    <div class="kpi"><div class="v">${fmt(c.poTotal)}${c.planRcTotal ? `<span style="font-size:13px">＋入力${fmt(c.planRcTotal)}</span>` : ''}</div><div class="l">入荷予定（発注済＋入力）</div></div>
+    <div class="kpi"><div class="v">${fmt(c.orderPoint)}</div><div class="l">発注点</div></div>
+    <div class="kpi"><div class="v"><span class="badge ${c.status.cls}">${esc(c.status.text)}</span></div><div class="l">判定</div></div></div>`;
+  const poOf = r => (r.kind === 'past' ? null : (c.poBy[r.ym] || 0) + (r.kind === 'cur' ? Object.keys(c.poBy).filter(k => +k < r.ym).reduce((s2, k) => s2 + c.poBy[k], 0) : 0));
+  h += `<div class="scroll"><table><thead><tr><th class="prodTh">${esc(c.p.name)}<br><span class="sub">在庫予測</span></th>${th}</tr></thead><tbody>
+    ${rowOf('売上（出荷）', r => r.kind === 'future' ? null : r.sales)}
+    ${inRow('予測出荷', 'fc', r => IP.forecastFor(c.p, r.ym, c.avg), r => r.kind !== 'past')}
+    ${inRow('入荷', 'rc', r => r.kind === 'past' ? (c.rcvRaw[r.ym] || 0) : poOf(r) + (r.kind === 'cur' ? (c.rcvRaw[r.ym] || 0) : 0), r => true)}
+    ${rowOf('月末在庫', r => r.end, 'cur')}
+    <tr class="sub"><th>入荷の区分</th>${rs.map(r => { const a = (c.arrivals || []).find(x => x.ym === r.ym); return `<td class="${cm(r).trim()}" style="text-align:right;font-size:12px">${a ? (a.kind === 'ordered' ? '<span class="badge b-green">発注済み</span>' : '<span class="badge b-amber">見込み</span>') : ''}</td>`; }).join('')}</tr>
+    </tbody></table></div>
+    <p class="note">グレーの数は、システムが出した数です（予測出荷＝直近6か月の平均、入荷＝過去は SMILE の受入・今月以降は SMILE の発注済み）。黒い数は、あなたが入れた数です。数字を入れて確定すると保存されて、みんなに反映します。空にするとグレーに戻ります。<br>月末在庫＝前の月末在庫＋入荷−出荷（過去の月は、いまの SMILE 在庫から逆算）。<br>参考：直近3か月の平均 ${fmt(IP.avgMonthly(c.sales, CALC.curYm, 3))}、直近6か月の平均 ${fmt(c.avg)}${c.p.consume && c.p.consume.length ? '<br>この製品は、本体の出荷・注残に合わせて減ります（' + c.p.consume.map(x => esc((x.label || '') + ' 1台につき' + (x.ratio == null ? 1 : x.ratio) + '本')).join('、') + '）。' : ''}</p></div>`;
+  return h;
+}
+function vStock(view) {
+  const c = cur();
+  if (!c) { view.innerHTML = '<div class="card">製品がありません</div>'; return; }
+  const mates = CALC.products.filter(x => x.p.group && x.p.group === c.p.group);
+  const grouped = mates.length > 1 && STATE.groupView;
+  let h = `<div class="row">${productSelect()}${mates.length > 1 ? `<label><input type="checkbox" id="grpView" ${STATE.groupView ? 'checked' : ''}> 「${esc(c.p.group)}」をまとめて表示（本体とスプリング）</label>` : ''}<span class="muted">${esc(c.p.group || '')}　${esc(c.p.supplier || '')}</span></div>`;
+  h += (grouped ? mates : [c]).map(x => stockSection(x, !grouped)).join('');
+  if (STATE.errs.plan) h += `<div class="warn">入力の読み込みに失敗：${esc(STATE.errs.plan)}</div>`;
+  view.innerHTML = h;
+  const gv = document.getElementById('grpView'); if (gv) gv.onchange = () => { STATE.groupView = gv.checked; render(); };
+  view.querySelectorAll('.plIn').forEach(el => el.onchange = async () => {
+    const pc = CALC.products.find(x => x.p.key === el.dataset.key), v = parseFloat(el.value);
+    try { await savePlan(pc, el.dataset.kind, +el.dataset.ym, isFinite(v) ? v : null); } catch (x) { alert(x.message); return; }
+    compute(); render();
+  });
+}
+
+function vCost(view) {
+  const c = cur();
+  if (!c) { view.innerHTML = '<div class="card">製品がありません</div>'; return; }
+  const p = c.p, vs = p.costVersions || [], jpy = p.currency === 'JPY';
+  let h = `<div class="row">${productSelect()}<span class="muted">仕入れ：${esc(p.supplier || '')}（${jpy ? '円' : 'ドル'}建て）</span></div>`;
+  if (!vs.length) { view.innerHTML = h + '<div class="warn">この製品は原価の記録が設定にありません。</div>'; return; }
+  const landed = vs.map(v => IP.landed(v));
+  const trs = vs.map((v, i) => `<tr><td>${esc(v.label || v.date || '')}${v.note ? `<div class="muted" style="font-size:12px">${esc(v.note)}</div>` : ''}</td>
+    <td class="num">${fmt1(v.fob)}${jpy ? '' : ' ドル'}</td><td class="num">${jpy ? '—' : fmt1(v.rate)}</td><td class="num">${fmt1(v.freightPerUnit || 0)}</td>
+    <td class="num"><b>${fmt1(landed[i])}</b></td><td class="num">${i ? pct(landed[i] / landed[i - 1] - 1) : '—'}</td>
+    <td class="num">${p.minPrice ? pct(IP.margin(landed[i], p.minPrice)) : '—'}</td></tr>`).join('');
+  const k = c.cost;
+  h += `<div class="kpis">
+    <div class="kpi"><div class="v">${fmt1(landed[landed.length - 1])}</div><div class="l">最新の記録の着価（円/台）</div></div>
+    <div class="kpi"><div class="v">${k ? fmt1(k.landed) : '—'}</div><div class="l">今の社内レート（${fmt1(CALC.fx.rate)}円）で試算</div></div>
+    <div class="kpi"><div class="v">${p.minPrice ? pct(IP.margin(k && k.landed, p.minPrice)) : '—'}</div><div class="l">試算での利益率（最低販価 ${p.minPrice ? fmt(p.minPrice) : '未設定'}円）</div></div></div>`;
+  h += `<div class="card"><h2>着価の推移（円/台）</h2>${lineChart(vs.map(v => v.label || v.date || ''), [{ name: '着価', color: 'navy', v: landed }].concat(k ? [{ name: '今のレートでの試算', color: 'cyan', dash: true, v: vs.map((_, i) => i === vs.length - 1 ? k.landed : null) }] : []), null, true)}
+    <div class="scroll"><table><thead><tr><th>版</th><th class="num">仕入れ値</th><th class="num">為替（円/ドル）</th><th class="num">諸掛（円/台）</th><th class="num">着価（円/台）</th><th class="num">前の版との差</th><th class="num">利益率（最低販価）</th></tr></thead><tbody>${trs}
+    ${k ? `<tr class="cur"><td><b>今の試算</b><div class="muted" style="font-size:12px">最新の仕入れ値 × 今の社内レート＋今の諸掛</div></td><td class="num">${fmt1(k.fob)}${jpy ? '' : ' ドル'}</td><td class="num">${jpy ? '—' : fmt1(k.rate)}</td><td class="num">${fmt1(k.freightPerUnit)}</td><td class="num"><b>${fmt1(k.landed)}</b></td><td class="num">—</td><td class="num">${p.minPrice ? pct(IP.margin(k.landed, p.minPrice)) : '—'}</td></tr>` : ''}</tbody></table></div>
+    <p class="note">着価＝仕入れ値×為替＋諸掛（1台あたり）。諸掛は ${p.freight ? `40フィート1本（${fmt(p.containerQty)}台入り）の合計 ${fmt(IP.freightTotal(CALC.freight, CALC.fx.rate))}円 ÷ 入り数` : '設定されていません（この製品は仕入れ値だけで見ています）'}。為替は全製品共通の社内レート（${fmt1(CALC.fx.rate)}円${CALC.fx.updated ? '、' + esc(CALC.fx.updated) + '更新' : ''}）。過去の版は、その版に記録した為替で計算しています。</p></div>`;
+  h += orderBuilder(c);
+  if (p.freight) {
+    h += `<div class="card"><h2>諸掛の内訳（40フィート1本）</h2><table><thead><tr><th>項目</th><th class="num">ドル</th><th class="num">円</th><th class="num">円換算</th></tr></thead><tbody>
+      ${(CALC.freight.items || []).map(it => `<tr><td>${esc(it.label)}</td><td class="num">${it.usd ? fmt1(it.usd) : '—'}</td><td class="num">${it.jpy ? fmt(it.jpy) : '—'}</td><td class="num">${fmt((it.usd ? it.usd * CALC.fx.rate : 0) + (it.jpy || 0))}</td></tr>`).join('')}
+      <tr class="cur"><td><b>合計</b></td><td></td><td></td><td class="num"><b>${fmt(IP.freightTotal(CALC.freight, CALC.fx.rate))}</b></td></tr></tbody></table></div>`;
+  }
+  view.innerHTML = h;
+  view.querySelectorAll('.ordIn').forEach(el => el.onchange = () => { STATE.ordQty = STATE.ordQty || {}; (STATE.ordQty[el.dataset.key] = STATE.ordQty[el.dataset.key] || {})[el.dataset.id] = Math.max(0, Number(el.value) || 0); setTimeout(render, 0); });
+}
+
+
+/* 発注内容（試算）：本体＋部品の台数を入れると、商品代の合計が出ます。コンテナの入り数（40FT・20FT）と最小発注数もここに出します（入れた数は、この画面を開いている間だけ保持） */
+function orderBuilder(c) {
+  const p = c.p, jpy = p.currency === 'JPY', rate = jpy ? 1 : (CALC.fx.rate || 0), unitLabel = jpy ? '円' : 'ドル';
+  STATE.ordQty = STATE.ordQty || {}; const q = STATE.ordQty[p.key] = STATE.ordQty[p.key] || {};
+  const rows = [];
+  const fobOf = x => x && x.cost ? x.cost.fob : null;
+  rows.push({ id: 'main', name: p.name + '（本体）', unit: fobOf(c), def: p.containerQty || p.moq || 0 });
+  (p.bundle || []).forEach(k => { const b = CALC.products.find(x => x.p.key === k); if (b) rows.push({ id: 'b_' + k, name: b.p.name, unit: fobOf(b), def: 0 }); });
+  (p.parts || []).forEach((x, i) => rows.push({ id: 'p_' + i, name: x.name, unit: x.usd != null ? x.usd : x.fob, def: x.def || 0, part: true }));
+  const num = (id, d) => q[id] != null ? q[id] : d;
+  let totU = 0;
+  const trs = rows.map(r => {
+    const n = num(r.id, r.def), amt = r.unit != null ? r.unit * n : null; if (amt) totU += amt;
+    return `<tr><td>${esc(r.name)}${r.part ? ' <span class="muted" style="font-size:11px">部品（在庫管理なし）</span>' : ''}</td><td class="num">${r.unit == null ? '—' : fmt1(r.unit)}</td>
+      <td class="num"><input class="ordIn" type="number" min="0" data-key="${esc(p.key)}" data-id="${esc(r.id)}" value="${n}" style="width:90px;text-align:right"></td>
+      <td class="num">${amt == null ? '—' : fmt1(amt)}</td><td class="num">${amt == null ? '—' : fmt(amt * rate)}</td></tr>`;
+  }).join('');
+  const bodyN = num('main', rows[0].def), f40 = p.containerQty, f20 = p.ft20Qty;
+  const fill = [f40 ? `40FT：${fmt(f40)}台入り（今の本体 ${fmt(bodyN)}台 ＝ ${fmt1(bodyN / f40 * 100)}%）` : '', f20 ? `20FT：${fmt(f20)}台入り（${fmt1(bodyN / f20 * 100)}%）` : ''].filter(x => x).join('　／　');
+  return `<div class="card"><h2>発注内容（試算）</h2>
+    <div class="row" style="gap:16px;flex-wrap:wrap"><span><b>最小発注（MOQ）</b>：${p.moq ? fmt(p.moq) + '台' + (p.moqNote ? '（' + esc(p.moqNote) + '）' : '') : '設定なし'}</span><span>${esc(fill || 'コンテナの入り数は未設定')}</span>${p.mixNote ? `<span class="badge b-green">${esc(p.mixNote)}</span>` : ''}</div>
+    <div class="scroll"><table><thead><tr><th>品目</th><th class="num">単価（${unitLabel}）</th><th class="num">数量</th><th class="num">金額（${unitLabel}）</th><th class="num">円換算</th></tr></thead><tbody>${trs}
+      <tr class="cur"><td><b>商品代の合計</b></td><td></td><td></td><td class="num"><b>${fmt1(totU)}</b></td><td class="num"><b>${fmt(totU * rate)}</b></td></tr></tbody></table></div>
+    <p class="note">単価は、設定の最新の仕入れ値です。円換算は今の社内レート（${fmt1(CALC.fx.rate)}円）です。運賃・通関などの諸掛は含みません${p.freight ? `（40FT 1本の諸掛の目安：${fmt(IP.freightTotal(CALC.freight, CALC.fx.rate))}円）` : ''}。数量を変えると、その場で合計が変わります。</p></div>`;
+}
+
+function vOrders(view) {
+  const c = cur();
+  if (!c) { view.innerHTML = '<div class="card">製品がありません</div>'; return; }
+  let h = `<div class="row">${productSelect()}</div>`;
+  if (!c.hasCodes) { view.innerHTML = h + '<div class="warn">品目コードが未設定です。</div>'; return; }
+  if (!c.open.usable) { view.innerHTML = h + `<div class="warn">${esc(c.open.reason || '注残が読めません')}</div>`; return; }
+  const trs = c.open.list.map(o => `<tr><td>${esc(o.no || '—')}</td><td>${esc(o.cust)}</td><td>${esc(o.item)}</td><td class="num">${fmt(o.qty)}</td><td>${dl(o.due)}</td></tr>`).join('');
+  h += `<div class="kpis"><div class="kpi"><div class="v">${fmt(c.open.total)}</div><div class="l">注残の合計（${c.open.list.length}件）</div></div></div>
+    <div class="card"><h2>注残（受注済み・未出荷）</h2><div class="scroll"><table><thead><tr><th>受注No</th><th>得意先</th><th>品目</th><th class="num">数量</th><th>納期</th></tr></thead><tbody>${trs || '<tr><td colspan="5" class="muted">注残はありません</td></tr>'}</tbody></table></div>
+    <p class="note">Sales HUB の「注残」と同じ判定です（完納区分が空のもの。分納のときは受注残数）。${c.p.parts ? '' : ''}</p></div>`;
+  view.innerHTML = h;
+}
+
+function statusLines() {
+  const lines = [];
+  // SHUNHE向けの発注はすべて（TJMなど、製品として登録していないものも含む）
+  const re = new RegExp((DATA.config && DATA.config.statusSupplier) || 'SHUNHE', 'i');
+  const nameOf = {}; CALC.products.forEach(c => Object.keys(IP.codeSet(c.p)).forEach(k => { nameOf[k] = c.p.name; }));
+  const label = x => nameOf[x.item] || x.name || x.item;
+  IP.openPurchases(DATA.po || [], null, CALC.today, 180, re).forEach(x => lines.push({ no: x.no, orderNo: x.orderNo, product: label(x), supplier: x.supplier, orderDate: x.orderDate, ship: IP.parseShipMemo(x.memo), dest: x.dest, due: x.due, qty: x.qty, status: IP.daysBetween(x.due, CALC.today) > 0 ? '遅れ' : '発注済', item: x.item }));
+  IP.orderStatusLines([], IP.receipts(DATA.rcv || [], null, IP.addMonths(CALC.curYm, -6), re).list, CALC.today, 120).forEach(x => lines.push({ no: x.no, product: label(x), supplier: x.supplier, orderDate: null, ship: null, due: x.date, qty: x.qty, status: '入荷済', item: x.item }));
+  lines.sort((a, b) => (a.status === '入荷済') - (b.status === '入荷済') || IP.daysBetween(b.due, a.due));
+  return lines;
+}
+function vShiire(view) {
+  const yms = [-1, 0, 1, 2].map(n => IP.addMonths(CALC.curYm, n)), sh = CALC.shiire || {};
+  const order = (DATA.config && Array.isArray(DATA.config.ledgers)) ? DATA.config.ledgers : [];   // 行の順番は設定の ledgers。書いていない行は、そのあとに製品の順で
+  const names = order.concat(Object.keys(sh).filter(k => !order.includes(k)));
+  const cell = (l, ym, f) => ((sh[l] || {})[ym] || { actual: 0, plan: 0, total: 0 })[f];
+  const yen = v => v ? '¥' + fmt(Math.round(v)) : '—';
+  const head = '<tr><th rowspan="2">仕入項目</th>' + yms.map(ym => `<th colspan="3" style="text-align:center">${IP.ymLabel(ym)}${ym === CALC.curYm ? '（当月）' : ''}</th>`).join('') + '</tr><tr>' + yms.map(() => '<th class="num">入荷済</th><th class="num">入荷予定</th><th class="num">合計</th>').join('') + '</tr>';
+  const rows = names.map(l => '<tr><td>' + esc(l) + '</td>' + yms.map(ym => `<td class="num">${yen(cell(l, ym, 'actual'))}</td><td class="num">${yen(cell(l, ym, 'plan'))}</td><td class="num"><b>${yen(cell(l, ym, 'total'))}</b></td>`).join('') + '</tr>').join('');
+  const det = [], lo = yms[0], hi = yms[yms.length - 1], unitOf = {};
+  (CALC.shiireItems || []).forEach(it => {
+    (it.rcv || []).forEach(x => { const ym = IP.ymOf(x.date); if (ym >= lo && ym <= hi) det.push({ ym, k: 0, l: it.ledger, name: x.name || it.label, qty: x.qty, amt: x.amount || x.qty * (it.unit || 0), ord: '' }); });
+    (it.pos || []).forEach(x => { let ym = IP.ymOf(x.due); if (ym < lo) ym = CALC.curYm; if (ym <= hi) det.push({ ym, k: 1, l: it.ledger, name: x.name || it.label, qty: x.qty, amt: x.amount || x.qty * (it.unit || 0), ord: x.orderNo || '' }); });
+  });
+  det.sort((p, q) => p.ym - q.ym || p.k - q.k || String(p.l).localeCompare(String(q.l)));
+  const detCard = `<div class="card"><h2>内訳（何を頼んだか）</h2><div class="scroll"><table><thead><tr><th>入荷月</th><th>区分</th><th>仕入項目</th><th>品目</th><th class="num">数量</th><th class="num">金額</th><th>オーダーNo</th></tr></thead><tbody>${det.map(d => `<tr><td>${IP.ymLabel(d.ym)}</td><td>${d.k ? '入荷予定' : '入荷済'}</td><td>${esc(d.l)}</td><td>${esc(d.name)}</td><td class="num">${fmt(d.qty)}</td><td class="num">${yen(d.amt)}</td><td>${esc(d.ord)}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">該当なし</td></tr>'}</tbody></table></div>
+    <p class="note">上の月次の金額の中身です。「SHUNHE その他」は、製品として登録していない品目（段ボール・部品・値引きなど）、TJMカートは別の行にしています。TJMカートは金額・内訳を見るためで、在庫の判断には使いません。</p></div>`;
+  const tot = '<tr><td><b>合計</b></td>' + yms.map(ym => ['actual', 'plan', 'total'].map(f => `<td class="num"><b>${yen(names.reduce((s, l) => s + cell(l, ym, f), 0))}</b></td>`).join('')).join('') + '</tr>';
+  view.innerHTML = `<div class="card"><h2>月次の仕入（入荷月で数えます・商品代だけ）</h2>
+    <div class="scroll"><table><thead>${head}</thead><tbody>${rows}${tot}</tbody></table></div>
+    <p class="note">「入荷済」は受入明細の金額、「入荷予定」は発注済みで未入荷のものを納期の月に入れた金額です（納期を過ぎて未入荷のものは当月に入れています）。運賃・通関などの諸掛は含みません。発注の金額が取れないときは、設定の仕入れ値（円換算）×数量で補います。まだ発注していない分（今後の発注）は入っていません。</p>
+    <div class="row"><button class="btn sec" id="shCp">コピー（Excelに貼れる形）</button></div></div>${detCard}`;
+  document.getElementById('shCp').onclick = async () => {
+    const t = ['仕入項目\t' + yms.map(ym => IP.ymLabel(ym) + '入荷済\t' + IP.ymLabel(ym) + '入荷予定\t' + IP.ymLabel(ym) + '合計').join('\t')].concat(names.map(l => l + '\t' + yms.map(ym => ['actual', 'plan', 'total'].map(f => Math.round(cell(l, ym, f))).join('\t')).join('\t'))).join('\n');
+    try { await navigator.clipboard.writeText(t); alert('コピーしました。Excelに貼り付けてください。'); } catch (e) { alert('コピーできませんでした：' + e.message); }
+  };
+}
+function vTana(view) {
+  const c = cur();
+  if (!c) { view.innerHTML = '<div class="card">製品がありません</div>'; return; }
+  const dd = n => n == null ? '—' : (n > 0 ? '+' : '') + fmt(n);
+  const dcls = n => n == null || n === 0 ? '' : n < 0 ? ' neg' : '';
+  let h = `<div class="row">${productSelect()}<span class="muted">FUJINの棚卸（FUJIN_棚卸入力）を読み取り専用で使っています。ここからは何も書き込みません。</span></div>`;
+  if (STATE.errs.tana) h += `<div class="warn">実棚を読めませんでした：${esc(STATE.errs.tana)}</div>`;
+  else if (!STATE.loaded.tana) h += '<div class="card"><span class="spin"></span> 実棚を読み込み中…</div>';
+  const cid = confirmListId();
+  h += `<div class="card"><h2>工場に確認した在庫数を入れる</h2><div class="row"><label>${esc(c.p.name)}　確認した数 <input type="number" id="cfQty" style="width:110px"></label><label>メモ <input type="text" id="cfMemo" style="width:220px" placeholder="例：○○さんに確認"></label><button class="btn" id="cfBtn" ${cid && !DEMO ? '' : 'disabled'}>登録</button></div>
+    <p class="note">${cid ? 'いまのSMILE在庫（' + fmt(c.stock.value) + '）も一緒に記録します。登録すると、下の履歴と「実棚補正後の在庫」に使われます。' : '登録先のリストがまだ設定されていません（設定ファイルの confirmList）。'}${STATE.errs.confirm ? '<br>確認数を読めませんでした：' + esc(STATE.errs.confirm) : ''}</p></div>`;
+  const last = c.tanaLast;
+  if (STATE.loaded.tana && !last) h += '<div class="warn">この製品の実棚の登録がまだありません（棚卸の期間に、この品目コードで入力されたものがありません）。</div>';
+  if (last) {
+    h += `<div class="kpis">
+      <div class="kpi"><div class="v">${esc(last.period)}</div><div class="l">最新の実棚の期間</div></div>
+      <div class="kpi"><div class="v">${fmt(last.jisseki)}</div><div class="l">実棚（全倉庫の合計）</div></div>
+      <div class="kpi"><div class="v">${fmt(last.book)}</div><div class="l">その時の帳簿（SMILE）</div></div>
+      <div class="kpi"><div class="v${dcls(last.diff)}">${dd(last.diff)}</div><div class="l">差（実棚−帳簿）</div></div>
+      <div class="kpi"><div class="v">${fmt(c.stock.value)}</div><div class="l">いまのSMILE在庫</div></div>
+      <div class="kpi"><div class="v">${fmt(c.stockAdj)}</div><div class="l">実棚補正後の在庫</div></div></div>`;
+    const trs = c.tana.slice().reverse().map(x => `<tr><td>${esc(x.period)}</td><td class="num">${fmt(x.jisseki)}</td><td class="num">${fmt(x.book)}</td><td class="num${dcls(x.diff)}">${dd(x.diff)}</td><td class="num">${x.n}</td><td>${x.lastAt ? esc(new Date(x.lastAt).toLocaleDateString('ja-JP')) : '—'}${x.memo ? '　' + esc(x.memo) : ''}</td></tr>`).join('');
+    h += `<div class="card"><h2>棚卸・確認ごとの実棚と帳簿（${esc(c.p.name)}）</h2><div class="scroll"><table><thead><tr><th>期間</th><th class="num">実棚</th><th class="num">帳簿（SMILE）</th><th class="num">差</th><th class="num">入力件数</th><th>最後の入力日</th></tr></thead><tbody>${trs}</tbody></table></div>
+      <p class="note">差がマイナス＝SMILEの方が多い（現物が足りない）、プラス＝現物の方が多い。帳簿は、各期間の棚卸フォーム（SMILE）を FUJIN に取り込んだ時点の数です。</p></div>`;
+    const wr = last.whList.map(x => `<tr><td>${esc(x.name || x.wh)}</td><td class="num">${x.counted ? fmt(x.jisseki) : '未入力'}</td><td class="num">${fmt(x.book)}</td><td class="num${dcls(x.counted ? x.diff : null)}">${x.counted ? dd(x.diff) : '—'}</td></tr>`).join('');
+    if (last.whList.length) h += `<div class="card"><h2>最新の棚卸（${esc(last.period)}）の倉庫別</h2><div class="scroll"><table><thead><tr><th>倉庫</th><th class="num">実棚</th><th class="num">帳簿</th><th class="num">差</th></tr></thead><tbody>${wr}</tbody></table></div>
+      <p class="note">差がどの倉庫に出ているかで、数え漏れ（未入力）か、SMILEの入力ミスかを見分けます。</p></div>`;
+  }
+  const dr = CALC.products.filter(x => x.drift).map(x => { const d = x.drift; return `<tr><td>${esc(x.p.name)}</td><td>${d.at ? esc(d.at.toLocaleDateString('ja-JP')) : '—'}（${d.label}）</td><td class="num">${d.days == null ? '—' : d.days + '日'}</td><td class="num">${fmt(d.qty)}</td><td class="num">${fmt(d.expected)}</td><td class="num">${fmt(x.stock.value)}</td><td class="num${d.level === 'ok' ? '' : ' neg'}">${d.diff > 0 ? '+' : ''}${fmt(d.diff)}</td><td><span class="badge ${d.level === 'big' ? 'b-red' : d.level === 'warn' ? 'b-amber' : 'b-green'}">${d.level === 'big' ? '大きくずれ' : d.level === 'warn' ? '要確認' : 'ほぼ一致'}</span></td></tr>`; }).join('');
+  if (dr) h += `<div class="card"><h2>SMILEの在庫は合っているか（実棚を起点に確かめる）</h2><div class="scroll"><table><thead><tr><th>製品</th><th>最後の実棚（確認）</th><th class="num">経過</th><th class="num">その実棚</th><th class="num">実棚＋入荷−売上<br><span style="font-weight:400">いままでの予想</span></th><th class="num">いまのSMILE</th><th class="num">差<br><span style="font-weight:400">SMILE−予想</span></th><th>判定</th></tr></thead><tbody>${dr}</tbody></table></div>
+    <p class="note">Excelの「在庫＝前月＋入荷−売上」と同じ考え方です。実棚の月の翌月から今月までの入荷（受入明細）と売上を足し引きしています（月単位の概算。実棚の月の動きは含めません）。差が大きいと、SMILEの在庫がずれているか、入荷・売上の取りこぼしがあります。印は、差が3%（最低10）以上で「要確認」、その2倍以上で「大きくずれ」。経過日数が長いほど、この確かめは粗くなります。</p></div>`;
+  const all = CALC.products.filter(x => x.tanaLast).map(x => `<tr><td>${esc(x.p.name)}</td><td>${esc(x.tanaLast.period)}</td><td class="num">${fmt(x.tanaLast.jisseki)}</td><td class="num">${fmt(x.tanaLast.book)}</td><td class="num${dcls(x.tanaLast.diff)}">${dd(x.tanaLast.diff)}</td><td class="num">${fmt(x.stock.value)}</td><td class="num">${fmt(x.stockAdj)}</td></tr>`).join('');
+  if (all) h += `<div class="card"><h2>全製品：最新の実棚とSMILEのずれ</h2><div class="scroll"><table><thead><tr><th>製品</th><th>期間</th><th class="num">実棚</th><th class="num">帳簿</th><th class="num">差</th><th class="num">いまのSMILE</th><th class="num">実棚補正後</th></tr></thead><tbody>${all}</tbody></table></div>
+    <p class="note">実棚補正後の在庫＝最新の実棚＋（いまのSMILE在庫−実棚の時の帳簿）。実棚のあとの出荷・入荷はSMILEの動きをそのまま使います。差がずっと大きい品目は、SMILEの在庫がずれている可能性があります。</p></div>`;
+  view.innerHTML = h;
+  const bt = document.getElementById('cfBtn');
+  if (bt) bt.onclick = async () => {
+    const q = parseFloat(document.getElementById('cfQty').value);
+    if (!isFinite(q)) { alert('確認した数を入れてください'); return; }
+    if (c.stock.value == null && !confirm('いまのSMILE在庫が取れていません。補正ができなくなりますが、登録しますか？')) return;
+    bt.disabled = true;
+    try { await saveConfirm(c, q, document.getElementById('cfMemo').value.trim()); await loadConfirms(); compute(); render(); }
+    catch (e) { alert(e.message); bt.disabled = false; }
+  };
+}
+function vStatus(view) {
+  const lines = statusLines(), gs = IP.groupOrders(lines);
+  gs.sort((a, b) => (a.status === '入荷済') - (b.status === '入荷済') || IP.daysBetween(b.due, a.due));
+  const itemsOf = g => { const m = {}; g.items.forEach(i => { m[i.product] = (m[i.product] || 0) + i.qty; }); return Object.keys(m).map(k => k + ' ×' + fmt(m[k])).join('、'); };
+  const dueTxt = g => g.dueMax && IP.daysBetween(g.due, g.dueMax) > 0 ? dl(g.due) + ' 〜 ' + dl(g.dueMax) : dl(g.due);
+  const trs = gs.map(g => `<tr><td><b>${esc(g.orderNo || '—')}</b></td><td>${dl(g.orderDate)}</td><td>${dl(g.ship)}</td><td>${dueTxt(g)}</td><td style="font-size:12px">${esc(g.dests.join('、'))}</td><td>${esc(itemsOf(g))}</td><td class="num">${fmt(g.qty)}</td><td style="font-size:12px;color:var(--sub)">${esc(g.pos.join('、'))}</td>
+    <td><span class="badge ${g.status === '遅れ' ? 'b-red' : g.status === '入荷済' ? 'b-gray' : 'b-green'}">${g.status}</span></td></tr>`).join('');
+  view.innerHTML = `<div class="card"><h2>発注状況（SHUNHE向けすべて・オーダーNoごと）</h2>
+    <div class="row"><span style="flex:1"></span><button class="btn sec" id="cpBtn">コピー（Excelに貼れる形）</button><button class="btn" id="csvBtn">CSVで保存</button></div>
+    <div class="scroll"><table><thead><tr><th>オーダーNo</th><th>発注日</th><th>SHUNHE出荷</th><th>入荷予定／入荷日</th><th>送り先</th><th>内訳（品目×数量）</th><th class="num">数量</th><th>発注番号（PO）</th><th>状況</th></tr></thead><tbody>${trs || '<tr><td colspan="9" class="muted">該当の発注がありません</td></tr>'}</tbody></table></div>
+    <p class="note">送り先は、SMILEの発注の「倉庫名」と、メモ2・メモ3に書いた内容です。TJMの西日本・東日本の送り分けは、発注のメモ3に「西日本」「東日本」と書くと、ここに出ます。オーダーNoは、SMILEの発注の「備考」に入れた番号（例：20261127-0001）です。同じオーダーNoの発注行をまとめています。未入荷の発注は「確定済_購買発注一覧」、入荷済みは「受入明細出力」（直近120日）から作っています。SHUNHE出荷日は、発注の「メモ１」に書いた出荷日から読み取っています（書き方が違うと空欄になります）。入荷済みの行は、発注の備考が受入にないため、発注番号だけで表示します。</p></div>`;
+  const tsv = () => ['オーダーNo\t発注日\tSHUNHE出荷\t入荷予定／入荷日\t送り先\t内訳\t数量\t発注番号\t状況'].concat(gs.map(g => [g.orderNo, dl(g.orderDate), dl(g.ship), dueTxt(g), g.dests.join('、'), itemsOf(g), g.qty, g.pos.join('、'), g.status].join('\t'))).join('\n');
+  document.getElementById('cpBtn').onclick = async () => { try { await navigator.clipboard.writeText(tsv()); alert('コピーしました。Excelに貼り付けてください。'); } catch (e) { alert('コピーできませんでした：' + e.message); } };
+  document.getElementById('csvBtn').onclick = () => {
+    const csv = '﻿' + tsv().split('\n').map(l => l.split('\t').map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = '発注状況_' + CALC.today.y + String(CALC.today.m).padStart(2, '0') + String(CALC.today.d).padStart(2, '0') + '.csv'; a.click();
+  };
+}
+
+function vTjm(view) {   // TJMへの見積もり：基準価格（円・基準レート）÷基準レート×支払いレート。基準価格は SharedMasters の設定（tjm）にあり、コードには書かない
+  const t = DATA.config && DATA.config.tjm;
+  if (!t) { view.innerHTML = '<div class="card"><h2>TJM見積もり</h2><div class="warn">設定ファイル（import_planning.json）に tjm の項目がありません。</div></div>'; return; }
+  const S = STATE.tjm = STATE.tjm || { rate: t.payRate, qty: {}, freight: t.freightUsd };
+  const rate = +S.rate || 0, base = +t.baseRate || 140;
+  const lines = (t.items || []).map((it, i) => { const q = S.qty[i] != null ? S.qty[i] : (it.qty || 0), unit = Math.round(it.base / base * rate); return { it, q, unit, sum: unit * q }; });
+  const fUsd = +S.freight || 0, fUnit = Math.floor(fUsd * rate), total = lines.reduce((a, l) => a + l.sum, 0) + fUnit;
+  const trs = lines.map((l, i) => `<tr><td>${esc(l.it.label)}${l.it.note ? `<div class="muted" style="font-size:12px">${esc(l.it.note)}</div>` : ''}</td><td class="num">${fmt(l.unit)}</td><td class="num"><input type="number" class="plIn" data-i="${i}" value="${l.q}" min="0"></td><td class="num">${fmt(l.sum)}</td></tr>`).join('');
+  view.innerHTML = `<div class="card"><h2>TJM見積もり（${esc(t.customer || 'TJM')}）</h2>
+    <div class="row"><label>支払いレート（円／ドル） <input type="number" step="0.01" id="tjRate" value="${esc(S.rate)}" style="width:100px"></label><span class="muted">基準レート ${base}円。レートは経理（福田さん）から連絡のあった数を入れます。</span></div>
+    <div class="scroll"><table><thead><tr><th>品目</th><th class="num">単価（円）</th><th class="num">個数</th><th class="num">合計（円）</th></tr></thead><tbody>${trs}
+      <tr><td>追加運賃費用（＄<input type="number" id="tjFr" value="${fUsd}" style="width:70px;text-align:right;border:1px solid var(--line);border-radius:4px;padding:2px 4px">）<div class="muted" style="font-size:12px">運賃は価格改定の対象外。支払いレートで円に換算</div></td><td class="num">${fmt(fUnit)}</td><td class="num">1</td><td class="num">${fmt(fUnit)}</td></tr>
+      <tr><td colspan="3" class="num"><b>御見積り合計（税別）</b></td><td class="num"><b>${fmt(total)}</b></td></tr></tbody></table></div>
+    <div class="row"><button class="btn sec" id="tjCp">コピー（Excelの見積書に貼れる形）</button></div>
+    <p class="note">単価＝基準価格（円）÷基準レート×支払いレート（円未満は四捨五入）。基準価格は直近の価格改定後のものです（設定ファイル）。追加運賃は、ドル額×支払いレート（円未満は切り捨て）。この画面は金額の計算用です。見積書の様式は、これまでのExcelを使ってください。</p></div>`;
+  document.getElementById('tjRate').onchange = e => { S.rate = e.target.value; setTimeout(render, 0); };
+  document.getElementById('tjFr').onchange = e => { S.freight = e.target.value; setTimeout(render, 0); };
+  view.querySelectorAll('input[data-i]').forEach(el => el.onchange = () => { S.qty[el.dataset.i] = Math.max(0, parseFloat(el.value) || 0); setTimeout(render, 0); });
+  document.getElementById('tjCp').onclick = async () => {
+    const tsv = ['品目\t単価\t個数\t合計'].concat(lines.map(l => [l.it.label.replace(/\n/g, ' '), l.unit, l.q, l.sum].join('\t')), ['追加運賃費用（$' + fUsd + '）\t' + fUnit + '\t1\t' + fUnit, '合計\t\t\t' + total]).join('\n');
+    try { await navigator.clipboard.writeText(tsv); alert('コピーしました。'); } catch (e) { alert('コピーできませんでした：' + e.message); }
+  };
+}
+
+function vFind(view) {
+  view.innerHTML = `<div class="card"><h2>品目を探す（設定ファイルに書く品目コードを調べる）</h2>
+    <div class="row"><input type="text" id="findQ" placeholder="品目名やコードの一部（例：PAL、ﾌﾗｯﾄ）" style="min-width:320px"><button class="btn" id="findBtn">探す</button></div>
+    <div id="findOut" class="note">売上データにある品目を、直近12か月の売上数の多い順に出します。</div></div>`;
+  const run = () => {
+    const q = IP.nk(document.getElementById('findQ').value).toLowerCase();
+    const out = document.getElementById('findOut');
+    if (!q) { out.textContent = '探す言葉を入れてください'; return; }
+    const rows = (DATA.facts && DATA.facts.rows) || [], since = IP.addMonths(CALC.curYm, -11), m = {};
+    rows.forEach(r => {
+      const code = IP.nk(r[18]), name = IP.nk(r[19]);
+      if (!(code.toLowerCase().includes(q) || name.toLowerCase().includes(q))) return;
+      const o = m[code] || (m[code] = { code, name, qty: 0, last: 0 });
+      if (+r[0] >= since) o.qty += IP.num(r[20]);
+      if (+r[0] > o.last) o.last = +r[0];
+    });
+    const list = Object.values(m).sort((a, b) => b.qty - a.qty).slice(0, 40);
+    out.innerHTML = list.length ? `<table><thead><tr><th>品目コード</th><th>品目名</th><th class="num">直近12か月の売上数</th><th>最後の売上月</th></tr></thead><tbody>${list.map(o => `<tr><td>${esc(o.code)}</td><td>${esc(o.name)}</td><td class="num">${fmt(o.qty)}</td><td>${IP.ymLabel(o.last)}</td></tr>`).join('')}</tbody></table>` : '見つかりませんでした';
+  };
+  document.getElementById('findBtn').onclick = run;
+  document.getElementById('findQ').onkeydown = e => { if (e.key === 'Enter') run(); };
+}
+
+document.getElementById('tabs').onclick = e => { const t = e.target.closest('.tab'); if (t) { STATE.tab = t.dataset.tab; render(); } };
+
+/* ---------- 架空のデータで見る（サインイン不要・実際の数字ではない） ---------- */
+function startDemo() {
+  DEMO = true;
+  document.getElementById('demoBanner').style.display = 'block';
+  document.getElementById('reloadBtn').style.display = 'none';
+  showApp(); loadDemo();
+}
+function loadDemo() {
+  const t = IP.todayJst(), cy = t.y * 100 + t.m;
+  const mk = (ym, code, name, qty) => { const r = new Array(30).fill(''); r[0] = ym; r[18] = code; r[19] = name; r[20] = qty; return r; };
+  const rows = [];
+  for (let i = 1; i <= 14; i++) {
+    const ym = IP.addMonths(cy, -i);
+    rows.push(mk(ym, 'DEMO-A', 'ｻﾝﾌﾟﾙｶｰﾄA', 260 + (i % 4) * 40), mk(ym, 'DEMO-B', 'ｻﾝﾌﾟﾙｶｰﾄB', 90 + (i % 3) * 20), mk(ym, 'DEMO-L', 'ｻﾝﾌﾟﾙﾚﾍﾞﾗｰ', 18 + (i % 5)), mk(ym, 'DEMO-S', 'ｻﾝﾌﾟﾙﾚﾍﾞﾗｰ用ｽﾌﾟﾘﾝｸﾞ', 20 + (i % 4) * 3));
+  }
+  rows.push(mk(cy, 'DEMO-A', 'ｻﾝﾌﾟﾙｶｰﾄA', 120), mk(cy, 'DEMO-B', 'ｻﾝﾌﾟﾙｶｰﾄB', 40));
+  const ord = (code, qty, due, no, cust) => { const r = new Array(30).fill(''); r[3] = cust; r[18] = code; r[20] = qty; r[27] = due; r[28] = no; r[29] = ''; return r; };
+  const dd = (n) => { const x = new Date(Date.now() + n * 86400000); return x.getFullYear() * 10000 + (x.getMonth() + 1) * 100 + x.getDate(); };
+  DATA = {
+    config: {
+      tjm: { customer: '架空商会', baseRate: 140, payRate: 150, freightUsd: 500, items: [{ label: '架空カート本体', base: 7000, qty: 100 }, { label: '架空キャスター', note: '２個で１セット', base: 2000, qty: 50 }] },
+      statusSupplier: '架空', fx: { rate: 150, updated: '架空' }, freight: { items: [{ label: '海上運賃', usd: 800 }, { label: '通関・陸送など', jpy: 120000 }] },
+      products: [
+        { key: 'a', name: 'サンプルカートA', group: 'サンプルカート', supplier: '架空商事', currency: 'USD', codes: ['DEMO-A'], containerQty: 1500, moq: 1500, orderPoint: 600, minPrice: 6000, freight: true, costVersions: [{ label: '2024年版', fob: 28, rate: 140, freightPerUnit: 150 }, { label: '2025年版', fob: 29.5, rate: 150, freightPerUnit: 150 }, { label: '2026年版', fob: 30, rate: 150, freightPerUnit: 160 }] },
+        { key: 'b', name: 'サンプルカートB', group: 'サンプルカート', supplier: '架空商事', currency: 'USD', codes: ['DEMO-B'], containerQty: 1200, moq: 1200, orderPointMonths: 3, minPrice: 7000, freight: true, costVersions: [{ label: '2025年版', fob: 33, rate: 150, freightPerUnit: 160 }] },
+        { key: 'l', name: 'サンプルレベラー', group: 'サンプルレベラー', supplier: '架空工業', currency: 'USD', codes: ['DEMO-L'], containerQty: 120, moq: 100, costVersions: [{ label: '2025年版', fob: 800, rate: 150 }] },
+        { key: 's', name: 'レベラー用スプリング', group: 'サンプルレベラー', consume: [{ codes: ['DEMO-L'], ratio: 1, label: '本体' }], supplier: '架空工業', currency: 'USD', codes: ['DEMO-S'], costVersions: [{ label: '2025年版', fob: 60, rate: 150 }] },
+        { key: 'x', name: '品目コード未設定の例', group: 'サンプルカート', supplier: '架空商事', currency: 'USD', codes: [], costVersions: [] }
+      ]
+    },
+    facts: { rows, order_rows: [ord('DEMO-A', 150, dd(20), '900001', 'ｻﾝﾌﾟﾙ得意先1'), ord('DEMO-A', 90, dd(50), '900002', 'ｻﾝﾌﾟﾙ得意先2'), ord('DEMO-B', 60, dd(15), '900003', 'ｻﾝﾌﾟﾙ得意先3'), ord('DEMO-S', 10, dd(10), '900004', 'ｻﾝﾌﾟﾙ得意先1')], build_meta: { order_status: { kind: 'flag', col: '完納区分名' } } },
+    po: [{ '備考': '20261207-0001', 'メモ１': 'SHIPPING DATE:1.2.2027', '仕入先略称': '架空商事', '入出庫区分': '1', '発注区分': '1', '商品コード': 'DEMO-A', '発注数量': '1500', '納期日': String(dd(70)), '発注日': String(dd(-20)), '入出荷予定日': String(dd(40)), '発注番号': 'DEMO-PO1', '仕入先略称': '架空商事' },
+    { '入出庫区分': '1', '発注区分': '1', '商品コード': 'DEMO-L', '発注数量': '100', '納期日': String(dd(-5)), '発注日': String(dd(-90)), '入出荷予定日': String(dd(-30)), '発注番号': 'DEMO-PO2', '仕入先略称': '架空工業' }],
+    rcv: [{ '品目コード': 'DEMO-A', '伝票日付': String(dd(-45)), '受入数量': '1500', '発注№': 'DEMO-PO0', '仕入先名略称': '架空商事' }],
+    stock: [{ '品目名': 'ｻﾝﾌﾟﾙｶｰﾄA', '現在庫数': '1100' }, { '品目名': 'ｻﾝﾌﾟﾙｶｰﾄB', '現在庫数': '700' }, { '品目名': 'ｻﾝﾌﾟﾙﾚﾍﾞﾗｰ', '現在庫数': '60' }, { '品目名': 'ｻﾝﾌﾟﾙﾚﾍﾞﾗｰ用ｽﾌﾟﾘﾝｸﾞ', '現在庫数': '45' }]
+  };
+  DATA.plans = { l: { fc: {}, rc: { [IP.addMonths(cy, -1)]: 60 } } };
+  DATA.confirms = [{ key: 'a', qty: 1090, smile: 1130, memo: '架空', at: new Date().toISOString() }];
+  DATA.tana = { inputs: [{ period: '2026-09', code: 'DEMO-A', wh: '000010', whName: '架空倉庫', qty: 1050, at: '2026-09-30T05:00:00Z' }, { period: '2026-10', code: 'DEMO-A', wh: '000010', whName: '架空倉庫', qty: 1180, at: '2026-10-31T05:00:00Z' }], books: [{ period: '2026-09', ts: '20260930', wh: '000010', code: 'DEMO-A', qty: 1100 }, { period: '2026-10', ts: '20261031', wh: '000010', code: 'DEMO-A', qty: 1160 }] };
+  STATE.loaded = { tana: true, config: true, facts: true, po: true, rcv: true, stock: true }; STATE.errs = {}; STATE.at = new Date();
+  renderStatus(); compute(); render();
+}
+
+init().catch(e => { const el = document.getElementById('loginError'); el.textContent = '起動に失敗しました: ' + e.message; el.style.display = 'block'; });
+</script>
+</body>
+</html>

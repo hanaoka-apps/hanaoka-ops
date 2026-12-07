@@ -142,6 +142,7 @@ with open(_p_item, encoding="utf-8-sig" if _item_is_csv else "utf-8") as f:
         return -1
     _col_std_buy  = _find_item_col(["標準仕入単価"])   # 標準仕入単価（発注単価）
     _col_inv_eval = _find_item_col(["在庫評価単価"])
+    _col_kubun = _find_item_col(["品目区分名"])   # 「ダミー品」かどうか（2026-12-07 雅さん依頼）
     print(f"[品目マスタ] 単価の列: 標準仕入単価={_col_std_buy} 在庫評価単価={_col_inv_eval}（-1は見つからず）")
     _today_ymd_for_master = TODAY.strftime("%Y%m%d")
     for r in reader:
@@ -173,6 +174,8 @@ with open(_p_item, encoding="utf-8-sig" if _item_is_csv else "utf-8") as f:
             # 単価（品目詳細の「生産管理」に出す。2026-12-03 雅さん依頼）
             "std_buy":  _sf(r[_col_std_buy])  if 0 <= _col_std_buy  < len(r) else 0,   # 標準仕入単価（発注単価）
             "inv_eval": _sf(r[_col_inv_eval]) if 0 <= _col_inv_eval < len(r) else 0,   # 在庫評価単価
+            # ダミー品目：構成を見やすくまとめるための品目。それ自体は作らず在庫も持たない
+            "dummy": (0 <= _col_kubun < len(r) and r[_col_kubun].strip() == "ダミー品"),
         }
         # name_to_code はアクティブ品目を優先 (使用禁止コードで上書きされないように)
         if name:
@@ -475,6 +478,9 @@ bom_default_parent_to_children: dict[str, set[str]] = {}
 bom_default_child_to_parents: dict[str, set[str]] = {}
 bom_seiban_parent_to_children: dict[str, dict[str, set[str]]] = {}  # {seiban: {parent: {children}}}
 bom_seiban_child_to_parents:  dict[str, dict[str, set[str]]] = {}   # {seiban: {child: {parents}}}
+# 通常構成の取数（1個の親に子がいくつ要るか）= 取数(分子)÷取数(分母)。
+# 同じ親子が何行もあるときは最初の行の値を使う（足さない。build_work_instructions.py と同じ決まり）
+bom_default_qty: dict[str, dict[str, float]] = {}
 # Phase 2 BOM は SharedMasters (最新) を直読 (data/ は古いスナップショット保管庫)
 _bom_src_phase2 = SHARED / "構成マスタ.csv" if (SHARED / "構成マスタ.csv").exists() else DATA / "構成マスタ.csv"
 print(f"[構成マスタ Phase 2] 読込元: {_bom_src_phase2}")
@@ -498,6 +504,12 @@ with open(_bom_src_phase2, encoding="utf-8-sig") as f:
         else:
             bom_default_parent_to_children.setdefault(parent, set()).add(child)
             bom_default_child_to_parents .setdefault(child,  set()).add(parent)
+            try: _qn = float((row.get("取数(分子)") or "1").replace(",", ""))
+            except: _qn = 1.0
+            try: _qd = float((row.get("取数(分母)") or "1").replace(",", ""))
+            except: _qd = 1.0
+            _q = (_qn / _qd) if _qd else 1.0
+            bom_default_qty.setdefault(parent, {}).setdefault(child, _q)
 print(f"[構成マスタ Phase 2] 通常BOM 親{len(bom_default_parent_to_children):,} / "
       f"製番別BOM {len(bom_seiban_parent_to_children):,}製番")
 
@@ -1021,6 +1033,21 @@ def upstream_safety_stock(item_code):
 stock_by_name = {}
 stock_basis_date_ledger = None  # 有効在庫台帳の作成日(file mtime)
 
+stock_dup_names = set()  # 有効在庫一覧表で同名・現在庫違いの行がある品目名
+def _pick_stock_row(rows):
+    """有効在庫一覧表で同じ品目名が複数行あるときに、使う1行を選ぶ（2026-12-07）。
+    RPA の出力を「予定があるもののみ」から全件に変えたため、同名の行が増えた。
+    1) 入庫予定か出庫予定がある行を優先（全件化の前に使っていた行と同じになる。複数なら最後の行）
+    2) どれも予定が無ければ、現在庫が0でない最後の行
+    3) それも無ければ最後の行
+    rows: (現在庫, 入庫予定, 出庫予定, 中身) の並び。中身を返す。"""
+    planned = [r for r in rows if (r[1] or 0) != 0 or (r[2] or 0) != 0]
+    if planned:
+        return planned[-1][3]
+    nonzero = [r for r in rows if (r[0] or 0) != 0]
+    return (nonzero or rows)[-1][3]
+
+
 def _try_read_stock_ledger(path: Path):
     """有効在庫一覧 (UTF-16 TSV / UTF-8 CSV 両対応) を読む。読めなかったら None。"""
     if not path.exists(): return None
@@ -1038,6 +1065,13 @@ def _try_read_stock_ledger(path: Path):
         try:
             with open(path, encoding="utf-8-sig") as f:
                 content = f.read()
+        except UnicodeDecodeError:
+            # 2026-12-07: RPA の全件出力は Shift-JIS(cp932) で置かれる。UTF-8 で読めなければ cp932 で読む
+            try:
+                with open(path, encoding="cp932", errors="replace") as f:
+                    content = f.read()
+            except Exception:
+                return None
         except Exception:
             return None
     if not content: return None
@@ -1065,12 +1099,20 @@ def _try_read_stock_ledger(path: Path):
             s = (s or "").strip().strip('"').replace(",","")
             try: return float(s)
             except: return None
-        by_name[name] = {
+        _rec = {
             "current": to_f(cols[2]),
             "incoming": to_f(cols[4]),
             "outgoing": to_f(cols[5]),
             "effective": to_f(cols[6]),
         }
+        by_name.setdefault(name, []).append((_rec["current"], _rec["incoming"], _rec["outgoing"], _rec))
+    # 同名が複数行ある品目名は1行を選ぶ。現在庫が行ごとに違う品目名は帰属未確定として覚えておく
+    for _nm, _rows in by_name.items():
+        if len(_rows) > 1 and len({r[0] for r in _rows}) > 1:
+            stock_dup_names.add(_nm)
+    by_name = {_nm: _pick_stock_row(_rows) for _nm, _rows in by_name.items()}
+    if stock_dup_names:
+        print(f"[有効在庫一覧] ⚠ 同名で現在庫が違う行がある品目名: {len(stock_dup_names)}件 例 {sorted(stock_dup_names)[:5]}")
     return by_name if by_name else None
 
 # 優先順: SharedMasters (CSV/TXT) > data/ (古いTXT)
@@ -1901,8 +1943,8 @@ for code in item_master:
     if s.get('current') is not None:
         node_current[code] = s['current']
         _matched_current += 1
-        if code in _ambig_codes:
-            node_stock_ambiguous.add(code)  # 同名複数 → 帰属未確定
+        if code in _ambig_codes or nm in stock_dup_names:
+            node_stock_ambiguous.add(code)  # 同名複数 → 帰属未確定（品目マスタ側・在庫一覧側のどちらでも）
     # 有効在庫のフォールバックは在庫一覧の effective を使う(古いがゼロよりマシ)
     if code not in node_eff and s.get('effective') is not None:
         node_eff[code] = s['effective']
@@ -1945,6 +1987,13 @@ for r in records:
 #    Phase 2 設計のまま変更しない(判定結果への影響は別途レビュー)。
 bom_p2c = {p: sorted(cs) for p, cs in bom_default_parent_to_children.items()}
 bom_c2p = {c: sorted(ps) for c, ps in bom_default_child_to_parents.items()}
+# 取数が1でない親子だけ出す（画面は「親子があって ここに無ければ 1」と読む）
+bom_q = {}
+for _p, _cs in bom_default_qty.items():
+    for _c, _q in _cs.items():
+        if abs(_q - 1.0) > 1e-9:
+            bom_q.setdefault(_p, {})[_c] = round(_q, 4)
+print(f"[構成マスタ 取数] 1以外の親子 {sum(len(v) for v in bom_q.values()):,}件")
 
 # 発注残: 確定済_購買発注一覧の (発注数量 - 受入数量) を品目別に合算
 order_residual_by_code = {}
@@ -2115,6 +2164,8 @@ for code in relevant_codes:
     if common > 0: info['c'] = common
     # 在庫管理対象外フラグ
     if im.get('stock_mgmt') == '行わない': info['sm'] = 1
+    # ダミー品目フラグ（品目マスタの品目区分＝ダミー品）
+    if im.get('dummy'): info['dm'] = 1
     # 使用禁止子品目を持つ親フラグ(構成マスタの子側使用禁止日が当日以前)
     if code in forbidden_children_map:
         info['fb'] = forbidden_children_map[code][:20]  # 最大20件
@@ -2230,6 +2281,7 @@ for code, im in item_master.items():
     if safe > 0: info_min['s'] = safe
     # 在庫管理対象外フラグ
     if im.get('stock_mgmt') == '行わない': info_min['sm'] = 1
+    if im.get('dummy'): info_min['dm'] = 1
     # 生産管理項目(同じ形式で)
     pm = {}
     if im.get("auto_arr"):  pm['aa']  = im["auto_arr"]
@@ -2753,6 +2805,10 @@ body.fullpanel #detail .dv-meta { font-size: 11px !important; }
 .dv-svg-host text.tn{font-family:"SF Mono","Menlo",monospace;font-size:9.5px;fill:#1e40af}
 .dv-svg-host text.bd{font-size:9.5px;font-weight:700}
 .dv-svg-host path.edge{fill:none;stroke:#cbd5e1;stroke-width:1}
+/* 取数（2026-12-07）：ノード右上の札 */
+.dv-svg-host .node rect.qty-pill,.dv-svg-host .node:hover rect.qty-pill,.dv-svg-host .node.focus rect.qty-pill{fill:#e0f2fe;stroke:#7dd3fc;stroke-width:.8;stroke-dasharray:none;filter:none}
+.dv-svg-host .node rect.qty-pill.vary,.dv-svg-host .node:hover rect.qty-pill.vary,.dv-svg-host .node.focus rect.qty-pill.vary{fill:#fef3c7;stroke:#f59e0b}
+.dv-svg-host text.qty{font-size:9px;font-weight:700;fill:#0c4a6e}
 .dv-svg-host rect.lvbox{fill:#475569}
 
 /* 凡例 */
@@ -2769,6 +2825,7 @@ body.fullpanel #detail .dv-meta { font-size: 11px !important; }
 .dv-lg-chip[data-state="mihaitei"]{background:#fef3c7;color:#92400e;border-color:#fde68a}
 .dv-lg-chip[data-state="zaiko"]{background:#dcfce7;color:#166534;border-color:#86efac}
 .dv-lg-chip[data-state="nostk"]{background:#e5e7eb;color:#475569;border-color:#cbd5e1}
+.dv-lg-chip[data-state="dummy"]{background:#f3e8ff;color:#6b21a8;border-color:#c084fc;border-style:dashed}
 .dv-bd{font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:8px}
 .dv-bd-over{background:#fef3c7;color:#92400e}
 .dv-bd-common{background:#fde68a;color:#78350f}
@@ -2795,6 +2852,19 @@ body.fullpanel #detail .dv-meta { font-size: 11px !important; }
 .dv-side{width:640px;flex-shrink:0;display:flex;flex-direction:column;background:#fff;min-height:0;
   transition:width .22s ease, opacity .15s, padding .15s;overflow:hidden;}
 .dv-side.collapsed{width:0;border:none;opacity:0;pointer-events:none}
+/* 右ペインの幅をドラッグで変える取っ手（2026-12-07） */
+.dv-side-grip{flex-shrink:0;width:7px;cursor:col-resize;background:#f1f5f9;border-left:1px solid var(--line);position:relative;touch-action:none}
+.dv-side-grip::after{content:"";position:absolute;left:2px;top:50%;width:2px;height:36px;margin-top:-18px;border-radius:1px;background:#94a3b8}
+.dv-side-grip:hover,.dv-side-grip.dragging{background:#dbeafe}
+.dv-side-grip:hover::after,.dv-side-grip.dragging::after{background:#3b82f6}
+.dv-side-grip.collapsed{display:none}
+.dv-side.resizing{transition:none}
+body.dv-resizing{cursor:col-resize;user-select:none}
+/* 子品目・親品目の一覧：左に取数の欄 */
+.dv-bom-list{list-style:none;padding:0;margin:0;font-size:11.5px}
+.dv-bom-list li{display:flex;align-items:baseline;gap:8px;padding:3px 0}
+.dv-bom-list .q{flex-shrink:0;min-width:58px;font-size:10.5px;font-weight:700;color:#0e7490;background:#ecfeff;border:1px solid #a5f3fc;border-radius:4px;padding:0 5px;text-align:center}
+.dv-bom-list .q.na{color:#94a3b8;background:#f8fafc;border-color:#e2e8f0;font-weight:400}
 .dv-tabs{display:flex;border-bottom:1px solid var(--line);background:#fafbfc}
 .dv-tab{flex:1;padding:10px 12px;border:none;background:transparent;font-family:inherit;font-size:12.5px;font-weight:600;color:#64748b;cursor:pointer;border-bottom:2px solid transparent;transition:all .12s}
 .dv-tab:hover{background:#f1f5f9}
@@ -3244,6 +3314,7 @@ body.fullpanel #detail .dv-meta { font-size: 11px !important; }
           <span class="dv-lg-chip" data-state="mihaitei" title="未確定手配があるが「依頼候補」ではない(要確認/放置候補等)。手配確定画面に出ているが判断保留中">要確認</span>
           <span class="dv-lg-chip" data-state="zaiko" title="未確定手配なし。在庫情報のみ">在庫あり</span>
           <span class="dv-lg-chip" data-state="nostk" title="品目マスタで在庫管理「行わない」設定">在庫管理対象外</span>
+          <span class="dv-lg-chip" data-state="dummy" title="ダミー品目：構成を見やすくまとめるための品目。それ自体は作らず、在庫も持たない（棚卸に登録しない）。下の部品は1つ上の親の製造実績で使われる">ダミー品目 ⓘ</span>
           <button class="dv-btn dv-btn-sm" id="dvLgClear">全表示</button>
         </div>
         <div class="dv-legend-row dv-legend-badges">
@@ -3269,6 +3340,7 @@ body.fullpanel #detail .dv-meta { font-size: 11px !important; }
       </div>
     </div>
     <button class="dv-side-toggle" id="dvSideToggle" title="右パネルを開閉">‹</button>
+    <div class="dv-side-grip collapsed" id="dvSideGrip" title="ドラッグで右パネルの幅を変える（ダブルクリックで元の幅）"></div>
     <div class="dv-side" id="dvSide">
       <div class="dv-tabs">
         <button class="dv-tab active" data-tab="info">品目詳細</button>
@@ -3366,6 +3438,7 @@ try {
   if (_nc) _nc.title = "現在庫(" + TODAY + "基準・物理在庫)＜0。出荷済売上で枯渇";
 } catch (_) {}
 const BOM_P2C = _RP.BOM_P2C || {};  // parent → [children]  (2026-07-14〜 通常構成のみ・全件。製番別はWI_BOM_BY_SEIBANで補完)
+const BOM_Q   = _RP.BOM_Q   || {};  // 取数 {親: {子: 取数}}。1の親子は入っていない（2026-12-07〜）
 const BOM_C2P = _RP.BOM_C2P || {};  // child → [parents]   (2026-07-14〜 通常構成のみ・全件。親方向は dvGetParentsSeiban を使う)
 const NODE_INFO = _RP.NODE_INFO || {};  // code → {n, e, d, s, rid, ol}
 const KOUTEI_MASTER = _RP.KOUTEI_MASTER || [];  // 工程マスタ全件(工程検索用。手配に出ない工程も含む)
@@ -3391,9 +3464,45 @@ function _wiBomChildren(code, seiban) {
   if (window.WI_BOM_DEFAULT && window.WI_BOM_DEFAULT[code]) {
     return { rows: window.WI_BOM_DEFAULT[code], mode: seiban ? 'fallback' : 'default' };
   }
-  // フォールバック: merged BOM (work_instructions.js 不在時 or 構成マスタにない品目)
+  // フォールバック: 通常構成 (BOM_P2C) と取数 (BOM_Q)
   const codes = BOM_P2C[code] || [];
-  return { rows: codes.map(c => ({ c: c, q: 1 })), mode: 'merged' };
+  const qm = BOM_Q[code] || {};
+  return { rows: codes.map(c => ({ c: c, q: (qm[c] !== undefined ? qm[c] : 1) })), mode: 'merged' };
+}
+// 親1個あたりの子の取数。分からないときは null
+function dvQty(parent, child, seiban) {
+  const rows = _wiBomChildren(parent, seiban).rows;
+  for (const r of rows) { if (r.c === child) return (typeof r.q === 'number') ? r.q : 1; }
+  return null;
+}
+// 取数の見せ方（0.5 や 1.25 もそのまま。最大4桁）
+function dvFmtQty(q) {
+  return (Math.round(q * 10000) / 10000).toLocaleString('ja-JP', {maximumFractionDigits: 4});
+}
+// ツリーに出す取数（2026-12-07 室長指示：ツリーでつながっている親子の構成マスタの取数を出す）
+//   下の品目（Lv.1, Lv.2…）：ツリー上の親1個に、この品目をいくつ使うか
+//   上の品目（↑1, ↑2…）  ：この品目（親）1個に、ツリー上の下の品目をいくつ使うか
+//   つながりが2本以上で数が違うときだけ「2〜8」と幅で出す
+//   → {min, max, pairs:[{p, c, q}], up} 。起点や取数が分からないときは null
+function dvTreeQty(layout, seiban) {
+  const lv = {};
+  layout.nodes.forEach(n => { lv[n.code] = n.lv; });
+  const out = {};
+  for (const e of layout.edges) {
+    const lf = lv[e.from], lt = lv[e.to];
+    if (lf === undefined || lt === undefined) continue;
+    const q = dvQty(e.from, e.to, seiban);
+    if (q === null) continue;
+    let key = null, up = false;
+    if (lt > 0 && lf < lt) key = e.to;                 // 下側：子の札に出す
+    else if (lf < 0 && lt > lf) { key = e.from; up = true; }  // 上側：親の札に出す
+    if (!key) continue;
+    const r = out[key] || (out[key] = {min: Infinity, max: -Infinity, pairs: [], up});
+    r.pairs.push({p: e.from, c: e.to, q});
+    if (q < r.min) r.min = q;
+    if (q > r.max) r.max = q;
+  }
+  return out;
 }
 function dvGetChildrenSeiban(code, seiban) {
   const r = _wiBomChildren(code, seiban);
@@ -3946,6 +4055,50 @@ let dvLayout = null;       // {nodes:[...], edges:[...], width, height}
 let dvZoom = 1.0;
 let dvFilters = {over:false, common:false, dispose:false, search:"", state:null, searchMode:"highlight"};
 let dvSidebarOpen = false; // 右ペイン開閉
+// 右ペインの幅（ドラッグで変える。見る人ごとの好みとしてブラウザに覚える。業務データではない）
+const DV_SIDE_W_DEFAULT = 640, DV_SIDE_W_MIN = 320;
+let dvSideWidth = DV_SIDE_W_DEFAULT;
+try { const _w = parseInt(localStorage.getItem("fujin_dv_side_w") || "", 10); if(_w >= DV_SIDE_W_MIN) dvSideWidth = _w; } catch(_) {}
+function dvClampSideWidth(w){
+  const max = Math.max(DV_SIDE_W_MIN, window.innerWidth - 260);  // ツリーが最低限見える幅は残す
+  return Math.round(Math.min(max, Math.max(DV_SIDE_W_MIN, w)));
+}
+function dvSetupSideResize(){
+  const grip = document.getElementById("dvSideGrip");
+  const side = document.getElementById("dvSide");
+  if(!grip || !side) return;
+  let startX = 0, startW = 0, dragging = false;
+  grip.addEventListener("pointerdown", (ev)=>{
+    if(!dvSidebarOpen) return;
+    dragging = true; startX = ev.clientX; startW = side.getBoundingClientRect().width;
+    grip.setPointerCapture(ev.pointerId);
+    grip.classList.add("dragging"); side.classList.add("resizing"); document.body.classList.add("dv-resizing");
+    ev.preventDefault();
+  });
+  grip.addEventListener("pointermove", (ev)=>{
+    if(!dragging) return;
+    dvSideWidth = dvClampSideWidth(startW + (startX - ev.clientX));  // 左へ引くと広がる
+    side.style.width = dvSideWidth + "px";
+  });
+  const end = ()=>{
+    if(!dragging) return;
+    dragging = false;
+    grip.classList.remove("dragging"); side.classList.remove("resizing"); document.body.classList.remove("dv-resizing");
+    try { localStorage.setItem("fujin_dv_side_w", String(dvSideWidth)); } catch(_) {}
+  };
+  grip.addEventListener("pointerup", end);
+  grip.addEventListener("pointercancel", end);
+  grip.addEventListener("dblclick", ()=>{
+    dvSideWidth = dvClampSideWidth(DV_SIDE_W_DEFAULT);
+    if(dvSidebarOpen) side.style.width = dvSideWidth + "px";
+    try { localStorage.removeItem("fujin_dv_side_w"); } catch(_) {}
+  });
+  // 画面が狭くなったら、はみ出さないように縮める
+  window.addEventListener("resize", ()=>{
+    const w = dvClampSideWidth(dvSideWidth);
+    if(dvSidebarOpen && w !== Math.round(side.getBoundingClientRect().width)) side.style.width = w + "px";
+  });
+}
 let dvDragDist = 0;         // SVGパン中の累積移動量（クリック誤発火防止）
 let dvOrientation = "vertical"; // "vertical" (縦, root上) or "horizontal" (横, root左)
 
@@ -4015,6 +4168,10 @@ function dvApplySidebar(){
   if(!side||!tog) return;
   side.classList.toggle("collapsed", !dvSidebarOpen);
   tog.classList.toggle("collapsed", !dvSidebarOpen);
+  const grip = document.getElementById("dvSideGrip");
+  if(grip) grip.classList.toggle("collapsed", !dvSidebarOpen);
+  // 開くときは、ドラッグで決めた幅に戻す（閉じるときは CSS の width:0 に任せる）
+  side.style.width = dvSidebarOpen ? dvSideWidth + "px" : "";
   tog.textContent = dvSidebarOpen ? "›" : "‹";
   tog.title = dvSidebarOpen ? "右パネルを閉じる" : "右パネルを開く（ノードクリックでも開きます）";
 }
@@ -4123,6 +4280,7 @@ document.getElementById("overlay").addEventListener("click", closeDetail);
 // 主状態: 1つだけ (色分け用)
 function dvNodePrimaryState(code){
   const ni = NODE_INFO[code] || {};
+  if(ni.dm) return "dummy";
   if(ni.sm) return "nostk";
   if(ni.rid && ni.rid.length){
     const recs = ni.rid.map(id=>DATA.find(d=>d.id===id)).filter(Boolean);
@@ -4160,6 +4318,7 @@ function dvNodeColors(state, isFocus){
     "mihaitei":  {bg:"#fef3c7",border:"#f59e0b",text:"#92400e"},
     "zaiko":     {bg:"#dcfce7",border:"#16a34a",text:"#166534"},
     "nostk":     {bg:"#e5e7eb",border:"#94a3b8",text:"#475569"},
+    "dummy":     {bg:"#f3e8ff",border:"#9333ea",text:"#6b21a8"},
   };
   const c = map[state] || map.zaiko;
   if(isFocus) return {...c, border:"#ec4899"};
@@ -4467,6 +4626,9 @@ function dvRenderSvg(){
       svg += `<path class="edge" style="${edgeStyle}" d="M ${e.x1} ${e.y1} C ${e.x1} ${midY} ${e.x2} ${midY} ${e.x2} ${e.y2}"/>`;
     }
   }
+  // ---- 取数（ノード右上の札で使う。線の上には出さない：つながりが多いと潰れるため 2026-12-07）----
+  const _qSb = dvCurrentSeiban();
+  const _qRange = dvTreeQty(dvLayout, _qSb);
   // ---- 工程ドット: ノード直下中央に大きめで固定表示 ----
   // 雅さん指示 2026-05-13: バッジは見えにくいのでドットに戻し、視認性アップ
   // - 親ノード下端のすぐ下中央に横一列(縦ツリー) / 右側中央に縦一列(横ツリー)
@@ -4533,14 +4695,38 @@ function dvRenderSvg(){
 
     svg += `<g class="node ${isFocus?'focus':''} ${dim?'dim':''} ${hidden?'hidden':''}" data-code="${escapeHtml(n.code)}" onclick="setDetailFocus(this.dataset.code)">`;
     svg += `<title>${escapeHtml(safeCode)} ${escapeHtml(ni.n||'')}</title>`;
-    svg += `<rect x="${n.x}" y="${n.y}" width="${DV_NODE_W}" height="${DV_NODE_H}" rx="6" fill="${c.bg}" stroke="${c.border}"/>`;
+    const isDummy = !!ni.dm;
+    svg += `<rect x="${n.x}" y="${n.y}" width="${DV_NODE_W}" height="${DV_NODE_H}" rx="6" fill="${c.bg}" stroke="${c.border}"${isDummy?' stroke-width="2" stroke-dasharray="6 3"':''}/>`;
     const isLv0 = (n.lv === 0), lvW = isLv0 ? 42 : 28;
     svg += `<rect x="${n.x+4}" y="${n.y+4}" width="${lvW}" height="13" rx="3" fill="${isLv0?'#be185d':'#475569'}"/>`;
     svg += `<text class="lv" x="${n.x + 4 + lvW/2}" y="${n.y+13.5}" text-anchor="middle">${lvLabel}</text>`;
     svg += `<text class="code" x="${n.x + DV_NODE_W/2}" y="${n.y+31}" text-anchor="middle">${escapeHtml(safeCode)}</text>`;
     svg += `<text class="name" x="${n.x + DV_NODE_W/2}" y="${n.y+45}" text-anchor="middle">${escapeHtml(safeName)}</text>`;
-    svg += `<text class="metric" x="${n.x+7}" y="${n.y+63}">現在庫 ${cur}</text>`;
-    svg += `<text class="metric" x="${n.x+DV_NODE_W-7}" y="${n.y+63}" text-anchor="end" fill="#78350f">共通 ${commonCount}</text>`;
+    if(isDummy){
+      // ダミー品目：在庫を持たないので現在庫は出さず、「ダミー」と明記する（2026-12-07 雅さん依頼）
+      svg += `<rect x="${n.x+DV_NODE_W-58}" y="${n.y+4}" width="54" height="13" rx="3" fill="#9333ea"/>`;
+      svg += `<text class="lv" x="${n.x+DV_NODE_W-31}" y="${n.y+13.5}" text-anchor="middle">ダミー</text>`;
+      svg += `<text class="metric" x="${n.x+7}" y="${n.y+63}" fill="#6b21a8" font-weight="700">ダミー品目（在庫なし）</text>`;
+      svg += `<text class="dm-i" data-rttip="__DUMMY__" x="${n.x+DV_NODE_W-7}" y="${n.y+63}" text-anchor="end" fill="#6b21a8" font-weight="700" style="cursor:help">ⓘ</text>`;
+    } else {
+      svg += `<text class="metric" x="${n.x+7}" y="${n.y+63}">現在庫 ${cur}</text>`;
+    }
+    if(!isDummy) svg += `<text class="metric" x="${n.x+DV_NODE_W-7}" y="${n.y+63}" text-anchor="end" fill="#78350f">共通 ${commonCount}</text>`;
+    // 右上に取数（ツリーでつながっている親子の構成マスタの取数）。つながりが複数で数が違うときは「2〜8」
+    const rg = _qRange[n.code];
+    if(rg){
+      const qv = '×' + (rg.min === rg.max ? dvFmtQty(rg.min) : dvFmtQty(rg.min) + '〜' + dvFmtQty(rg.max));
+      // 幅を文字から見積もる（漢字・かなは広め）。Lv の札に重なるなら「取数」を省く
+      const _tw = (t) => Array.from(t).reduce((a, ch) => a + (/[\u3000-\u9fff\uff00-\uffef]/.test(ch) ? 9 : 5.8), 0);
+      const qOff = isDummy ? 58 : 0;  // ダミーの札が右上にあるときは、その左に置く
+      const qRoom = DV_NODE_W - 8 - lvW - 6 - qOff;
+      let qt = '取数 ' + qv;
+      if(_tw(qt) + 10 > qRoom) qt = qv;
+      const qw = Math.min(qRoom, _tw(qt) + 10);
+      const qTip = '構成マスタの取数\n' + rg.pairs.map(x => `${x.p} 1個に ${x.c} を ${dvFmtQty(x.q)}個`).join('\n');
+      svg += `<rect class="qty-pill${rg.min===rg.max?'':' vary'}" x="${n.x+DV_NODE_W-4-qOff-qw}" y="${n.y+4}" width="${qw}" height="13" rx="6.5"><title>${escapeHtml(qTip)}</title></rect>`;
+      svg += `<text class="qty" x="${n.x+DV_NODE_W-4-qOff-qw/2}" y="${n.y+13.5}" text-anchor="middle">${escapeHtml(qt)}</text>`;
+    }
     svg += `</g>`;
   }
   svg += `</svg>`;
@@ -4550,6 +4736,13 @@ function dvRenderSvg(){
   // 工程ドット/✗にHTMLツールチップ即時表示用イベントを再アタッチ
   setupRtTooltips();
 }
+
+// ---- ダミー品目の説明（ツリーのⓘ・品目詳細で共通） ----
+const DUMMY_TIP_HTML = `<div style="color:#d8b4fe;font-weight:700">ダミー品目とは</div>`
+  + `<div style="max-width:300px;white-space:normal;line-height:1.6;font-size:11px">構成を見やすくまとめるための「まとめ役」の品目です（品目マスタの品目区分＝ダミー品）。<br>`
+  + `・この品目そのものは作らない（製造指示が出ない）<br>・在庫を持たない（棚卸に登録しない）<br>`
+  + `・下にぶら下がる部品は、1つ上の親を作るときに直接使われる<br>`
+  + `<span style="color:#fca5a5">現在庫・棚卸の数は持たないので、数えた部品は下の部品のコードで登録してください。</span></div>`;
 
 // ---- 工程ドット用 HTMLカスタムツールチップ(SVG titleより即時表示) ----
 function setupRtTooltips(){
@@ -4574,6 +4767,7 @@ function setupRtTooltips(){
 }
 function formatRtTip(raw){
   // 「__NOROUTE__|品目コード|品目名」 か 「seq|INT/EXT|工程名|手配先|L/T|外注残」
+  if(raw === "__DUMMY__") return DUMMY_TIP_HTML;
   if(raw.indexOf("__NOROUTE__|") === 0){
     const parts = raw.split("|");
     const code = parts[1] || ""; const name = parts[2] || "";
@@ -4801,6 +4995,8 @@ function dvBindToolbar(){
     dvSidebarOpen = !dvSidebarOpen;
     dvApplySidebar();
   });
+  // 右パネルの幅をドラッグで変える
+  dvSetupSideResize();
   // SVGホストのドラッグでパン
   dvSetupPan();
 }
@@ -5033,6 +5229,7 @@ function dvRenderTabInfo(){
       <div>
         <span class="dv-info-tag">${ctLabel(ct)}</span>
         ${ni.sm?'<span class="dv-info-tag" style="background:#e5e7eb">在庫管理対象外（推定）</span>':""}
+        ${ni.dm?'<span class="dv-info-tag" style="background:#f3e8ff;color:#6b21a8;border:1px dashed #9333ea">ダミー品目（在庫なし） <span class="info-i" style="color:#6b21a8" data-tip="構成を見やすくまとめるための品目（品目マスタの品目区分＝ダミー品）。この品目そのものは作らず、在庫も持たない。下の部品は1つ上の親を作るときに直接使われる。棚卸には登録しない">ⓘ</span></span>':""}
         ${ni.ol?`<span class="dv-info-tag" style="background:${_olBadgeBg(ni.ol.k)};color:${_olBadgeFg(ni.ol.k)}">${olIcon(ni.ol.k)} ${escapeHtml(ni.ol.l||"")}</span>`:""}
       </div>
       ${!isFocus ? `<button class="dv-btn" style="margin-top:10px;width:100%;padding:8px;background:#1e40af;color:#fff;border-color:#1e40af;font-weight:600" onclick="dvRebuildTreeFrom('${escapeHtml(code)}')">📍 このコードを起点にツリーを再構築</button>` : '<div style="margin-top:10px;font-size:11px;color:#94a3b8;text-align:center">（このコードが現在のツリー起点です）</div>'}
@@ -5082,13 +5279,12 @@ function dvRenderTabInfo(){
   if(childRows.length){
     html += `<div class="dv-info-block">
       <h4>直下の子品目 (${childRows.length}件)</h4>
-      <ul style="list-style:none;padding:0;margin:0;font-size:11.5px">`;
+      <ul class="dv-bom-list">`;
     childRows.slice(0, 30).forEach(row=>{
       const c = row.c;
-      const q = row.q;
+      const q = (typeof row.q === 'number') ? row.q : 1;
       const cni = NODE_INFO[c] || {};
-      const qBadge = (q && q !== 1) ? ` <span style="color:#0e7490;font-size:10.5px">×${q}</span>` : '';
-      html += `<li style="padding:3px 0"><span class="dv-link" onclick="setDetailFocus('${escapeHtml(c)}')">${escapeHtml(c)}</span> ${escapeHtml(cni.n||"")}${qBadge}</li>`;
+      html += `<li><span class="q" title="この品目1個に使う数（構成マスタの取数）">取数×${dvFmtQty(q)}</span><span><span class="dv-link" onclick="setDetailFocus('${escapeHtml(c)}')">${escapeHtml(c)}</span> ${escapeHtml(cni.n||"")}</span></li>`;
     });
     html += `</ul></div>`;
   }
@@ -5096,10 +5292,14 @@ function dvRenderTabInfo(){
   if(parents.length){
     html += `<div class="dv-info-block">
       <h4>使われている親品目 (${parents.length}件)</h4>
-      <ul style="list-style:none;padding:0;margin:0;font-size:11.5px">`;
+      <ul class="dv-bom-list">`;
     parents.slice(0, 30).forEach(p=>{
       const pni = NODE_INFO[p] || {};
-      html += `<li style="padding:3px 0"><span class="dv-link" onclick="setDetailFocus('${escapeHtml(p)}')">${escapeHtml(p)}</span> ${escapeHtml(pni.n||"")}</li>`;
+      const pq = dvQty(p, code, _sbInfo);
+      const pqCell = (pq === null)
+        ? `<span class="q na" title="構成マスタの取数が分からない（製番別の構成など）">取数 —</span>`
+        : `<span class="q" title="この親1個に使う数（構成マスタの取数）">取数×${dvFmtQty(pq)}</span>`;
+      html += `<li>${pqCell}<span><span class="dv-link" onclick="setDetailFocus('${escapeHtml(p)}')">${escapeHtml(p)}</span> ${escapeHtml(pni.n||"")}</span></li>`;
     });
     html += `</ul></div>`;
   }
@@ -6756,6 +6956,7 @@ _rp_data = {
     "NAMES": item_names,
     "BOM_P2C": bom_p2c,
     "BOM_C2P": bom_c2p,
+    "BOM_Q": bom_q,  # 取数（1以外の親子だけ。{親: {子: 取数}}）2026-12-07〜
     "NODE_INFO": node_info,
     "KOUTEI_MASTER": _koutei_master,
     "ITEM_MASTER": _item_master,

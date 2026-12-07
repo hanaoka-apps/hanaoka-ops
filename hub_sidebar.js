@@ -60,11 +60,13 @@
       { label: 'HANAOKA APPS' },
       { f: 'fujin/FUJIN.html',       l: 'FUJIN', ext: true, ic: logo('fujin/favicon-fujin.png', 38) },   // FUJINだけ別タブで開く
       { f: 'sales_dashboard.html',   l: 'Sales HUB', ext: true, ic: mark('favicon_sales.svg') },   // FUJIN・Sales HUB は別タブで開く
+      { f: 'market.html',            l: '市況・為替',       ic: mark('favicon_material.svg') },   // 社内為替レートと資材価格（市況）。ページの上のタブで行き来する（見るだけ）
       { f: 'case_management.html',   l: '案件管理',         ic: mark('favicon_case.svg') },
       { f: 'task_board.html',        l: 'タスク管理',       ic: mark('favicon_task.svg') },
       { f: 'master_viewer.html',     l: 'マスタビューワー', ic: mark('favicon_master.svg') },
       { f: 'ec_viewer.html',         l: 'EC・ふるさと納税', ic: mark('favicon_ec.svg') },   // 状況（EC・ふるさと納税）と売上の分析。ページの上のタブで行き来する（見るだけ）
       { f: 'ship_search.html',       l: '出荷・配送',       ic: mark('favicon_ship.svg') },
+      { f: 'import_planning.html',   l: '輸入品の発注計画', ic: mark('favicon_ship.svg') },   // 在庫・原価・注残・発注状況（見るだけ）
       { f: 'usage_stats.html',       l: '利用状況',         ic: mark('favicon_usage.svg'), admin: true },   // 役員と福田さんだけ（isAdminHere）
       { label: '外部アプリ' },
       { f: 'https://teams.microsoft.com', l: 'Teams', ext: true,

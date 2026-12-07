@@ -855,19 +855,52 @@
      ・注残：item_history.json（FUJIN・1 日 2 回）の未完納の受注
      ・出荷実績：ship_index.json（RPA 専用機・日中は毎時）の出荷明細。無ければ item_history.json の売上
      item_history.json を作った日（as_of）以降に出荷された分は、注残からも引く（注残の更新が出荷より遅れる間に、二重に引かないように） */
+  /* 拠点間移動（工場 → 本社・大阪支店・名古屋）。SMILE では社内の得意先への売上として入る（2026-12-07 花岡専務）。
+     ・移動した日に、工場のフレームを使ったとして数える（品目コードが「IDO」のときは品名の頭から型式を読む）
+     ・同時にその型式の「本社などの持ち分」を覚え、あとでその型式を売ったとき（出荷・注残）は持ち分から先に引く（二重に引かない）
+     ・デモ機・貸出の移動は数えない（品名に「デモ」「貸出」など） */
+  var INTERNAL_CUST = /^99[123]000$/;
+  var DEMO_RE = /デモ|DEMO|貸出|貸し出|カシダシ|ｶｼﾀﾞｼ|ﾃﾞﾓ/i;
+  function moveModel(code, name, bom, memo) {
+    if (code !== 'IDO') return Object.keys(framesOf(code, bom, memo)).length ? code : null;
+    var tok = String(name || '').normalize('NFKC').split(/[(（【\s　]/)[0].trim();
+    if (!tok) return null;
+    var cands = [tok, 'U' + tok];
+    for (var i = 0; i < cands.length; i++) if (Object.keys(framesOf(cands[i], bom, memo)).length) return cands[i];
+    return null;
+  }
   function ordersFromHistory(hist, bom, shipIdx) {
-    var memo = {}, orders = [], ships = [], since = {};
+    var memo = {}, orders = [], ships = [], since = {}, pool = {};
     var asOf = hist && hist.as_of ? ymdStr(hist.as_of) : null;
+    var takePool = function (code, q) {
+      var keys = [code, code.split('/')[0]], took = 0;
+      keys.forEach(function (k) { if (took < q && pool[k] > 0) { var t = Math.min(q - took, pool[k]); pool[k] -= t; took += t; } });
+      return took;
+    };
     if (shipIdx && shipIdx.ships) {
-      shipIdx.ships.forEach(function (sh) {
+      shipIdx.ships.slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); }).forEach(function (sh) {
         var d = ymdStr(sh.date); if (!d) return;
+        var internal = INTERNAL_CUST.test(String(sh.cust || ''));
         (sh.lines || []).forEach(function (l) {
           var code = String(l[0] || '').trim(), q = num(l[2]) || 0, jn = jno(l[3] || sh.juchu);
           if (!code || !q) return;
           if (asOf && d >= asOf && jn) since[jn + '|' + code] = (since[jn + '|' + code] || 0) + q;
+          if (internal) {
+            if (DEMO_RE.test(String(l[1] || ''))) return;          // デモ機・貸出は数えない
+            var mm = moveModel(code, l[1], bom, memo); if (!mm) return;
+            pool[mm] = (pool[mm] || 0) + q;
+            var fm = framesOf(mm, bom, memo);
+            Object.keys(fm).forEach(function (f) {
+              ships.push({ frame: f, ship: d, model: mm, cust: (sh.custName || '本社') + 'へ移動', no: jn, qty: q, per: fm[f], need: q * fm[f], note: '拠点間移動' });
+            });
+            return;
+          }
           var fr = framesOf(code, bom, memo);
+          if (!Object.keys(fr).length) return;
+          var took = takePool(code, q), q2 = q - took;                // 本社などに移動済みの分から売った（もう引いてある）
+          if (q2 <= 0) return;
           Object.keys(fr).forEach(function (f) {
-            ships.push({ frame: f, ship: d, model: code, cust: sh.custName || sh.cust || '', no: jn, qty: q, per: fr[f], need: q * fr[f], note: '' });
+            ships.push({ frame: f, ship: d, model: code, cust: sh.custName || sh.cust || '', no: jn, qty: q2, per: fr[f], need: q2 * fr[f], note: took ? '移動済み ' + took + ' 台を除く' : '' });
           });
         });
       });
@@ -883,7 +916,12 @@
       });
     }
     var det = (hist && hist.sales_order_details) || {};
-    Object.keys(det).forEach(function (no) {
+    /* 注残も、本社などの持ち分が残っていれば先に引く（出荷日の早い順） */
+    var detKeys = Object.keys(det).sort(function (a, b) {
+      var ha = det[a].header || {}, hb = det[b].header || {};
+      return String(ha.shipment_date || ha.due_date || '').localeCompare(String(hb.shipment_date || hb.due_date || ''));
+    });
+    detKeys.forEach(function (no) {
       var h = det[no].header || {};
       var ship = ymdStr(h.shipment_date) || ymdStr(h.due_date);
       (det[no].lines || []).forEach(function (l) {
@@ -893,6 +931,7 @@
         if (gone > 0) { since[k] -= gone; rem -= gone; }
         if (!(rem > 0) || !code) return;
         var fr = framesOf(code, bom, memo);
+        if (Object.keys(fr).length) { var tk = takePool(code, rem); rem -= tk; if (!(rem > 0)) return; }
         Object.keys(fr).forEach(function (f) {
           orders.push({ frame: f, ship: ship, use: ship && useDays(code, f) ? prepDate(ship, useDays(code, f)) : null, model: code, name: l.name || '', cust: h.customer_alias || h.customer_name || '',
                         no: String(no), qty: rem, per: fr[f], need: rem * fr[f], note: '', od: ymdStr(h.order_date), due: ymdStr(h.due_date) });

@@ -117,7 +117,7 @@ def order_csv(*rows):
     return '\n'.join(lines) + '\n'
 
 
-FOOT = '\n\nアプリ：https://hanaoka-apps.github.io/hanaoka-ops/furusato_sales.html'   # 通知の最後に付く、開くアプリの URL（furusato_config.json の notify.appUrl）
+FOOT = '\n\nアプリ：https://apps.hanaoka-corp.co.jp/furusato_sales.html'   # 通知の最後に付く、開くアプリの URL（furusato_config.json の notify.appUrl）
 
 
 class FakeSession:
