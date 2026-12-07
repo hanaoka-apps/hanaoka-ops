@@ -2871,7 +2871,7 @@ body.dv-resizing{cursor:col-resize;user-select:none}
 .dv-tab.active{color:#1e40af;border-bottom-color:#3b82f6;background:#fff}
 .dv-tab-n{display:inline-block;background:#1e293b;color:#fff;font-size:10px;padding:1px 6px;border-radius:8px;margin-left:3px;min-width:18px;text-align:center;font-weight:700}
 .dv-tab.active .dv-tab-n{background:#3b82f6}
-.dv-tabpane{display:none;flex:1;overflow-y:auto;padding:14px 16px}
+.dv-tabpane{display:none;flex:1;overflow:auto;padding:14px 16px}  /* 表が幅に収まらないときは横にもスクロール（2026-12-07） */
 .dv-tabpane.active{display:block}
 .dv-tl-heading{font-size:11px;color:#64748b;font-weight:700;margin:0 0 8px;padding-bottom:5px;border-bottom:1px solid var(--line);letter-spacing:.04em}
 .dv-tl-heading .dv-tl-asof{float:right;color:#94a3b8;font-weight:400;font-size:10.5px}
@@ -2881,10 +2881,13 @@ body.dv-resizing{cursor:col-resize;user-select:none}
 .dv-tl-filter .dv-tl-count{font-size:10.5px;color:#64748b;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dv-tl-filter button{padding:2px 7px;font-size:10.5px;border:1px solid #cbd5e1;background:#fff;border-radius:3px;cursor:pointer;color:#475569}
 .dv-tl-filter button:hover{background:#f1f5f9}
-.dv-tl-table{width:100%;font-size:11px;border-collapse:separate;border-spacing:0;table-layout:fixed}
+/* 出入りの表（2026-12-07）：右パネルを広げたら各列が中身の幅まで広がり、全部見えるようにする。
+   列を切って「…」にするのはやめた。狭いときは「工程・仕入先」だけ折り返し、それでも入らなければ横スクロール */
+.dv-tl-table{width:100%;font-size:11px;border-collapse:separate;border-spacing:0;table-layout:auto}
 .dv-tl-table thead{position:sticky;top:0;z-index:20}
 .dv-tl-table th{text-align:left;padding:4px 6px;background:#f1f5f9;font-weight:700;color:#475569;border-bottom:1px solid #cbd5e1;font-size:10.5px;white-space:nowrap;cursor:help;box-shadow:0 1px 0 #cbd5e1}
-.dv-tl-table td{padding:3px 6px;vertical-align:middle;border-bottom:1px solid #e5e7eb;line-height:1.3;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dv-tl-table td{padding:3px 6px;vertical-align:middle;border-bottom:1px solid #e5e7eb;line-height:1.3;font-size:11px;white-space:nowrap}
+.dv-tl-table td:last-child{white-space:normal;min-width:120px}
 .dv-tl-table tr{transition:background .1s}
 .dv-tl-table tr:hover td{filter:brightness(.97)}
 .dv-tl-table .mono{font-family:"SF Mono","Menlo",monospace}
