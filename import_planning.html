@@ -308,6 +308,7 @@ function compute() {
       });
     } else { c.sales = {}; c.names = Object.assign({}, tanaNames(codes), p.stockNames || {}); c.open = { usable: false, list: [], total: 0, byYm: {}, reason: hasCodes ? '売上・受注データが読めません' : '' }; }
     c.stock = STATE.loaded.stock ? IP.currentStock(stockMap, c.names) : { value: null, hit: 0, miss: [] };
+    c.stockParts = STATE.loaded.stock ? Object.keys(c.names).map(k => ({ name: c.names[k], qty: stockMap[IP.nk(c.names[k])] })).filter(x => x.qty != null) : [];
     const rcodes = IP.codeSet({ codes: (p.codes || []).concat(p.rcvCodes || []) });   // 受入・発注だけで使う別コード（例：PAL360のフレーム）
     c.pos = (hasCodes && STATE.loaded.po) ? IP.openPurchases(DATA.po, rcodes, today) : [];
     c.rcv = (hasCodes && STATE.loaded.rcv) ? IP.receipts(DATA.rcv, rcodes, IP.addMonths(curYm, -10)) : { list: [], byYm: {} };
@@ -386,9 +387,13 @@ function statusOf(c, curYm) {
   if (!c.hasCodes) return { cls: 'b-gray', text: '品目コード未設定', rank: 9 };
   if (c.stock.value == null) return { cls: 'b-gray', text: '現在庫が取れません', rank: 8, why: c.stock.miss.length ? '有効在庫一覧表に品目名が見つかりません：' + c.stock.miss.join('、') : '有効在庫一覧表が読めません' };
   if (!c.trigger) return { cls: 'b-green', text: '十分（1年先まで）', rank: 5 };
-  if (c.trigger.now) {   // いま発注点を切っていても、入荷予定でそのあと回復するなら「入荷待ち」
-    const fa = (c.arrivals || [])[0];
-    if (fa && !c.proj.rows.some(r => r.kind !== 'past' && r.ym >= fa.ym && r.end != null && r.end < c.orderPoint)) return { cls: 'b-amber', text: `入荷待ち（${IP.ymLabel(fa.ym)}に${fmt(fa.qty)}台）`, rank: 1, why: fa.kind === 'ordered' ? '発注済みの入荷で、発注点まで回復します' : '発注見込み（入力）の入荷で、発注点まで回復します' };
+  if (c.trigger.now) {   // いま発注点を切っていても、入荷予定で回復するなら「入荷待ち」（そのあとまた切る時期は next に持つ）
+    const fa = (c.arrivals || [])[0], rows = c.proj.rows;
+    const at = fa && rows.find(r => r.ym === fa.ym);
+    if (fa && at && at.end != null && at.end >= c.orderPoint) {
+      const nx = rows.find(r => r.kind !== 'past' && r.ym > fa.ym && r.end != null && r.end < c.orderPoint);
+      return { cls: 'b-amber', text: `入荷待ち（${IP.ymLabel(fa.ym)}に${fmt(fa.qty)}台）`, rank: 1, next: nx ? nx.ym : null, why: (fa.kind === 'ordered' ? '発注済みの入荷で、発注点まで回復します' : '発注見込み（入力）の入荷で、発注点まで回復します') + (nx ? `。入荷後は ${IP.ymLabel(nx.ym)} に再び発注点を切る見込みです` : '') };
+    }
     return { cls: 'b-red', text: '要発注（今）', rank: 0 };
   }
   const n = monthsAhead(curYm, c.trigger.ym);
@@ -396,6 +401,7 @@ function statusOf(c, curYm) {
 }
 
 /* ---------- 表示の道具 ---------- */
+const numIn = t => { const n = parseFloat(String(t).normalize('NFKC').replace(/[,\s]/g, '')); return isFinite(n) ? n : NaN; };
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmt = n => n == null ? '—' : Math.round(n).toLocaleString('ja-JP');
 const fmt1 = n => n == null ? '—' : (Math.round(n * 100) / 100).toLocaleString('ja-JP', { maximumFractionDigits: 2 });
@@ -487,7 +493,7 @@ function vOverview(view) {
       <td class="num">${fmt(c.avg)}</td>
       <td class="num">${fmt(c.orderPoint)}</td>
       <td>${arrTxt(c)}</td>
-      <td><span class="badge ${c.status.cls}" title="${esc(c.status.why || '')}">${esc(c.status.text)}</span>${c.p.moq ? `<div class="muted" style="font-size:12px">発注の最小：${fmt(c.p.moq)}${esc(c.p.moqNote ? '（' + c.p.moqNote + '）' : '')}</div>` : (c.p.moqNote ? `<div class="muted" style="font-size:12px">${esc(c.p.moqNote)}</div>` : '')}${c.p.containerQty ? `<div class="muted" style="font-size:12px">40FT ${fmt(c.p.containerQty)}台${c.p.ft20Qty ? '／20FT ' + fmt(c.p.ft20Qty) + '台' : ''}</div>` : ''}${c.p.mixNote ? `<div class="muted" style="font-size:12px">${esc(c.p.mixNote)}</div>` : ''}</td></tr>`).join('');
+      <td><span class="badge ${c.status.cls}" title="${esc(c.status.why || '')}">${esc(c.status.text)}</span>${c.status.next ? `<div class="muted" style="font-size:12px">入荷後は ${IP.ymLabel(c.status.next)} に発注点を切る</div>` : ''}${pairLine(c)}${c.p.moq ? `<div class="muted" style="font-size:12px">発注の最小：${fmt(c.p.moq)}${esc(c.p.moqNote ? '（' + c.p.moqNote + '）' : '')}</div>` : (c.p.moqNote ? `<div class="muted" style="font-size:12px">${esc(c.p.moqNote)}</div>` : '')}${c.p.containerQty ? `<div class="muted" style="font-size:12px">40FT ${fmt(c.p.containerQty)}台${c.p.ft20Qty ? '／20FT ' + fmt(c.p.ft20Qty) + '台' : ''}</div>` : ''}${c.p.mixNote ? `<div class="muted" style="font-size:12px">${esc(c.p.mixNote)}</div>` : ''}</td></tr>`).join('');
   view.innerHTML = (warns.length ? `<div class="warn">${warns.map(esc).join('<br>')}</div>` : '') +
     `<div class="card"><h2>いつ発注するか（要発注の製品が上）</h2><div class="scroll"><table>
       <thead><tr><th>製品</th><th class="num">現在庫（SMILE）</th><th class="num">月販（直近6か月）</th><th class="num">発注点</th><th>入荷予定（月・数量）</th><th>判定</th></tr></thead>
@@ -495,6 +501,37 @@ function vOverview(view) {
       <p class="note">入荷予定は、<b>発注済み</b>（SMILEの発注の納期の月）と、<b>見込み</b>（「在庫推移」の表の入荷に自分で入れた数）の2種類です。判定は、「在庫推移」の表の月末在庫が発注点を切る月で見ます。いま切っていても、入荷予定でそのあと発注点まで回復する場合は「入荷待ち」です。発注点は設定の固定値、なければ月販×3か月。予測は設定の月別の計画、なければ直近6か月の月販。現在庫は SMILE の数です。</p></div>`;
 }
 
+function pairLine(c) {
+  const m = c.p.pair && CALC.products.find(x => x.p.key === c.p.pair);
+  if (!m) return '';
+  const hot = x => x.status.rank <= 1;
+  return `<div style="font-size:12px;margin-top:2px"><span class="badge ${hot(c) || hot(m) ? 'b-amber' : 'b-gray'}">${esc(m.p.name)}と一緒に発注を検討</span></div>`;
+}
+function moqCard(c) {
+  const p = c.p, f40 = p.containerQty, f20 = p.ft20Qty, parts = [];
+  if (p.moq) parts.push(`<span><b>MOQ</b> ${fmt(p.moq)}台${p.moqNote ? '（' + esc(p.moqNote) + '）' : ''}</span>`);
+  else if (p.moqNote) parts.push(`<span><b>MOQ</b> ${esc(p.moqNote)}</span>`);
+  if (f40) parts.push(`<span><b>40FT</b> ${fmt(f40)}台</span>`);
+  if (f20) parts.push(`<span><b>20FT</b> ${fmt(f20)}台</span>`);
+  if (p.mixNote) parts.push(`<span class="badge b-green">${esc(p.mixNote)}</span>`);
+  const m = p.pair && CALC.products.find(x => x.p.key === p.pair);
+  let pairH = '';
+  if (m) {
+    const pk = [p.key, m.p.key].sort().join('+'), S = Object.assign({ ft: '40', qty: null }, (STATE.split || {})[pk]);
+    const tot = S.ft === '20' ? (p.ft20Qty || m.p.ft20Qty) : (p.containerQty || m.p.containerQty);
+    const a = [c, m].sort((x, y) => (y.p.moq || 0) - (x.p.moq || 0))[0], b = a === c ? m : c;   // a＝MOQ のある側（TC）
+    const qa = S.qty == null ? Math.max(a.p.moq || 0, 0) : S.qty, qb = tot ? tot - qa : null;
+    const warn = [];
+    if (tot && qa > tot) warn.push(`${a.p.name} が${S.ft}FT（${fmt(tot)}台）を超えています`);
+    if (a.p.moq && qa < a.p.moq) warn.push(`${a.p.name} が MOQ ${fmt(a.p.moq)} に足りません`);
+    pairH = `<div style="margin-top:8px"><b>${esc(a.p.name)}と${esc(b.p.name)}を一緒に発注（混載）</b>　
+      <select class="splFt" data-pair="${esc(pk)}"><option value="40"${S.ft === '40' ? ' selected' : ''}>40FT</option><option value="20"${S.ft === '20' ? ' selected' : ''}>20FT</option></select>
+      ${tot ? `${fmt(tot)}台のうち　${esc(a.p.name)} <input class="splIn" type="text" inputmode="numeric" autocomplete="off" data-pair="${esc(pk)}" value="${qa}" style="width:80px;text-align:right"> 台 ＋ ${esc(b.p.name)} <b>${fmt(qb)}</b> 台` : '入り数が未設定です'}
+      ${warn.length ? `<div class="warn" style="margin-top:6px">${warn.map(esc).join('<br>')}</div>` : ''}</div>`;
+  }
+  if (!parts.length && !pairH) return '';
+  return `<div class="card" style="margin:8px 0"><div class="row" style="gap:16px;flex-wrap:wrap">${parts.join('')}</div>${pairH}</div>`;
+}
 function stockSection(c, solo) {
   let h = `<div class="card"><h2>${esc(c.p.name)}${solo ? '' : `<span class="muted" style="font-weight:400;font-size:12px">　品目コード：${esc((c.p.codes || []).join('、') || '未設定')}</span>`}</h2>`;
   if (!c.hasCodes) return h + '<div class="warn">この製品は品目コードが未設定です。</div></div>';
@@ -507,14 +544,16 @@ function stockSection(c, solo) {
   const inRow = (label, kind, f, show) => `<tr><th>${label}</th>${rs.map(r => {
     if (!show(r)) return `<td class="${cm(r).trim()}"></td>`;
     const set = c.pl[kind][r.ym], def = f(r);
-    return `<td class="num${cm(r)}"><input class="plIn${set == null ? ' def' : ''}" type="number" data-key="${key}" data-kind="${kind}" data-ym="${r.ym}" placeholder="${def == null ? '' : fmt(def)}" value="${set != null ? set : ''}"></td>`;
+    return `<td class="num${cm(r)}"><input class="plIn${set == null ? ' def' : ''}" type="text" inputmode="numeric" autocomplete="off" data-key="${key}" data-kind="${kind}" data-ym="${r.ym}" placeholder="${def == null ? '' : fmt(def)}" value="${set != null ? set : ''}"></td>`;
   }).join('')}</tr>`;
   h += `<div class="kpis">
     <div class="kpi"><div class="v">${fmt(c.stock.value)}</div><div class="l">現在庫（SMILE）</div></div>
     ${c.stockAdj != null ? `<div class="kpi"><div class="v">${fmt(c.stockAdj)}</div><div class="l">実棚補正後（${esc(c.tanaLast.period)}の実棚起点）</div></div>` : ''}
     <div class="kpi"><div class="v">${fmt(c.poTotal)}${c.planRcTotal ? `<span style="font-size:13px">＋入力${fmt(c.planRcTotal)}</span>` : ''}</div><div class="l">入荷予定（発注済＋入力）</div></div>
     <div class="kpi"><div class="v">${fmt(c.orderPoint)}</div><div class="l">発注点</div></div>
-    <div class="kpi"><div class="v"><span class="badge ${c.status.cls}">${esc(c.status.text)}</span></div><div class="l">判定</div></div></div>`;
+    <div class="kpi"><div class="v"><span class="badge ${c.status.cls}">${esc(c.status.text)}</span></div><div class="l">判定${c.status.next ? '（入荷後は' + IP.ymLabel(c.status.next) + 'に発注点割れ）' : ''}</div></div></div>`;
+  h += moqCard(c);
+  if ((c.stockParts || []).length > 1) h += `<p class="note" style="margin:4px 0 8px">現在庫の内訳（SMILE）：${c.stockParts.map(x => esc(x.name) + ' <b>' + fmt(x.qty) + '</b>').join('　＋　')}　＝　<b>${fmt(c.stock.value)}</b></p>`;
   const poOf = r => (r.kind === 'past' ? null : (c.poBy[r.ym] || 0) + (r.kind === 'cur' ? Object.keys(c.poBy).filter(k => +k < r.ym).reduce((s2, k) => s2 + c.poBy[k], 0) : 0));
   h += `<div class="scroll"><table><thead><tr><th class="prodTh">${esc(c.p.name)}<br><span class="sub">在庫予測</span></th>${th}</tr></thead><tbody>
     ${rowOf('売上（出荷）', r => r.kind === 'future' ? null : r.sales)}
@@ -536,8 +575,11 @@ function vStock(view) {
   if (STATE.errs.plan) h += `<div class="warn">入力の読み込みに失敗：${esc(STATE.errs.plan)}</div>`;
   view.innerHTML = h;
   const gv = document.getElementById('grpView'); if (gv) gv.onchange = () => { STATE.groupView = gv.checked; render(); };
+  view.querySelectorAll('.plIn').forEach(el => el.onfocus = () => el.select());
+  view.querySelectorAll('.splIn').forEach(el => el.onchange = () => { (STATE.split = STATE.split || {})[el.dataset.pair] = Object.assign({}, STATE.split[el.dataset.pair], { qty: Math.max(0, numIn(el.value) || 0) }); render(); });
+  view.querySelectorAll('.splFt').forEach(el => el.onchange = () => { (STATE.split = STATE.split || {})[el.dataset.pair] = Object.assign({}, STATE.split[el.dataset.pair], { ft: el.value }); render(); });
   view.querySelectorAll('.plIn').forEach(el => el.onchange = async () => {
-    const pc = CALC.products.find(x => x.p.key === el.dataset.key), v = parseFloat(el.value);
+    const pc = CALC.products.find(x => x.p.key === el.dataset.key), raw = String(el.value).trim(), v = raw === '' ? NaN : numIn(raw);
     try { await savePlan(pc, el.dataset.kind, +el.dataset.ym, isFinite(v) ? v : null); } catch (x) { alert(x.message); return; }
     compute(); render();
   });
@@ -570,7 +612,8 @@ function vCost(view) {
       <tr class="cur"><td><b>合計</b></td><td></td><td></td><td class="num"><b>${fmt(IP.freightTotal(CALC.freight, CALC.fx.rate))}</b></td></tr></tbody></table></div>`;
   }
   view.innerHTML = h;
-  view.querySelectorAll('.ordIn').forEach(el => el.onchange = () => { STATE.ordQty = STATE.ordQty || {}; (STATE.ordQty[el.dataset.key] = STATE.ordQty[el.dataset.key] || {})[el.dataset.id] = Math.max(0, Number(el.value) || 0); setTimeout(render, 0); });
+  view.querySelectorAll('.ordIn').forEach(el => el.onchange = () => { STATE.ordQty = STATE.ordQty || {}; (STATE.ordQty[el.dataset.key] = STATE.ordQty[el.dataset.key] || {})[el.dataset.id] = Math.max(0, numIn(el.value) || 0); setTimeout(render, 0); });
+  view.querySelectorAll('.ordIn').forEach(el => el.onfocus = () => el.select());
 }
 
 
@@ -588,7 +631,7 @@ function orderBuilder(c) {
   const trs = rows.map(r => {
     const n = num(r.id, r.def), amt = r.unit != null ? r.unit * n : null; if (amt) totU += amt;
     return `<tr><td>${esc(r.name)}${r.part ? ' <span class="muted" style="font-size:11px">部品（在庫管理なし）</span>' : ''}</td><td class="num">${r.unit == null ? '—' : fmt1(r.unit)}</td>
-      <td class="num"><input class="ordIn" type="number" min="0" data-key="${esc(p.key)}" data-id="${esc(r.id)}" value="${n}" style="width:90px;text-align:right"></td>
+      <td class="num"><input class="ordIn" type="text" inputmode="numeric" autocomplete="off" data-key="${esc(p.key)}" data-id="${esc(r.id)}" value="${n}" style="width:90px;text-align:right"></td>
       <td class="num">${amt == null ? '—' : fmt1(amt)}</td><td class="num">${amt == null ? '—' : fmt(amt * rate)}</td></tr>`;
   }).join('');
   const bodyN = num('main', rows[0].def), f40 = p.containerQty, f20 = p.ft20Qty;
@@ -786,8 +829,8 @@ function loadDemo() {
       tjm: { customer: '架空商会', baseRate: 140, payRate: 150, freightUsd: 500, items: [{ label: '架空カート本体', base: 7000, qty: 100 }, { label: '架空キャスター', note: '２個で１セット', base: 2000, qty: 50 }] },
       statusSupplier: '架空', fx: { rate: 150, updated: '架空' }, freight: { items: [{ label: '海上運賃', usd: 800 }, { label: '通関・陸送など', jpy: 120000 }] },
       products: [
-        { key: 'a', name: 'サンプルカートA', group: 'サンプルカート', supplier: '架空商事', currency: 'USD', codes: ['DEMO-A'], containerQty: 1500, moq: 1500, orderPoint: 600, minPrice: 6000, freight: true, costVersions: [{ label: '2024年版', fob: 28, rate: 140, freightPerUnit: 150 }, { label: '2025年版', fob: 29.5, rate: 150, freightPerUnit: 150 }, { label: '2026年版', fob: 30, rate: 150, freightPerUnit: 160 }] },
-        { key: 'b', name: 'サンプルカートB', group: 'サンプルカート', supplier: '架空商事', currency: 'USD', codes: ['DEMO-B'], containerQty: 1200, moq: 1200, orderPointMonths: 3, minPrice: 7000, freight: true, costVersions: [{ label: '2025年版', fob: 33, rate: 150, freightPerUnit: 160 }] },
+        { key: 'a', name: 'サンプルカートA', group: 'サンプルカート', pair: 'b', supplier: '架空商事', currency: 'USD', codes: ['DEMO-A'], containerQty: 1500, moq: 1500, orderPoint: 600, minPrice: 6000, freight: true, costVersions: [{ label: '2024年版', fob: 28, rate: 140, freightPerUnit: 150 }, { label: '2025年版', fob: 29.5, rate: 150, freightPerUnit: 150 }, { label: '2026年版', fob: 30, rate: 150, freightPerUnit: 160 }] },
+        { key: 'b', name: 'サンプルカートB', group: 'サンプルカート', pair: 'a', supplier: '架空商事', currency: 'USD', codes: ['DEMO-B'], containerQty: 1200, moq: 1200, orderPointMonths: 3, minPrice: 7000, freight: true, costVersions: [{ label: '2025年版', fob: 33, rate: 150, freightPerUnit: 160 }] },
         { key: 'l', name: 'サンプルレベラー', group: 'サンプルレベラー', supplier: '架空工業', currency: 'USD', codes: ['DEMO-L'], containerQty: 120, moq: 100, costVersions: [{ label: '2025年版', fob: 800, rate: 150 }] },
         { key: 's', name: 'レベラー用スプリング', group: 'サンプルレベラー', consume: [{ codes: ['DEMO-L'], ratio: 1, label: '本体' }], supplier: '架空工業', currency: 'USD', codes: ['DEMO-S'], costVersions: [{ label: '2025年版', fob: 60, rate: 150 }] },
         { key: 'x', name: '品目コード未設定の例', group: 'サンプルカート', supplier: '架空商事', currency: 'USD', codes: [], costVersions: [] }
