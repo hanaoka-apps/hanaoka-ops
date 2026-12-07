@@ -1545,8 +1545,9 @@ function renderItem(){
   const box=$('tanaItem');
   if(!CUR){ box.className='item'; box.textContent='品目がまだありません'; $('tanaSum').textContent='—'; return; }
   const inMaster = !!(window.ITEM_HISTORY && window.ITEM_HISTORY.item_names && window.ITEM_HISTORY.item_names[CUR.code]);
+  const isDm=isDummyItem(CUR.code);
   box.className='item ok';
-  box.innerHTML = `<div class="c">${esc(CUR.code)}</div><div class="n">${esc(CUR.name||'')}</div>` + (CUR.orphan?`<div class="orph">⚠ 構成なし品目（単独）</div>`:'') + ((fw=>fw?`<div class="orph" style="background:#dbeafe;color:#1e40af;border-color:#2563eb">→ 基準倉庫「${esc((whByCode(fw)||{}).name||fw)}」に登録されます</div>`:'')(forcedWh(CUR.code, $('tanaWh').value))) + (inMaster?'':`<div class="w">⚠ FUJINの品目マスタに無いコードです（Excel管理の部品なら、ここでは登録しない）</div>`);
+  box.innerHTML = `<div class="c">${esc(CUR.code)}</div><div class="n">${esc(CUR.name||'')}</div>` + (isDm?`<div class="orph" style="background:#f3e8ff;color:#6b21a8;border-color:#9333ea;border-style:dashed">🚫 ダミー品目のため登録できません <span title="${esc(DUMMY_MSG)}" style="cursor:help">ⓘ</span><br><span style="font-weight:400;font-size:11.5px">構成をまとめるための品目で、在庫を持ちません。下の部品のコードで登録してください。</span></div>`:'') + (CUR.orphan?`<div class="orph">⚠ 構成なし品目（単独）</div>`:'') + ((fw=>fw?`<div class="orph" style="background:#dbeafe;color:#1e40af;border-color:#2563eb">→ 基準倉庫「${esc((whByCode(fw)||{}).name||fw)}」に登録されます</div>`:'')(forcedWh(CUR.code, $('tanaWh').value))) + (inMaster?'':`<div class="w">⚠ FUJINの品目マスタに無いコードです（Excel管理の部品なら、ここでは登録しない）</div>`);
   const ni=nodeInfo(CUR.code); const un=(ni&&ni.pm&&ni.pm.un)||''; const sel=$('tanaWh').value;
   const ents = MINE.filter(x=>x.code===CUR.code);
   const whs = new Map(); // 倉庫 -> {name, total, n, book}
@@ -1637,10 +1638,18 @@ function tanaTreeSetup(){
   }
 }
 frame.addEventListener('load', ()=>{ [300, 800, 1500, 3000, 5000].forEach(ms=>setTimeout(tanaTreeSetup, ms)); });
+// ダミー品目（品目マスタの品目区分＝ダミー品）は在庫を持たないので棚卸に登録させない（2026-12-07 雅さん依頼）
+const DUMMY_MSG='ダミー品目のため登録できません。ダミー品目は構成をまとめるための品目で、それ自体は作らず在庫も持ちません。数えた物は、下にぶら下がる部品のコードで登録してください。';
+function isDummyItem(code){
+  const ni=nodeInfo(code); if(ni) return !!ni.dm;
+  try{ const im=ITEM_MASTER&&ITEM_MASTER.get(code); return !!(im&&im._kind==='ダミー品'); }catch(_){ return false; }
+}
 async function register(qty, type){
   if(!PERIOD){ toast('受付中の棚卸期間がありません', true); return; }
   const selWh=$('tanaWh').value; if(!selWh){ toast('倉庫を選んでください', true); $('tanaWh').focus(); return; }
   if(!CUR){ toast('品目を読み取ってください', true); q.focus(); return; }
+  if(!nodeInfo(CUR.code)){ try{ await loadItemMaster(); }catch(_){} }
+  if(isDummyItem(CUR.code)){ toast('登録できません：'+CUR.code+' は'+DUMMY_MSG, true); renderItem(); return; }
   const fw = forcedWh(CUR.code, selWh); const wh = fw || selWh;
   if(!isFinite(qty)){ toast('数量を入れてください', true); $('tanaQty').focus(); return; }
   if(qty<0){ const cs=curSum(wh); const after=(cs?cs.total:0)+qty; if(!confirm(`${CUR.code} を ${qty}（減らす訂正）で登録します。登録後の合計は ${after} です。`)) return; if(after<0){ toast('合計がマイナスになるため登録できません', true); return; } type='adjust'; }
@@ -1857,8 +1866,8 @@ async function loadItemMaster(){
   if(txt.includes('\uFFFD')){ try{ txt=new TextDecoder('shift_jis').decode(buf); }catch(_){} }
   const rows=parseCsv(txt.replace(/^\uFEFF/,'')), h=rows[0].map(x=>x.trim());
   const idx={}; for(const c of SMILE_COLS){ const k=(c==='品目')?'品目名':c; idx[c]=h.indexOf(k); }
-  const m=new Map(); const ic=h.indexOf('品目ｺｰﾄﾞ');
-  for(let i=1;i<rows.length;i++){ const x=rows[i], code=(x[ic]||'').trim(); if(!code) continue; const o={}; for(const c of SMILE_COLS) if(idx[c]>=0) o[c]=(x[idx[c]]||'').trim(); m.set(code,o); }
+  const m=new Map(); const ic=h.indexOf('品目ｺｰﾄﾞ'), ik=h.indexOf('品目区分名');
+  for(let i=1;i<rows.length;i++){ const x=rows[i], code=(x[ic]||'').trim(); if(!code) continue; const o={}; for(const c of SMILE_COLS) if(idx[c]>=0) o[c]=(x[idx[c]]||'').trim(); if(ik>=0) o._kind=(x[ik]||'').trim(); m.set(code,o); }
   ITEM_MASTER=m; return m;
 }
 async function exportSmile(whList){
