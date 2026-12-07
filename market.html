@@ -16,6 +16,9 @@
     先物は参考値：（公表レート＋スワップ）×（1＋掛値）を小数第2位で四捨五入。スワップは下書きを作るときに金利差から計算してリストに入る
   ・資材価格：グラフは目盛り1本。「期間の初め＝100」にそろえて動きを比べる（「2020年平均＝100」に切り替えられる）。
     自社の仕入単価・交渉リストは、ならしの期間のあと担当者だけのタブにする（ここには入れていない）
+  ・社内為替レートの確定：RPA専用機が月の最初の営業日に SharedMasters/_exchange_rate/draft_YYYY-MM.json（下書き）を置く。
+    リストに書ける人（確定する人）にだけ「確定待ちの下書き」の枠を出し、「確定」でその人の権限でリストに「確定」の行を足す（Sites.ReadWrite.All）。
+    社内レートはページでも計算し直し、合わなければ確定できない。試すときは ?list=社内為替レート_テスト（テスト用のリスト）・?draft=YYYY-MM
   ・★?demo=1 を付けると、架空の数値で試せる（サインイン不要）
 -->
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.10.0/lib/msal-browser.min.js" crossorigin="anonymous"></script>
@@ -85,6 +88,17 @@
   .state { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow); padding: 40px 20px; text-align: center; color: var(--text-sub); font-weight: 600; }
   .state.error { color: var(--red); text-align: left; }
   .demo-banner { background: var(--amber-soft); color: var(--text-main); border-radius: 10px; padding: 10px 14px; font-size: 12.5px; font-weight: 700; margin-bottom: 16px; }
+  /* 確定待ちの下書き（確定できる人にだけ出す） */
+  .confirm { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 18px; overflow: hidden; border-top: 4px solid #f2a600; }
+  .confirm-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 14px 20px 4px; }
+  .confirm-head h2 { font-size: 15px; font-weight: 800; margin: 0; }
+  .confirm-head span { font-size: 12.5px; color: var(--text-sub); font-weight: 600; font-feature-settings: "tnum"; }
+  .confirm-lead { font-size: 12.5px; color: var(--text-sub); line-height: 1.7; margin: 0; padding: 0 20px 10px; }
+  .confirm td.ok { color: #008a17; font-weight: 700; }
+  .confirm td.ng { color: var(--red); font-weight: 800; }
+  .confirm-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 20px 16px; border-top: 1px solid var(--border); }
+  .confirm-actions .msg { font-size: 12.5px; font-weight: 700; color: var(--text-sub); }
+  .confirm-actions .msg.error { color: var(--red); }
   [hidden] { display: none !important; }
   .quick { display: inline-flex; gap: 4px; }
   .quick button { border: 1px solid var(--border-strong); background: var(--card-bg); color: var(--text-main); border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 700; cursor: pointer; }
@@ -266,6 +280,16 @@
       </section>
 
       <section id="curView">
+      <!-- 確定待ちの下書き：RPA専用機が SharedMasters/_exchange_rate/draft_YYYY-MM.json に置いたもの。リストに書ける人（確定する人）にだけ出す -->
+      <section class="confirm" id="confirmBox" hidden>
+        <div class="confirm-head"><h2 id="cfTitle">確定待ちの下書き</h2><span id="cfAsOf"></span></div>
+        <p class="confirm-lead" id="cfLead"></p>
+        <div class="table-wrap"><table id="cfTable"></table></div>
+        <div class="confirm-actions">
+          <button type="button" class="signin-btn" id="cfBtn">この内容で確定する</button>
+          <span class="msg" id="cfMsg"></span>
+        </div>
+      </section>
       <div id="stateBox" class="state">読み込み中…</div>
 
       <div id="rateView" hidden>
@@ -396,6 +420,7 @@ function forward(row, side, m) {
 /* ---------- リストの行 → 表示用 ---------- */
 function toRow(f) {
   return {
+    title: String(f.Title || '').trim(),
     month: String(f.TargetMonth || '').trim(),
     currency: String(f.Currency || '').trim(),
     status: f.Status,
@@ -539,8 +564,8 @@ async function loadFromSharePoint() {
   try {
     const site = { id: await getSiteId() };
     const lists = await graph(`/sites/${site.id}/lists?$select=id,displayName&$top=500`);
-    const list = (lists.value || []).find(l => l.displayName === CFG.listName);
-    if (!list) { showState(`SharePoint のリスト「${CFG.listName}」が見つかりません（まだ作られていないか、見る権限がありません）。`, true); return; }
+    const list = (lists.value || []).find(l => l.displayName === listName());
+    if (!list) { showState(`SharePoint のリスト「${listName()}」が見つかりません（まだ作られていないか、見る権限がありません）。`, true); return; }
     const rows = [];
     let next = `/sites/${site.id}/lists/${list.id}/items?$expand=fields&$top=500`;
     while (next) {
@@ -548,8 +573,11 @@ async function loadFromSharePoint() {
       for (const it of d.value || []) rows.push(toRow(it.fields || {}));
       next = d['@odata.nextLink'] || null;
     }
+    LIST = { siteId: site.id, listId: list.id };
+    RAW = rows;
     index(rows);
     showRates();
+    checkDraft();   // 確定待ちの下書き（確定できる人にだけ出す。失敗しても今月の表はそのまま）
   } catch (e) {
     console.error(e);
     showState(e.status === 403 ? 'SharePoint のリストを見る権限がありません。総務にお問い合わせください。' : '読み込みに失敗しました。時間をおいて開き直してください。（' + (e.message || e) + '）', true);
@@ -557,6 +585,232 @@ async function loadFromSharePoint() {
 }
 
 /* ---------- 架空の数値（?demo=1） ---------- */
+/* ---------- 確定待ちの下書き（確定する人だけ） ----------
+   ・下書き：SharedMasters の _exchange_rate/draft_YYYY-MM.json（RPA専用機が月の最初の営業日に書く）。見るのは今月の分（?draft=YYYY-MM で別の月）
+   ・出すのは「リストに行を足して直せる人」だけ（SharePoint の EffectiveBasePermissions で確かめる。確かめられなければ出さない）
+   ・確定＝その人の権限で、リストに「確定」の行を通貨ごとに足す（Sites.ReadWrite.All）。押す直前に読み直し、もう確定の行がある通貨は飛ばす（二重に入らない）
+   ・ページの中で社内レート（公表×（1＋掛値）を小数第2位で四捨五入）を計算し直し、下書きと合わない通貨があれば確定できない
+   ・試すとき：?list=社内為替レート_テスト（設定の listName の後ろに _ が付く名前だけ）で、テスト用のリストを読み書きする */
+let LIST = null, RAW = [], DRAFT = null;
+const WRITE_SCOPES = ['Sites.ReadWrite.All'];
+function listName() {
+  const q = new URLSearchParams(location.search).get('list');
+  return q && q.startsWith(CFG.listName + '_') ? q : CFG.listName;
+}
+function thisMonthJst() {
+  const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
+  return `${p.find(x => x.type === 'year').value}-${p.find(x => x.type === 'month').value}`;
+}
+function draftMonth() {
+  const q = new URLSearchParams(location.search).get('draft');
+  if (/^\d{4}-\d{2}$/.test(q || '')) return q;
+  return DEMO ? '2027-01' : thisMonthJst();
+}
+function confirmedTitles(rows) { return new Set(rows.filter(r => r.status === '確定').map(r => r.title || `${r.month}_${r.currency}`)); }
+
+async function sharedDriveId() {
+  const sid = await getSiteId();
+  const drives = (await graph(`/sites/${sid}/drives?$select=id,name,webUrl&$top=100`)).value || [];
+  const lib = CFG.historyLibrary || 'SharedMasters';
+  const d = drives.find(x => x.name === lib) || drives.find(x => new RegExp(lib, 'i').test(x.webUrl || ''));
+  if (!d) throw Object.assign(new Error('ライブラリ ' + lib + ' が見つかりません'), { status: 404 });
+  return d.id;
+}
+
+/* 確定できる人か（リストに行を足せて、直せる人）。SharePoint の権限をそのまま見る */
+async function canConfirm() {
+  if (DEMO) return true;
+  try {
+    const m = String(CFG.sitePath).match(/^([^:]+):(\/[^:]+):?$/);
+    if (!m || !LIST) return false;
+    const host = m[1], path = m[2];
+    const tok = await msalInstance.acquireTokenSilent({ scopes: [`https://${host}/AllSites.Write`], account });
+    const res = await fetch(`https://${host}${path}/_api/web/lists(guid'${LIST.listId}')/EffectiveBasePermissions`,
+      { headers: { Authorization: 'Bearer ' + tok.accessToken, Accept: 'application/json;odata=nometadata' } });
+    if (!res.ok) return false;
+    const p = await res.json();
+    const low = Number(p.Low ?? (p.EffectiveBasePermissions || {}).Low);
+    return (low & 0x2) !== 0 && (low & 0x4) !== 0;   // AddListItems・EditListItems
+  } catch (e) { console.warn('確定できる人かを確かめられませんでした（下書きは出しません）', e); return false; }
+}
+
+async function readDraft(month) {
+  if (DEMO) return demoDraft(month);
+  const did = await sharedDriveId();
+  const tok = await msalInstance.acquireTokenSilent({ scopes: SCOPES, account });
+  const path = `_exchange_rate/draft_${month}.json`.split('/').map(encodeURIComponent).join('/');
+  const res = await fetch(`https://graph.microsoft.com/v1.0/drives/${did}/root:/${path}:/content`, { headers: { Authorization: 'Bearer ' + tok.accessToken } });
+  if (res.status === 404) return null;
+  if (!res.ok) throw Object.assign(new Error('Graph ' + res.status), { status: res.status });
+  return res.json();
+}
+
+/* 下書きを確かめる：形・月・通貨・単位、社内レートの計算し直し、もう確定済みの通貨 */
+function checkDraftData(d, month, done) {
+  const problems = [];
+  if (!d || d.kind !== 'exchange_rate_draft') problems.push('下書きのファイルの形が違います');
+  else if (d.targetMonth !== month) problems.push(`下書きの対象月（${d.targetMonth}）が ${month} ではありません`);
+  if (problems.length) return { problems, rows: [] };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d.validFrom || '') || !/^\d{4}-\d{2}-\d{2}$/.test(d.validTo || '')) problems.push('適用期間がありません');
+  const mkE = Number(d.markupExport), mkI = Number(d.markupImport);
+  if (!isFinite(mkE) || !isFinite(mkI)) problems.push('掛値がありません');
+  const known = new Map(CFG.currencies.map(c => [c.code, c]));
+  const rows = [];
+  for (const r of Array.isArray(d.rates) ? d.rates : []) {
+    const c = String(r.currency || '');
+    if (!known.has(c)) { problems.push(`設定にない通貨です: ${c}`); continue; }
+    const pubTTB = Number(r.pubTTB), pubTTS = Number(r.pubTTS), exp = Number(r.exportRate), imp = Number(r.importRate);
+    if (![pubTTB, pubTTS, exp, imp].every(v => isFinite(v) && v > 0)) { problems.push(`${c} の数値がそろっていません`); continue; }
+    if (Number(r.unit || 1) !== 1) { problems.push(`${c} は ${r.unit} 通貨あたりの値です（この画面は 1 通貨あたりだけ確定できます）`); continue; }
+    rows.push({
+      code: c, name: known.get(c).name, r, pubTTB, pubTTS, exp, imp,
+      expOk: round2(pubTTB * (1 + mkE)) === exp, impOk: round2(pubTTS * (1 + mkI)) === imp,
+      already: done.has(`${month}_${c}`),
+    });
+  }
+  if (!rows.length && !problems.length) problems.push('下書きに通貨がありません');
+  return { problems, rows };
+}
+
+async function checkDraft() {
+  $('confirmBox').hidden = true;
+  DRAFT = null;
+  try {
+    const month = draftMonth();
+    const done = confirmedTitles(RAW);
+    if (CFG.currencies.every(c => done.has(`${month}_${c.code}`))) return;   // その月はもう全部確定している
+    if (!await canConfirm()) return;
+    const d = await readDraft(month);
+    if (!d) return;
+    DRAFT = { month, d, ...checkDraftData(d, month, done) };
+    renderConfirm();
+  } catch (e) {
+    console.error(e);
+    DRAFT = { month: draftMonth(), d: null, rows: [], problems: ['下書きを読めませんでした（' + (e.message || e) + '）'] };
+    renderConfirm();
+  }
+}
+
+function renderConfirm() {
+  const { month, d, rows, problems } = DRAFT;
+  $('cfTitle').textContent = `${ymLabel(month)}の社内レート（確定待ちの下書き）`;
+  $('cfAsOf').textContent = d && d.rateAsOf ? `公表レート ${asOfText(d.rateAsOf)}` : '';
+  $('cfLead').textContent = `銀行の公表レートから RPA専用機が計算した下書きです。値を確かめて「確定」を押すと、リスト「${listName()}」に入り、全員の画面に出ます。`
+    + '確定した行は書き換えません（直すときは、リストで元の行を「取消」にしてから新しい行を作ります）。この枠は確定できる人にだけ出ています。';
+  const pe = d ? pctText(Number(d.markupExport)) : '', pi = d ? pctText(Number(d.markupImport)) : '';
+  let h = `<thead><tr><th>通貨</th><th>公表TTB</th><th>輸出（掛値${esc(pe)}）</th><th>公表TTS</th><th>輸入（掛値${esc(pi)}）</th>`
+    + '<th>確かめ</th><th class="fwd">スワップ 1／2／3ヶ月</th></tr></thead><tbody>';
+  for (const x of rows) {
+    const sw = x.r.swaps || {};
+    const swText = [1, 2, 3].map(m => sw[m] == null ? '–' : fmt(Number(sw[m]))).join('／');
+    const chk = x.already ? '<td>確定済み（飛ばす）</td>'
+      : x.expOk && x.impOk ? '<td class="ok">✓ 合っています</td>'
+      : `<td class="ng">⚠ ${x.expOk ? '' : '輸出'}${!x.expOk && !x.impOk ? '・' : ''}${x.impOk ? '' : '輸入'}の計算が合いません</td>`;
+    h += `<tr><td class="cur">${esc(x.name)}<small>${esc(x.code)}</small></td><td class="pub">${fmt(x.pubTTB)}</td><td class="main">${fmt(x.exp)}</td>`
+      + `<td class="pub">${fmt(x.pubTTS)}</td><td class="main">${fmt(x.imp)}</td>${chk}<td class="fwd">${swText}</td></tr>`;
+  }
+  $('cfTable').innerHTML = h + '</tbody>';
+  const todo = rows.filter(x => !x.already);
+  const bad = todo.filter(x => !x.expOk || !x.impOk);
+  const msgs = problems.slice();
+  if (bad.length) msgs.push('計算が合わない通貨があるため確定できません。総務の担当者（福田）に知らせてください');
+  if (!todo.length && !msgs.length) msgs.push('この月はもう確定しています');
+  $('cfBtn').disabled = !!msgs.length || !todo.length;
+  $('cfBtn').hidden = !todo.length;
+  setCfMsg(msgs.join('。'), msgs.length ? 'error' : '');
+  $('confirmBox').hidden = false;
+}
+function setCfMsg(text, cls) { const m = $('cfMsg'); m.textContent = text; m.className = 'msg' + (cls ? ' ' + cls : ''); }
+
+/* 書き込み用のトークン（確定を押したときだけ取る） */
+async function writeToken() {
+  try { return (await msalInstance.acquireTokenSilent({ scopes: WRITE_SCOPES, account })).accessToken; }
+  catch (e) {
+    if (HanaokaAuth.useRedirect()) { await msalInstance.acquireTokenRedirect({ scopes: WRITE_SCOPES, account, redirectStartPage: location.href }); return new Promise(() => {}); }
+    return (await msalInstance.acquireTokenPopup({ scopes: WRITE_SCOPES, account })).accessToken;
+  }
+}
+
+/* リストの行（確定）。日付だけの列は昼の12時で送る（どの時間帯で読んでも同じ日になるように） */
+function listFields(d, x, month) {
+  const f = {
+    Title: `${month}_${x.code}`, TargetMonth: month, Currency: x.code,
+    ValidFrom: `${d.validFrom}T12:00:00+09:00`, ValidTo: `${d.validTo}T12:00:00+09:00`,
+    PubTTB: x.pubTTB, PubTTS: x.pubTTS, ExportRate: x.exp, ImportRate: x.imp,
+    MarkupExport: Number(d.markupExport), MarkupImport: Number(d.markupImport),
+    Source: String(d.source || ''), Status: '確定',
+    ConfirmedBy: String((account && (account.name || account.username)) || ''), ConfirmedAt: new Date().toISOString(),
+  };
+  if (d.rateAsOf) f.RateAsOf = d.rateAsOf;
+  const sw = x.r.swaps || {};
+  for (const m of [1, 2, 3]) if (sw[m] != null && isFinite(Number(sw[m]))) { f[`Swap${m}mExp`] = Number(sw[m]); f[`Swap${m}mImp`] = Number(sw[m]); }
+  if (/^\d{4}-\d{2}$/.test(String(x.r.swapAsOf || ''))) f.SwapAsOf = x.r.swapAsOf;
+  return f;
+}
+
+async function readListRows() {
+  const rows = [];
+  let next = `/sites/${LIST.siteId}/lists/${LIST.listId}/items?$expand=fields&$top=500`;
+  while (next) { const d = await graph(next); for (const it of d.value || []) rows.push(toRow(it.fields || {})); next = d['@odata.nextLink'] || null; }
+  return rows;
+}
+
+async function doConfirm() {
+  if (!DRAFT) return;
+  const { month, d } = DRAFT;
+  const todo = DRAFT.rows.filter(x => !x.already);
+  if (!todo.length) return;
+  if (!window.confirm(`${ymLabel(month)}の社内レート（${todo.map(x => x.code).join('・')}）を確定します。\n確定すると全員の画面に出て、行は書き換えません。よろしいですか？`)) return;
+  const btn = $('cfBtn');
+  btn.disabled = true;
+  setCfMsg('確定しています…');
+  const wrote = [];
+  try {
+    if (DEMO) {
+      for (const x of todo) { RAW.push(toRow(listFields(d, x, month))); wrote.push(x.code); }
+    } else {
+      const tok = await writeToken();
+      // 押す直前に読み直す（ほかの人が先に確定していたら、その通貨は飛ばす）
+      const done = confirmedTitles(await readListRows());
+      for (const x of todo) {
+        if (done.has(`${month}_${x.code}`)) continue;
+        const res = await fetch(`https://graph.microsoft.com/v1.0/sites/${LIST.siteId}/lists/${LIST.listId}/items`, {
+          method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fields: listFields(d, x, month) }),
+        });
+        if (!res.ok) {
+          let detail = ''; try { detail = ((await res.json()).error || {}).message || ''; } catch (_) {}
+          throw Object.assign(new Error(`${x.code} を書けませんでした（${res.status}${detail ? '：' + detail : ''}）`), { status: res.status });
+        }
+        wrote.push(x.code);
+      }
+    }
+  } catch (e) {
+    console.error(e);
+    const head = wrote.length ? `${wrote.join('・')} は確定しました。` : '';
+    setCfMsg(head + (e.status === 403 ? 'リストに書く権限がありません。' : (e.message || String(e))) + ' もう一度押すと、残りの通貨だけを確定します。', 'error');
+    btn.disabled = false;
+    if (!DEMO && wrote.length) { RAW = await readListRows().catch(() => RAW); DRAFT.rows.forEach(x => { if (wrote.includes(x.code)) x.already = true; }); }
+    return;
+  }
+  // 確定のあと：表を読み直す（下書きの枠は、全部確定していれば消える）
+  if (DEMO) { index(RAW); showRates(); checkDraft(); }
+  else await loadFromSharePoint();
+}
+
+/* 架空の下書き（?demo=1） */
+function demoDraft(month) {
+  const mk = (currency, ttb, tts, swaps) => ({ currency, unit: 1, pubTTB: ttb, pubTTS: tts, exportRate: round2(ttb * 0.99), importRate: round2(tts * 1.01),
+    swaps: { 1: swaps[0], 2: swaps[1], 3: swaps[2] }, swapAsOf: '2026-12' });
+  const [y, m] = month.split('-').map(Number);
+  const last = new Date(y, m, 0).getDate();
+  return {
+    kind: 'exchange_rate_draft', version: 1, targetMonth: month, validFrom: `${month}-01`, validTo: `${month}-${String(last).padStart(2, '0')}`,
+    rateAsOf: `${month}-04T11:00:00+09:00`, source: '架空の数値', markupExport: -0.01, markupImport: 0.01, createdAt: `${month}-04T11:30:05+09:00`,
+    rates: [mk('USD', 152.10, 154.10, [-0.45, -0.85, -1.25]), mk('EUR', 160.30, 163.30, [-0.30, -0.60, -0.90]), mk('SGD', 111.00, 113.00, [-0.10, -0.20, -0.25])],
+  };
+}
+
 function demoRows() {
   const mk = (month, cur, ttb, tts, swaps, asof) => ({
     TargetMonth: month, Currency: cur, Status: '確定', PubTTB: ttb, PubTTS: tts,
@@ -810,13 +1064,14 @@ function setup() {
       render(e.target.value);
       const u = new URL(location.href); u.searchParams.set('month', e.target.value); history.replaceState(null, '', u);
     });
+    $('cfBtn').addEventListener('click', doConfirm);
     if (new URLSearchParams(location.search).get('tab') === 'hist') showTab('hist');
     return true;
   })());
 }
 async function ensure() {
   if (!await setup() || loaded) return;
-  if (DEMO) { loaded = true; index(demoRows()); showRates(); return; }
+  if (DEMO) { loaded = true; RAW = demoRows(); index(RAW); showRates(); checkDraft(); return; }
   if (!account) { showState('サインインすると表示されます。'); return; }
   loaded = true;
   loadFromSharePoint();
