@@ -760,10 +760,10 @@ for dname in TARGETS_DIRS:
 
 print()
 print(f"=== 完了: 認証付き{count_auth}本 / プレーン{count_plain}本 / ディレクトリ{count_dirs}個 ===")
-print(f"次のステップ: {OUT} の中身を GitHub の hanaoka-apps/hanaoka-ops にアップロード")
+print(f"次のステップ: {OUT} の中身を、ブランチ → PR で hanaoka-apps/hanaoka-ops に入れる（main に直接入れない）")
 print(f"")
 print(f"📌 Azure AD リダイレクトURI登録（1本だけ）:")
-print(f"    https://hanaoka-apps.github.io/hanaoka-ops/FUJIN.html")
+print(f"    https://apps.hanaoka-corp.co.jp/fujin/FUJIN.html")
 print(f"")
 print(f"📌 アクセスURL:")
-print(f"    https://hanaoka-apps.github.io/hanaoka-ops/FUJIN.html")
+print(f"    https://apps.hanaoka-corp.co.jp/fujin/FUJIN.html")
