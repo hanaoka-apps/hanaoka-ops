@@ -246,11 +246,12 @@ def _read_stock(path):
     except Exception:
         content = None
     if content is None:
+        # 2026-12-07: RPA の全件出力は Shift-JIS(cp932)。UTF-8 で読めなければ cp932 で読む
+        raw = path.read_bytes()
         try:
-            with open(path, encoding="utf-8-sig", errors="replace") as f:
-                content = f.read()
-        except Exception:
-            return None
+            content = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            content = raw.decode("cp932", errors="replace")
     if not content:
         return None
     sample = "\n".join(content.splitlines()[:6])
