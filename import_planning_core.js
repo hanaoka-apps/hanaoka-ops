@@ -164,7 +164,7 @@
 
   /* ---------- 発注済み・未入荷（確定済_購買発注一覧.csv） ----------
      build_item_history.py と同じ条件：入出庫区分＝入庫、発注区分＝購買、強制完納でない、数量>0 */
-  IP.openPurchases = function (objs, codes, today, backDays) {
+  IP.openPurchases = function (objs, codes, today, backDays, supRe) {   // codes が null なら全品目。supRe があれば仕入先で絞る
     var out = [];
     for (var i = 0; i < objs.length; i++) {
       var o = objs[i];
@@ -175,7 +175,8 @@
       var forced = IP.pick(o, '強制完納区分');
       if (forced && forced.indexOf('未完') < 0 && (forced.indexOf('完納') >= 0 || /^[12]/.test(forced))) continue;
       var code = IP.nk(IP.pick(o, '商品コード', '品目コード'));
-      if (!codes[code]) continue;
+      if (codes && !codes[code]) continue;
+      if (supRe && !supRe.test(IP.pick(o, '仕入先略称', '仕入先名略称'))) continue;
       var qty = IP.num(IP.pick(o, '発注数量'));
       if (qty <= 0) continue;
       var due = IP.parseDate(IP.pick(o, '納期日'));
@@ -184,7 +185,7 @@
       var amt = IP.num(IP.pick(o, '発注金額', '発注額', '金額')) || qty * IP.num(IP.pick(o, '発注単価', '単価'));
       out.push({
         amount: amt, no: IP.pick(o, '発注番号'), orderDate: IP.parseDate(IP.pick(o, '発注日')), ship: IP.parseDate(IP.pick(o, '入出荷予定日')),
-        due: due, item: code, qty: qty, supplier: IP.pick(o, '仕入先略称', '仕入先名略称'), status: 'open'
+        due: due, item: code, name: IP.pick(o, '品目名1', '商品名1'), qty: qty, supplier: IP.pick(o, '仕入先略称', '仕入先名略称'), status: 'open'
       });
     }
     out.sort(function (a, b) { return IP.daysBetween(b.due, a.due); });
@@ -192,12 +193,13 @@
   };
 
   /* ---------- 入荷（受入明細出力.csv） ---------- */
-  IP.receipts = function (objs, codes, sinceYm) {
+  IP.receipts = function (objs, codes, sinceYm, supRe) {
     var list = [], byYm = {};
     for (var i = 0; i < objs.length; i++) {
       var o = objs[i];
       var code = IP.nk(IP.pick(o, '品目コード'));
-      if (!codes[code]) continue;
+      if (codes && !codes[code]) continue;
+      if (supRe && !supRe.test(IP.pick(o, '仕入先名略称', '仕入先名１'))) continue;
       var d = IP.parseDate(IP.pick(o, '伝票日付'));
       if (!d) continue;
       var ym = IP.ymOf(d);
@@ -205,7 +207,7 @@
       var q = IP.num(IP.pick(o, '受入数量'));
       byYm[ym] = (byYm[ym] || 0) + q;
       var amt = IP.num(IP.pick(o, '受入金額', '仕入金額', '金額')) || q * IP.num(IP.pick(o, '受入単価', '仕入単価', '単価'));
-      list.push({ amount: amt, no: IP.pick(o, '発注№'), date: d, item: code, qty: q, supplier: IP.pick(o, '仕入先名略称', '仕入先名１'), status: 'received' });
+      list.push({ amount: amt, no: IP.pick(o, '発注№'), date: d, item: code, name: IP.pick(o, '品目名'), qty: q, supplier: IP.pick(o, '仕入先名略称', '仕入先名１'), status: 'received' });
     }
     list.sort(function (a, b) { return IP.daysBetween(b.date, a.date); });
     return { list: list, byYm: byYm };
