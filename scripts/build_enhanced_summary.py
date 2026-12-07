@@ -2845,6 +2845,19 @@ body.fullpanel #detail .dv-meta { font-size: 11px !important; }
 .dv-side{width:640px;flex-shrink:0;display:flex;flex-direction:column;background:#fff;min-height:0;
   transition:width .22s ease, opacity .15s, padding .15s;overflow:hidden;}
 .dv-side.collapsed{width:0;border:none;opacity:0;pointer-events:none}
+/* 右ペインの幅をドラッグで変える取っ手（2026-12-07） */
+.dv-side-grip{flex-shrink:0;width:7px;cursor:col-resize;background:#f1f5f9;border-left:1px solid var(--line);position:relative;touch-action:none}
+.dv-side-grip::after{content:"";position:absolute;left:2px;top:50%;width:2px;height:36px;margin-top:-18px;border-radius:1px;background:#94a3b8}
+.dv-side-grip:hover,.dv-side-grip.dragging{background:#dbeafe}
+.dv-side-grip:hover::after,.dv-side-grip.dragging::after{background:#3b82f6}
+.dv-side-grip.collapsed{display:none}
+.dv-side.resizing{transition:none}
+body.dv-resizing{cursor:col-resize;user-select:none}
+/* 子品目・親品目の一覧：左に取数の欄 */
+.dv-bom-list{list-style:none;padding:0;margin:0;font-size:11.5px}
+.dv-bom-list li{display:flex;align-items:baseline;gap:8px;padding:3px 0}
+.dv-bom-list .q{flex-shrink:0;min-width:58px;font-size:10.5px;font-weight:700;color:#0e7490;background:#ecfeff;border:1px solid #a5f3fc;border-radius:4px;padding:0 5px;text-align:center}
+.dv-bom-list .q.na{color:#94a3b8;background:#f8fafc;border-color:#e2e8f0;font-weight:400}
 .dv-tabs{display:flex;border-bottom:1px solid var(--line);background:#fafbfc}
 .dv-tab{flex:1;padding:10px 12px;border:none;background:transparent;font-family:inherit;font-size:12.5px;font-weight:600;color:#64748b;cursor:pointer;border-bottom:2px solid transparent;transition:all .12s}
 .dv-tab:hover{background:#f1f5f9}
@@ -3320,6 +3333,7 @@ body.fullpanel #detail .dv-meta { font-size: 11px !important; }
       </div>
     </div>
     <button class="dv-side-toggle" id="dvSideToggle" title="右パネルを開閉">‹</button>
+    <div class="dv-side-grip collapsed" id="dvSideGrip" title="ドラッグで右パネルの幅を変える（ダブルクリックで元の幅）"></div>
     <div class="dv-side" id="dvSide">
       <div class="dv-tabs">
         <button class="dv-tab active" data-tab="info">品目詳細</button>
@@ -4022,6 +4036,50 @@ let dvLayout = null;       // {nodes:[...], edges:[...], width, height}
 let dvZoom = 1.0;
 let dvFilters = {over:false, common:false, dispose:false, search:"", state:null, searchMode:"highlight"};
 let dvSidebarOpen = false; // 右ペイン開閉
+// 右ペインの幅（ドラッグで変える。見る人ごとの好みとしてブラウザに覚える。業務データではない）
+const DV_SIDE_W_DEFAULT = 640, DV_SIDE_W_MIN = 320;
+let dvSideWidth = DV_SIDE_W_DEFAULT;
+try { const _w = parseInt(localStorage.getItem("fujin_dv_side_w") || "", 10); if(_w >= DV_SIDE_W_MIN) dvSideWidth = _w; } catch(_) {}
+function dvClampSideWidth(w){
+  const max = Math.max(DV_SIDE_W_MIN, window.innerWidth - 260);  // ツリーが最低限見える幅は残す
+  return Math.round(Math.min(max, Math.max(DV_SIDE_W_MIN, w)));
+}
+function dvSetupSideResize(){
+  const grip = document.getElementById("dvSideGrip");
+  const side = document.getElementById("dvSide");
+  if(!grip || !side) return;
+  let startX = 0, startW = 0, dragging = false;
+  grip.addEventListener("pointerdown", (ev)=>{
+    if(!dvSidebarOpen) return;
+    dragging = true; startX = ev.clientX; startW = side.getBoundingClientRect().width;
+    grip.setPointerCapture(ev.pointerId);
+    grip.classList.add("dragging"); side.classList.add("resizing"); document.body.classList.add("dv-resizing");
+    ev.preventDefault();
+  });
+  grip.addEventListener("pointermove", (ev)=>{
+    if(!dragging) return;
+    dvSideWidth = dvClampSideWidth(startW + (startX - ev.clientX));  // 左へ引くと広がる
+    side.style.width = dvSideWidth + "px";
+  });
+  const end = ()=>{
+    if(!dragging) return;
+    dragging = false;
+    grip.classList.remove("dragging"); side.classList.remove("resizing"); document.body.classList.remove("dv-resizing");
+    try { localStorage.setItem("fujin_dv_side_w", String(dvSideWidth)); } catch(_) {}
+  };
+  grip.addEventListener("pointerup", end);
+  grip.addEventListener("pointercancel", end);
+  grip.addEventListener("dblclick", ()=>{
+    dvSideWidth = dvClampSideWidth(DV_SIDE_W_DEFAULT);
+    if(dvSidebarOpen) side.style.width = dvSideWidth + "px";
+    try { localStorage.removeItem("fujin_dv_side_w"); } catch(_) {}
+  });
+  // 画面が狭くなったら、はみ出さないように縮める
+  window.addEventListener("resize", ()=>{
+    const w = dvClampSideWidth(dvSideWidth);
+    if(dvSidebarOpen && w !== Math.round(side.getBoundingClientRect().width)) side.style.width = w + "px";
+  });
+}
 let dvDragDist = 0;         // SVGパン中の累積移動量（クリック誤発火防止）
 let dvOrientation = "vertical"; // "vertical" (縦, root上) or "horizontal" (横, root左)
 
@@ -4091,6 +4149,10 @@ function dvApplySidebar(){
   if(!side||!tog) return;
   side.classList.toggle("collapsed", !dvSidebarOpen);
   tog.classList.toggle("collapsed", !dvSidebarOpen);
+  const grip = document.getElementById("dvSideGrip");
+  if(grip) grip.classList.toggle("collapsed", !dvSidebarOpen);
+  // 開くときは、ドラッグで決めた幅に戻す（閉じるときは CSS の width:0 に任せる）
+  side.style.width = dvSidebarOpen ? dvSideWidth + "px" : "";
   tog.textContent = dvSidebarOpen ? "›" : "‹";
   tog.title = dvSidebarOpen ? "右パネルを閉じる" : "右パネルを開く（ノードクリックでも開きます）";
 }
@@ -4915,6 +4977,8 @@ function dvBindToolbar(){
     dvSidebarOpen = !dvSidebarOpen;
     dvApplySidebar();
   });
+  // 右パネルの幅をドラッグで変える
+  dvSetupSideResize();
   // SVGホストのドラッグでパン
   dvSetupPan();
 }
@@ -5197,13 +5261,12 @@ function dvRenderTabInfo(){
   if(childRows.length){
     html += `<div class="dv-info-block">
       <h4>直下の子品目 (${childRows.length}件)</h4>
-      <ul style="list-style:none;padding:0;margin:0;font-size:11.5px">`;
+      <ul class="dv-bom-list">`;
     childRows.slice(0, 30).forEach(row=>{
       const c = row.c;
-      const q = row.q;
+      const q = (typeof row.q === 'number') ? row.q : 1;
       const cni = NODE_INFO[c] || {};
-      const qBadge = (q && q !== 1) ? ` <span style="color:#0e7490;font-size:10.5px">×${q}</span>` : '';
-      html += `<li style="padding:3px 0"><span class="dv-link" onclick="setDetailFocus('${escapeHtml(c)}')">${escapeHtml(c)}</span> ${escapeHtml(cni.n||"")}${qBadge}</li>`;
+      html += `<li><span class="q" title="この品目1個に使う数（構成マスタの取数）">取数×${dvFmtQty(q)}</span><span><span class="dv-link" onclick="setDetailFocus('${escapeHtml(c)}')">${escapeHtml(c)}</span> ${escapeHtml(cni.n||"")}</span></li>`;
     });
     html += `</ul></div>`;
   }
@@ -5211,12 +5274,14 @@ function dvRenderTabInfo(){
   if(parents.length){
     html += `<div class="dv-info-block">
       <h4>使われている親品目 (${parents.length}件)</h4>
-      <ul style="list-style:none;padding:0;margin:0;font-size:11.5px">`;
+      <ul class="dv-bom-list">`;
     parents.slice(0, 30).forEach(p=>{
       const pni = NODE_INFO[p] || {};
       const pq = dvQty(p, code, _sbInfo);
-      const pqBadge = (pq === null) ? '' : `<span style="margin-left:auto;padding-left:8px;white-space:nowrap;color:#0e7490;font-weight:700;font-size:11px" title="この親1個に使う数（構成マスタの取数）">×${dvFmtQty(pq)}</span>`;
-      html += `<li style="padding:3px 0;display:flex;align-items:baseline;gap:4px"><span class="dv-link" onclick="setDetailFocus('${escapeHtml(p)}')">${escapeHtml(p)}</span> <span style="min-width:0">${escapeHtml(pni.n||"")}</span>${pqBadge}</li>`;
+      const pqCell = (pq === null)
+        ? `<span class="q na" title="構成マスタの取数が分からない（製番別の構成など）">取数 —</span>`
+        : `<span class="q" title="この親1個に使う数（構成マスタの取数）">取数×${dvFmtQty(pq)}</span>`;
+      html += `<li>${pqCell}<span><span class="dv-link" onclick="setDetailFocus('${escapeHtml(p)}')">${escapeHtml(p)}</span> ${escapeHtml(pni.n||"")}</span></li>`;
     });
     html += `</ul></div>`;
   }
