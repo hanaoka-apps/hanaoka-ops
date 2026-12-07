@@ -3479,18 +3479,30 @@ function dvQty(parent, child, seiban) {
 function dvFmtQty(q) {
   return (Math.round(q * 10000) / 10000).toLocaleString('ja-JP', {maximumFractionDigits: 4});
 }
-// その品目が親によって何個ずつ使われるか → {min, max, n}（親が無ければ null）
-function dvQtyRange(code, seiban) {
-  const parents = dvGetParentsSeiban(code, seiban);
-  let min = Infinity, max = -Infinity, n = 0;
-  for (const p of parents) {
-    const q = dvQty(p, code, seiban);
+// ツリーに出す取数（2026-12-07 室長指示：ツリーでつながっている親子の構成マスタの取数を出す）
+//   下の品目（Lv.1, Lv.2…）：ツリー上の親1個に、この品目をいくつ使うか
+//   上の品目（↑1, ↑2…）  ：この品目（親）1個に、ツリー上の下の品目をいくつ使うか
+//   つながりが2本以上で数が違うときだけ「2〜8」と幅で出す
+//   → {min, max, pairs:[{p, c, q}], up} 。起点や取数が分からないときは null
+function dvTreeQty(layout, seiban) {
+  const lv = {};
+  layout.nodes.forEach(n => { lv[n.code] = n.lv; });
+  const out = {};
+  for (const e of layout.edges) {
+    const lf = lv[e.from], lt = lv[e.to];
+    if (lf === undefined || lt === undefined) continue;
+    const q = dvQty(e.from, e.to, seiban);
     if (q === null) continue;
-    if (q < min) min = q;
-    if (q > max) max = q;
-    n++;
+    let key = null, up = false;
+    if (lt > 0 && lf < lt) key = e.to;                 // 下側：子の札に出す
+    else if (lf < 0 && lt > lf) { key = e.from; up = true; }  // 上側：親の札に出す
+    if (!key) continue;
+    const r = out[key] || (out[key] = {min: Infinity, max: -Infinity, pairs: [], up});
+    r.pairs.push({p: e.from, c: e.to, q});
+    if (q < r.min) r.min = q;
+    if (q > r.max) r.max = q;
   }
-  return n ? {min, max, n} : null;
+  return out;
 }
 function dvGetChildrenSeiban(code, seiban) {
   const r = _wiBomChildren(code, seiban);
@@ -4616,8 +4628,7 @@ function dvRenderSvg(){
   }
   // ---- 取数（ノード右上の札で使う。線の上には出さない：つながりが多いと潰れるため 2026-12-07）----
   const _qSb = dvCurrentSeiban();
-  const _qRange = {};
-  for(const nd of dvLayout.nodes){ _qRange[nd.code] = dvQtyRange(nd.code, _qSb); }
+  const _qRange = dvTreeQty(dvLayout, _qSb);
   // ---- 工程ドット: ノード直下中央に大きめで固定表示 ----
   // 雅さん指示 2026-05-13: バッジは見えにくいのでドットに戻し、視認性アップ
   // - 親ノード下端のすぐ下中央に横一列(縦ツリー) / 右側中央に縦一列(横ツリー)
@@ -4701,7 +4712,7 @@ function dvRenderSvg(){
       svg += `<text class="metric" x="${n.x+7}" y="${n.y+63}">現在庫 ${cur}</text>`;
     }
     if(!isDummy) svg += `<text class="metric" x="${n.x+DV_NODE_W-7}" y="${n.y+63}" text-anchor="end" fill="#78350f">共通 ${commonCount}</text>`;
-    // 右上に取数（親1個あたりの使用数）。親によって違うときは「2〜8」と幅で出す
+    // 右上に取数（ツリーでつながっている親子の構成マスタの取数）。つながりが複数で数が違うときは「2〜8」
     const rg = _qRange[n.code];
     if(rg){
       const qv = '×' + (rg.min === rg.max ? dvFmtQty(rg.min) : dvFmtQty(rg.min) + '〜' + dvFmtQty(rg.max));
@@ -4712,7 +4723,7 @@ function dvRenderSvg(){
       let qt = '取数 ' + qv;
       if(_tw(qt) + 10 > qRoom) qt = qv;
       const qw = Math.min(qRoom, _tw(qt) + 10);
-      const qTip = rg.min === rg.max ? `親1個あたり ${dvFmtQty(rg.min)}個使う（親${rg.n}件）` : `親によって ${dvFmtQty(rg.min)}〜${dvFmtQty(rg.max)}個（親${rg.n}件）。親ごとの取数は右側の「使われている親品目」で見られます`;
+      const qTip = '構成マスタの取数\n' + rg.pairs.map(x => `${x.p} 1個に ${x.c} を ${dvFmtQty(x.q)}個`).join('\n');
       svg += `<rect class="qty-pill${rg.min===rg.max?'':' vary'}" x="${n.x+DV_NODE_W-4-qOff-qw}" y="${n.y+4}" width="${qw}" height="13" rx="6.5"><title>${escapeHtml(qTip)}</title></rect>`;
       svg += `<text class="qty" x="${n.x+DV_NODE_W-4-qOff-qw/2}" y="${n.y+13.5}" text-anchor="middle">${escapeHtml(qt)}</text>`;
     }
