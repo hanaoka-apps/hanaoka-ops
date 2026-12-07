@@ -220,6 +220,20 @@ print(f"[品目マスタ] LT {len(lt):,}  src={p_item}")
 # → 要発注(req=未確定手配)の判定を cov で打ち消してはいけない。covは補助表示のみ。
 # 有効在庫一覧(UTF-16 TSV / UTF-8 CSV 両対応, 先頭3行ヘッダ, 列: 品目名/単位/現在庫数/(空)/入庫予定/出庫予定/有効在庫数/適正在庫)
 cov = set()  # 有効在庫数>=0 の品目コード
+def _pick_stock_row(rows):
+    """有効在庫一覧表で同じ品目名が複数行あるときに、使う1行を選ぶ（2026-12-07）。
+    RPA の出力を「予定があるもののみ」から全件に変えたため、同名の行が増えた。
+    1) 入庫予定か出庫予定がある行を優先（全件化の前に使っていた行と同じになる。複数なら最後の行）
+    2) どれも予定が無ければ、現在庫が0でない最後の行
+    3) それも無ければ最後の行
+    rows: (現在庫, 入庫予定, 出庫予定, 中身) の並び。中身を返す。"""
+    planned = [r for r in rows if (r[1] or 0) != 0 or (r[2] or 0) != 0]
+    if planned:
+        return planned[-1][3]
+    nonzero = [r for r in rows if (r[0] or 0) != 0]
+    return (nonzero or rows)[-1][3]
+
+
 def _read_stock(path):
     if not path or not path.exists():
         return None
@@ -253,11 +267,16 @@ def _read_stock(path):
         nm = (cols[0] or "").strip()
         if not nm:
             continue
-        s = (cols[6] or "").strip().strip('"').replace(",", "")  # 有効在庫数
-        try:
-            eff_by_name[nm] = float(s)
-        except Exception:
+        def _f(i):
+            try:
+                return float((cols[i] or "").strip().strip('"').replace(",", ""))
+            except Exception:
+                return None
+        e = _f(6)  # 有効在庫数
+        if e is None:
             continue
+        eff_by_name.setdefault(nm, []).append((_f(2), _f(4), _f(5), e))
+    eff_by_name = {k: _pick_stock_row(v) for k, v in eff_by_name.items()}
     return eff_by_name or None
 
 p_stk = mp("有効在庫一覧表.csv", "有効在庫一覧.csv", "有効在庫一覧表.txt", "有効在庫一覧.txt")
