@@ -22,7 +22,7 @@
 2. **PR を作る前に、テストを通す。**`node tests/test_price_core.cjs` を実行して `ok test_price_core` と出ること。計算を変えたら、テストも足す。
 3. **`price_core.js` を直したら、`price_check.html` の読み込みの `?v=` を上げる**（例：`price_core.js?v=20261112g` → `20261113a`）。
 4. **改行コードは元のファイルに合わせる（CRLF）。** 差分がファイル全体に出たら、改行コードが変わっている。
-5. main に入った変更は、GitHub Pages ですぐ全社員の画面に出る。
+5. main に入った変更は、2〜3分で全社員の画面に出る（公開先は https://apps.hanaoka-corp.co.jp/ ）。
 
 ### このアプリだけの決まり
 
