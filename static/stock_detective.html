@@ -2011,7 +2011,7 @@ function aggregate(){
 // ・FUJIN管理外：工場の棚卸差異確認Excel（区分＝FUJIN管理外の行）を取り込んでアプリで持つ。単価・工数はExcelを優先。
 // ・特採単価・管理外の明細・ファイルのリンクは、棚卸期間のリスト（FUJIN_棚卸期間）に「TOKU|」「GAI|」「CONF|」＋「期間|時刻|連番」で保存する（帳簿 BOOK| と同じ持ち方。古い版は消さずに残す）。
 const VAL={ex:null, exName:'', labor:{}, laborName:{}, tokuEdit:null, open:'flag', q:'', loading:false, loadErr:'', autoTried:false};
-const FACTORIES=['第一','第三','その他（デモ機・B品）','判定できず'];
+const FACTORIES=['第一','第三','その他（デモ機・B品）','その他（本社・支店）','判定できず'];
 const VAL_LO=0.5, VAL_HI=2;   // FUJIN単価がExcel単価の半分以下・2倍以上なら特採の候補（2026-12-08 室長確定）
 function dataSet(prefix){
   if(!PERIOD) return null;
@@ -2037,6 +2037,7 @@ function factoryOf(wh, code){
   if(wh==='000105') return '第一'; if(wh==='000107') return '第三';
   const w=whByCode(wh)||{}, nm=w.name||'';
   if(/デモ機|B品|Ｂ品/.test(nm)) return 'その他（デモ機・B品）';
+  if(/本社|支店|生産依頼|^花岡/.test(nm) && w.kind!=='外注') return 'その他（本社・支店）'; // 2026-12-09 室長確定：本社・支店・生産依頼倉庫も棚卸に入れる
   if(w.kind==='外注'){ const b=itemBaseWh(code); if(b==='000105') return '第一'; if(b==='000107') return '第三';
     if(GAICHU_FACTORY[wh]) return GAICHU_FACTORY[wh]; }
   return '判定できず';
@@ -2146,7 +2147,11 @@ function valCompute(){
   for(const g of gai){ const f=FACTORIES.includes(g.f)?g.f:(g.f==='第一'||g.f==='第三'?g.f:'判定できず'); const s=S[f]||(S[f]={fa:0,fl:0,ga:0,gl:0,fn:0,gn:0,noPrice:0,noLab:0}); s.ga+=g.amt; s.gl+=g.labAmt; s.gn++; if(g.lab==null) s.noLab++; }
   return {rows, cand, gai, S, live:!!live, mi, miAmt:mi.reduce((s,x)=>s+(x.q||0)*(x.u||0),0)};
 }
-function gaiFromEx(){ return VAL.ex.filter(x=>x.kind==='GAI').map(x=>({f:x.f, r:x.r, nm:x.nm, cls:x.cls, place:x.place, q:x.q||0, un:x.un, u:x.u, lab:laborOfRow(x.f,x.r), code:x.code, ans:x.ans})); }
+// 工場Excelの「管理外」の行のうち、FUJINにも同じ物があって二重になる行（期間ごと・工場ごとの原本行）。
+// 2026-09：第一のデモ機4行（UDL-DX・UDL-DX-PB×2・UDH-LSC-PB）はFUJINの工場デモ機置場と台数が一致するのでFUJIN側を使う（2026-12-09 室長確定）
+const GAI_EXCLUDE={'2026-09':{'第一':[298,299,326,825]}};
+function gaiExcluded(x){ const e=PERIOD&&GAI_EXCLUDE[PERIOD.id]; return !!(e&&e[x.f]&&e[x.f].includes(x.r)); }
+function gaiFromEx(){ return VAL.ex.filter(x=>x.kind==='GAI'&&!gaiExcluded(x)).map(x=>({f:x.f, r:x.r, nm:x.nm, cls:x.cls, place:x.place, q:x.q||0, un:x.un, u:x.u, lab:laborOfRow(x.f,x.r), code:x.code, ans:x.ans})); }
 // ---- 画面 ----
 function renderVal(B){
   if(!TCOST.map){ B.innerHTML='<div class="note">単価・工数を読み込んでいます…</div>'; loadTanaCosts().then(()=>{ if(ATAB==='val') renderAdmin(); }, e=>{ B.innerHTML=`<div class="note" style="color:#b91c1c">単価を読めません：${esc(e.message)}</div>`; }); return; }
