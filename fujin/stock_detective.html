@@ -2114,14 +2114,16 @@ async function valAutoLoad(force){
 }
 function laborOfRow(f, r){ const m=VAL.labor[f]; return (m&&r!=null&&m.has(r))?m.get(r):null; }
 // 品目コードからExcelの単価・社内工賃（特採の初期値）
-function exInfo(code){ if(!VAL.ex) return null; const rs=VAL.ex.filter(x=>x.code===code); if(!rs.length) return null; const r=rs.find(x=>x.u>0)||rs[0]; let lab=null; for(const x of rs){ const y=laborOfRow(x.f,x.r); if(y){ lab=y; break; } } return {u:r.u, lab, rows:rs.map(x=>x.f+'/'+x.r)}; }
+function exInfo(code){ if(!VAL.ex) return null; if(VAL._exFor!==VAL.ex){ VAL._exIdx=new Map(); for(const x of VAL.ex){ if(!x.code) continue; const l=VAL._exIdx.get(x.code)||[]; l.push(x); VAL._exIdx.set(x.code,l); } VAL._exFor=VAL.ex; } const rs=VAL._exIdx.get(code)||[]; if(!rs.length) return null; const r=rs.find(x=>x.u>0)||rs[0]; let lab=null; for(const x of rs){ const y=laborOfRow(x.f,x.r); if(y){ lab=y; break; } } return {u:r.u, lab, rows:rs.map(x=>x.f+'/'+x.r)}; }
 // ---- 計算 ----
 function valCompute(){
   const toku=tokuMap(), items=whItems(), byCode=new Map(), rows=[];
   for(const a of items){ const fac=factoryOf(a.wh,a.code), x=evalCost(a.code), t=toku[a.code];
     let u=null, lab=0, src='', lst='';
     if(t){ u=Number(t.u)||0; lab=Number(t.lab)||0; src='特採'; lst=t.lab?'特採（Excelの社内工賃）':'特採（工数なし）'; }
-    else if(x){ u=x.std; lab=x.lab; src='FUJIN'; lst=laborStateText(x); }
+    else if(x){ u=x.std; lab=x.lab; src='FUJIN'; lst=laborStateText(x);
+      // FUJINに工数が無い品目は、工場Excelの社内工賃を使う（2026-12-09 室長：工数も同時に確定させる）
+      if(!lab){ const e=exInfo(a.code); if(e&&e.lab){ lab=e.lab; lst='工場Excelの社内工賃（FUJINに工数なし）'; } } }
     else { src='単価なし'; }
     const r={fac, wh:a.wh, whName:a.whName, code:a.code, name:a.name||(nodeInfo(a.code)||{}).n||'', qty:a.total, dummy:!!a.dummy, u, lab, src, lst, amt:u==null?0:u*a.total, labAmt:lab*a.total, x};
     rows.push(r); const c=byCode.get(a.code)||{code:a.code, name:r.name, qty:0, rows:[]}; c.qty+=a.total; c.rows.push(r); byCode.set(a.code,c); }
@@ -2162,7 +2164,7 @@ function renderVal(B){
   let tot={fa:0,fl:0,ga:0,gl:0};
   const sumRows=Object.entries(R.S).filter(([f,s])=>s.fa||s.fl||s.ga||s.gl||s.fn||s.gn).map(([f,s])=>{ for(const k in tot) tot[k]+=s[k];
     return `<tr><td><b>${esc(f)}</b></td><td class="n">${y(s.fa)}</td><td class="n">${y(s.fl)}</td><td class="n">${y(s.ga)}</td><td class="n">${y(s.gl)}</td><td class="n"><b>${y(s.fa+s.ga)}</b></td><td class="n"><b>${y(s.fl+s.gl)}</b></td><td class="n"><b>${y(s.fa+s.fl+s.ga+s.gl)}</b></td><td style="font-size:11px;color:#b45309">${s.noPrice?`単価なし ${s.noPrice}件 `:''}${s.noLab?`工数未取込 ${s.noLab}行`:''}</td></tr>`; }).join('');
-  const candShow=R.cand.filter(c=>VAL.open==='all'||(VAL.open==='flag'&&c.hard)||(VAL.open==='toku'&&c.toku)).filter(c=>!VAL.q||_normSearch(c.code+' '+c.name).includes(_normSearch(VAL.q)));
+  const candShow=R.cand.filter(c=>VAL.open==='all'||(VAL.open==='flag'&&c.hard)||(VAL.open==='toku'&&c.toku)).filter(c=>!VAL.q||_normSearch(c.code+' '+c.name).includes(_normSearch(VAL.q))).filter(c=>!VAL.minDiff||Math.abs(c.diff||0)>=VAL.minDiff);
   const flagTag=f=>`<span style="display:inline-block;border-radius:4px;padding:0 5px;margin:1px;font-size:11px;font-weight:700;background:${/0円/.test(f)?'#fef3c7':/単価なし/.test(f)?'#fee2e2':'#ede9fe'};color:${/0円/.test(f)?'#92400e':/単価なし/.test(f)?'#b91c1c':'#5b21b6'}">${esc(f)}</span>`;
   B.innerHTML=`
   <div class="note" style="line-height:1.7">工場別に <b>FUJIN管理（アプリの棚卸登録）</b>＋<b>FUJIN管理外（工場のExcel）</b> の 工数なし金額・工数金額 を出します。<br>
@@ -2197,6 +2199,9 @@ function renderVal(B){
    <label><input type="radio" name="vOpen" value="toku" ${VAL.open==='toku'?'checked':''}> 特採にした品目（${nT}）</label>
    <label><input type="radio" name="vOpen" value="all" ${VAL.open==='all'?'checked':''}> 印のある品目すべて（${R.cand.length}）</label>
    <input id="vQ" placeholder="品目コード・名前" value="${esc(VAL.q)}" style="width:160px">
+   <label>金額の差が <input id="vMin" type="number" min="0" step="10000" value="${VAL.minDiff||''}" placeholder="0" style="width:90px"> 円以上</label>
+   <button class="s" id="vTokuBulk" title="表示中の候補のうち、まだ特採にしていてExcelの単価がある品目を、Excelの単価で特採にします（保存は「特採を保存」）">表示中の候補をまとめて特採にする（${candShow.filter(c=>!c.toku&&c.ex&&c.ex.u>0).length}）</button>
+   <button class="s" id="vCandCsv">候補の一覧（CSV）</button>
    <button class="s" id="vTokuSave" ${VAL.tokuEdit?'':'disabled'} style="${VAL.tokuEdit?'background:#0f766e;color:#fff':''}">特採を保存</button><button class="s" id="vTokuUndo" ${VAL.tokuEdit?'':'disabled'}>変更を取り消す</button></div>
   ${VAL.ex?'':'<div class="note" style="color:#b45309">Excelを読み込むと、Excel単価との比較と特採の初期値が出ます。</div>'}
   <div style="overflow:auto;max-height:55vh"><table><tr><th>品目</th><th ${th}>数量</th><th ${th}>FUJIN単価<br>（工数）</th><th ${th}>Excel単価<br>（社内工賃）</th><th ${th}>金額の差<br>（FUJIN−Excel）</th><th>印</th><th>特採単価</th></tr>
@@ -2207,6 +2212,18 @@ function renderVal(B){
    </table></div>`;
   B.querySelectorAll('input[name=vOpen]').forEach(r=>r.onchange=()=>{ VAL.open=r.value; renderAdmin(); });
   $('vQ').onchange=()=>{ VAL.q=$('vQ').value.trim(); renderAdmin(); };
+  $('vMin').onchange=()=>{ VAL.minDiff=Number($('vMin').value)||0; renderAdmin(); };
+  // まとめて特採：単価＝Excelの単価。工数＝工場Excelの社内工賃（無ければFUJINの工数を残す）。保存は「特採を保存」で
+  $('vTokuBulk').onclick=()=>{ const list=candShow.filter(c=>!c.toku&&c.ex&&c.ex.u>0); if(!list.length) return toast('まとめて特採にできる品目がありません',true);
+    const sumD=list.reduce((t,c)=>t+(c.diff||0),0);
+    if(!confirm(`${list.length}品目を、Excelの単価で特採にします。\n工数なし金額の変化：${yen0(-sumD)}円\n（まだ保存されません。確認して「特採を保存」を押してください）`)) return;
+    const t=Object.assign({}, tokuMap()), by=(me()||{}).name||'', at=new Date().toISOString();
+    for(const c of list) t[c.code]={u:c.ex.u, lab:(c.ex.lab!=null?c.ex.lab:(c.lab||0)), why:'まとめて：'+c.flags.join('・'), by, at, fujin:c.fu, excel:c.ex.u};
+    VAL.tokuEdit=t; renderAdmin(); };
+  $('vCandCsv').onclick=()=>{ const q=v=>{ const s=String(v==null?'':v); return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; };
+    const out=[['品目コード','品目名','数量','FUJIN単価','FUJIN工数（円/個）','Excel単価','Excel社内工賃（円/個）','金額の差（FUJIN−Excel）','印','0円の部品','特採単価','特採工数','特採の理由','Excelの行']];
+    for(const c of R.cand) out.push([c.code,c.name,c.qty,c.fu,c.lab,c.ex?c.ex.u:'',c.ex?c.ex.lab:'',c.diff==null?'':Math.round(c.diff),c.flags.join('・'),c.zp.join(' '),c.toku?c.toku.u:'',c.toku?c.toku.lab:'',c.toku?c.toku.why:'',c.ex?c.ex.rows.join(' '):'']);
+    download(`棚卸_特採の候補_${PERIOD.id}_${new Date().toISOString().slice(0,10)}.csv`,'\uFEFF'+out.map(r=>r.map(q).join(',')).join('\r\n'),'text/csv'); };
   $('vEx').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; try{ VAL.ex=await readShareExcel(await f.arrayBuffer()); VAL.exName=f.name; toast(`読み込みました（${VAL.ex.length}行）`); }catch(err){ toast(err.message,true); } renderAdmin(); };
   $('vLab').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; const fac=$('vLabF').value; try{ const r=await readFactoryExcel(await f.arrayBuffer()); VAL.labor[fac]=r.map; VAL.laborName[fac]=f.name+'／'+r.sheet; toast(`${fac}の社内工賃を読み込みました（${r.map.size}行）`); }catch(err){ toast(err.message,true); } renderAdmin(); };
   $('vReload').onclick=()=>valAutoLoad(true);
