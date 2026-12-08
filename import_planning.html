@@ -41,6 +41,7 @@
   .tab{padding:10px 16px;border:none;background:none;font-size:14px;color:var(--sub);cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap}
   .tab.on{color:var(--navy);border-bottom-color:var(--navy);font-weight:700}
   main{padding:18px 22px;max-width:1500px;width:100%}
+  .modalBg{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;z-index:50} .modal{background:var(--surface);border-radius:12px;padding:18px 20px;max-width:760px;width:94%;max-height:88vh;overflow:auto;box-shadow:var(--shadow)} .ordBtn{font-size:12px;padding:3px 8px;cursor:pointer}
   .card{background:var(--surface);border-radius:12px;box-shadow:var(--shadow);padding:16px 18px;margin-bottom:16px}
   .card h2{font-size:15px;margin:0 0 10px;color:var(--navy)}
   .row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:12px}
@@ -107,6 +108,7 @@
   <div class="tabs" id="tabs">
     <button class="tab on" data-tab="overview">概要（いつ発注するか）</button>
     <button class="tab" data-tab="stock">在庫の推移</button>
+    <button class="tab" data-tab="orderlist">今回の発注</button>
     <button class="tab" data-tab="cost">原価の推移</button>
     <button class="tab" data-tab="orders">注残</button>
     <button class="tab" data-tab="status">発注状況</button>
@@ -535,7 +537,7 @@ function render() {
     return;
   }
   if (!CALC) { view.innerHTML = '<div class="card"><span class="spin"></span> 読み込み中…</div>'; return; }
-  ({ overview: vOverview, stock: vStock, cost: vCost, orders: vOrders, status: vStatus, shiire: vShiire, tjm: vTjm, tana: vTana, find: vFind }[STATE.tab] || vOverview)(view);
+  ({ overview: vOverview, stock: vStock, orderlist: vOrderList, cost: vCost, orders: vOrders, status: vStatus, shiire: vShiire, tjm: vTjm, tana: vTana, find: vFind }[STATE.tab] || vOverview)(view);
   bindProductSelect();
 }
 
@@ -628,6 +630,7 @@ function stockSection(c, solo) {
     ${inRow('入荷', 'rc', r => r.kind === 'past' ? (c.rcvRaw[r.ym] || 0) : poOf(r) + (r.kind === 'cur' ? (c.rcvRaw[r.ym] || 0) : 0), r => true)}
     ${rowOf('月末在庫', r => r.end, 'cur')}
     ${c.p.anchor ? `<tr class="sub"><th>在庫の根拠</th>${rs.map(r => `<td class="${cm(r).trim()}" style="text-align:right;font-size:12px">${r.ym === c.p.anchor.ym ? '<span class="badge b-blue">実棚 ' + fmt(c.p.anchor.qty) + '</span>' : (r.kind === 'cur' ? '<span class="badge b-gray">' + (c.stock.basis === 'anchor' ? '計算 ' : 'SMILE ') + fmt(c.stock.value) + '</span>' : '')}</td>`).join('')}</tr>` : ''}
+    ${(c.p.parts || []).length ? `<tr class="sub"><th>部品の発注</th>${rs.map(r => { const q = c.pl.rc[r.ym]; if (r.kind === 'past' || !(q > 0)) return `<td class="${cm(r).trim()}"></td>`; const n = ordLines(c, r.ym).rows.filter(x => x.part && x.qty > 0).length; return `<td class="${cm(r).trim()}" style="text-align:right"><button class="ordBtn" data-key="${key}" data-ym="${r.ym}">${n ? '部品' + n + '件 ✎' : '部品を発注'}</button></td>`; }).join('')}</tr>` : ''}
     <tr class="sub"><th>入荷の区分</th>${rs.map(r => { const a = (c.arrivals || []).find(x => x.ym === r.ym); return `<td class="${cm(r).trim()}" style="text-align:right;font-size:12px">${a ? (a.kind === 'ordered' ? '<span class="badge b-green">発注済み</span>' : '<span class="badge b-amber">見込み</span>') : ''}</td>`; }).join('')}</tr>
     </tbody></table></div>
     <p class="note">グレーの数は、システムが出した数です（予測出荷＝直近6か月の平均、入荷＝過去は SMILE の受入・今月以降は SMILE の発注済み）。黒い数は、あなたが入れた数です。数字を入れて確定すると保存されて、みんなに反映します。空にするとグレーに戻ります。<br>月末在庫＝前の月末在庫＋入荷−出荷（過去の月は、いまの SMILE 在庫から逆算）。<br>参考：直近3か月の平均 ${fmt(IP.avgMonthly(c.sales, CALC.curYm, 3))}、直近6か月の平均 ${fmt(c.avg)}${c.p.consume && c.p.consume.length ? '<br>この製品は、本体の出荷・注残に合わせて減ります（' + c.p.consume.map(x => esc((x.label || '') + ' 1台につき' + (x.ratio == null ? 1 : x.ratio) + '本')).join('、') + '）。' : ''}</p></div>`;
@@ -644,6 +647,7 @@ function vStock(view) {
   view.innerHTML = h;
   const gv = document.getElementById('grpView'); if (gv) gv.onchange = () => { STATE.groupView = gv.checked; render(); };
   view.querySelectorAll('.plIn').forEach(el => el.onfocus = () => el.select());
+  view.querySelectorAll('.ordBtn').forEach(b => b.onclick = () => openOrdModal(b.dataset.key, +b.dataset.ym));
   view.querySelectorAll('.splIn').forEach(el => el.onchange = () => { (STATE.split = STATE.split || {})[el.dataset.pair] = Object.assign({}, STATE.split[el.dataset.pair], { qty: Math.max(0, numIn(el.value) || 0) }); render(); });
   view.querySelectorAll('.splFt').forEach(el => el.onchange = () => { (STATE.split = STATE.split || {})[el.dataset.pair] = Object.assign({}, STATE.split[el.dataset.pair], { ft: el.value }); render(); });
   view.querySelectorAll('.plIn').forEach(el => el.onchange = async () => {
@@ -684,6 +688,70 @@ function vCost(view) {
   view.querySelectorAll('.ordIn').forEach(el => el.onfocus = () => el.select());
 }
 
+
+
+/* 発注の流れ：在庫の推移の「入荷」に数量を入れた月ごとに、部品の単価と数量を入れて、「今回の発注」にまとめる（入れた部品の数は、この画面を開いている間だけ保持） */
+function ordState(key, ym) { STATE.ordParts = STATE.ordParts || {}; const k = STATE.ordParts[key] = STATE.ordParts[key] || {}; return k[ym] = k[ym] || {}; }
+function ordLines(c, ym) {
+  const p = c.p, jpy = p.currency === 'JPY', rate = jpy ? 1 : (CALC.fx.rate || 0), st = ordState(p.key, ym);
+  const rows = [{ id: 'main', name: p.name + '（本体）', unit: c.cost ? c.cost.fob : null, qty: c.pl.rc[ym] || 0, part: false }];
+  (p.parts || []).forEach((x, i) => { const id = 'p_' + i, s0 = st[id] || {}; rows.push({ id, name: x.name, unit: s0.price != null ? s0.price : (x.usd != null ? x.usd : x.fob), qty: s0.qty != null ? s0.qty : (x.def || 0), part: true }); });
+  rows.forEach(r => { r.amt = r.unit != null ? r.unit * r.qty : null; });
+  return { rows, rate, unitLabel: jpy ? '円' : 'ドル', tot: rows.reduce((s2, r) => s2 + (r.amt || 0), 0) };
+}
+function openOrdModal(key, ym) {
+  const c = CALC.products.find(x => x.p.key === key); if (!c) return;
+  const L = ordLines(c, ym), p = c.p, body = L.rows[0].qty, f40 = p.containerQty, f20 = p.ft20Qty;
+  const fill = [f40 ? `40FT：${fmt(f40)}台入り（本体 ${fmt(body)}台 ＝ ${fmt1(body / f40 * 100)}%）` : '', f20 ? `20FT：${fmt(f20)}台入り（${fmt1(body / f20 * 100)}%）` : ''].filter(x => x).join('　／　');
+  const trs = L.rows.map(r => `<tr><td>${esc(r.name)}</td>
+    <td class="num">${r.part ? `<input class="ordP" data-id="${r.id}" type="text" inputmode="decimal" autocomplete="off" value="${r.unit == null ? '' : r.unit}" style="width:80px;text-align:right">` : (r.unit == null ? '—' : fmt1(r.unit))}</td>
+    <td class="num">${r.part ? `<input class="ordQ" data-id="${r.id}" type="text" inputmode="numeric" autocomplete="off" value="${r.qty}" style="width:80px;text-align:right">` : fmt(r.qty)}</td>
+    <td class="num">${r.amt == null ? '—' : fmt1(r.amt)}</td><td class="num">${r.amt == null ? '—' : fmt(r.amt * L.rate)}</td></tr>`).join('');
+  let m = document.getElementById('ordModal'); if (!m) { m = document.createElement('div'); m.id = 'ordModal'; m.className = 'modalBg'; document.body.appendChild(m); }
+  m.innerHTML = `<div class="modal"><h2 style="margin-top:0">${esc(p.name)}　${IP.ymLabel(ym)}入荷分の発注内容</h2>
+    <p class="note" style="margin-top:0">本体と一緒のコンテナに混載する部品の単価（${L.unitLabel}）と数量を入れます。<br><b>最小発注（MOQ）</b>：${p.moq ? fmt(p.moq) + '台' : '設定なし'}　${esc(fill)}</p>
+    <div class="scroll"><table><thead><tr><th>品目</th><th class="num">単価（${L.unitLabel}）</th><th class="num">数量</th><th class="num">金額（${L.unitLabel}）</th><th class="num">円換算</th></tr></thead><tbody>${trs}
+    <tr class="cur"><td><b>商品代の合計</b></td><td></td><td></td><td class="num"><b>${fmt1(L.tot)}</b></td><td class="num"><b>${fmt(L.tot * L.rate)}</b></td></tr></tbody></table></div>
+    <p class="note">円換算は今の社内レート（${fmt1(CALC.fx.rate)}円）。運賃・通関などの諸掛は含みません。入れた数は「今回の発注」タブにまとまります（この画面を開いている間だけ保持）。</p>
+    <div class="row" style="justify-content:flex-end"><button id="ordClose">閉じる（今回の発注へ反映）</button></div></div>`;
+  const upd = (id, f, v) => { const st = ordState(key, ym); st[id] = Object.assign({}, st[id], { [f]: v }); setTimeout(() => openOrdModal(key, ym), 0); };
+  m.querySelectorAll('.ordP').forEach(el => { el.onfocus = () => el.select(); el.onchange = () => { const v = numIn(el.value); upd(el.dataset.id, 'price', isFinite(v) ? v : null); }; });
+  m.querySelectorAll('.ordQ').forEach(el => { el.onfocus = () => el.select(); el.onchange = () => upd(el.dataset.id, 'qty', Math.max(0, numIn(el.value) || 0)); });
+  const close = () => { m.remove(); render(); };
+  document.getElementById('ordClose').onclick = close; m.onclick = e => { if (e.target === m) close(); };
+}
+function ordSummary() {   // 入荷に数量を入れた月ごとの発注内容（本体＋部品）
+  const out = [];
+  CALC.products.forEach(c => {
+    if (!c.hasCodes) return;
+    c.proj.rows.forEach(r => {
+      if (r.kind === 'past' || !(c.pl.rc[r.ym] > 0)) return;
+      const L = ordLines(c, r.ym); out.push({ c, ym: r.ym, L, rows: L.rows.filter(x => !x.part || x.qty > 0) });
+    });
+  });
+  return out.sort((a, b) => a.ym - b.ym || String(a.c.p.name).localeCompare(String(b.c.p.name)));
+}
+function vOrderList(view) {
+  const list = ordSummary();
+  if (!list.length) { view.innerHTML = '<div class="card"><h2>今回の発注</h2><p class="muted">まだ発注の数量が入っていません。「在庫の推移」の表の「入荷」に、発注する月の数量を入れると、ここにまとまります。部品がある製品は、その下の「部品を発注」から単価と数量を入れます。</p></div>'; return; }
+  let totYen = 0;
+  const blocks = list.map(o => {
+    const trs = o.rows.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${r.unit == null ? '—' : fmt1(r.unit)}</td><td class="num">${fmt(r.qty)}</td><td class="num">${r.amt == null ? '—' : fmt1(r.amt)}</td><td class="num">${r.amt == null ? '—' : fmt(r.amt * o.L.rate)}</td></tr>`).join('');
+    totYen += o.L.tot * o.L.rate;
+    const body = o.L.rows[0].qty, f40 = o.c.p.containerQty;
+    return `<div class="card"><h2>${IP.ymLabel(o.ym)}入荷　${esc(o.c.p.name)}　<span class="muted" style="font-weight:400;font-size:12px">（${o.c.p.supplier ? esc(o.c.p.supplier) + '　' : ''}${f40 ? '40FT ' + fmt1(body / f40 * 100) + '%　' : ''}${o.c.p.moq ? 'MOQ ' + fmt(o.c.p.moq) + (body < o.c.p.moq ? '　<span style="color:var(--red)">MOQ未満</span>' : '') : ''}）</span></h2>
+      <div class="scroll"><table><thead><tr><th>品目</th><th class="num">単価（${o.L.unitLabel}）</th><th class="num">数量</th><th class="num">金額（${o.L.unitLabel}）</th><th class="num">円換算</th></tr></thead><tbody>${trs}
+      <tr class="cur"><td><b>合計</b></td><td></td><td></td><td class="num"><b>${fmt1(o.L.tot)}</b></td><td class="num"><b>${fmt(o.L.tot * o.L.rate)}</b></td></tr></tbody></table></div></div>`;
+  }).join('');
+  view.innerHTML = `<div class="card"><h2>今回の発注（${list.length}件）　円換算の合計 ${fmt(totYen)}円</h2>
+    <div class="row"><button id="ordCopy">内容をコピー</button><button id="ordPrint">印刷</button></div>
+    <p class="note">「在庫の推移」の入荷に入れた数量（本体）と、「部品を発注」で入れた部品の数をまとめています。内容を確認して、発注先へ送ってください。円換算は今の社内レート（${fmt1(CALC.fx.rate)}円）、運賃・通関などの諸掛は含みません。部品の数は、この画面を開いている間だけ保持されます（閉じる前にコピーか印刷をしてください）。</p></div>${blocks}`;
+  document.getElementById('ordPrint').onclick = () => window.print();
+  document.getElementById('ordCopy').onclick = async () => {
+    const t = list.map(o => `■ ${IP.ymLabel(o.ym)}入荷　${o.c.p.name}\n` + o.rows.map(r => `・${r.name}　${r.unit == null ? '' : r.unit + o.L.unitLabel + ' × '}${r.qty}　${r.amt == null ? '' : fmt1(r.amt) + o.L.unitLabel}`).join('\n') + `\n合計 ${fmt1(o.L.tot)}${o.L.unitLabel}（${fmt(o.L.tot * o.L.rate)}円）`).join('\n\n') + `\n\n円換算の合計 ${fmt(totYen)}円`;
+    try { await navigator.clipboard.writeText(t); alert('コピーしました'); } catch (e) { alert('コピーできませんでした。画面から写してください'); }
+  };
+}
 
 /* 発注内容（試算）：本体＋部品の台数を入れると、商品代の合計が出ます。コンテナの入り数（40FT・20FT）と最小発注数もここに出します（入れた数は、この画面を開いている間だけ保持） */
 function orderBuilder(c) {
@@ -899,7 +967,7 @@ function loadDemo() {
       products: [
         { key: 'a', name: 'サンプルカートA', group: 'サンプルカート', pair: 'b', supplier: '架空商事', currency: 'USD', codes: ['DEMO-A'], containerQty: 1500, moq: 1500, orderPoint: 600, minPrice: 6000, freight: true, costVersions: [{ label: '2024年版', fob: 28, rate: 140, freightPerUnit: 150 }, { label: '2025年版', fob: 29.5, rate: 150, freightPerUnit: 150 }, { label: '2026年版', fob: 30, rate: 150, freightPerUnit: 160 }] },
         { key: 'b', name: 'サンプルカートB', group: 'サンプルカート', pair: 'a', supplier: '架空商事', currency: 'USD', codes: ['DEMO-B'], containerQty: 1200, moq: 1200, orderPointMonths: 3, minPrice: 7000, freight: true, costVersions: [{ label: '2025年版', fob: 33, rate: 150, freightPerUnit: 160 }] },
-        { key: 'l', name: 'サンプルレベラー', group: 'サンプルレベラー', supplier: '架空工業', currency: 'USD', codes: ['DEMO-L'], anchor: { ym: 202611, qty: 150, label: '架空の工場カウント' }, containerQty: 120, moq: 100, costVersions: [{ label: '2025年版', fob: 800, rate: 150 }] },
+        { key: 'l', name: 'サンプルレベラー', group: 'サンプルレベラー', supplier: '架空工業', currency: 'USD', codes: ['DEMO-L'], anchor: { ym: 202611, qty: 150, label: '架空の工場カウント' }, containerQty: 120, parts: [{ name: 'サンプル部品A', usd: 2.5 }, { name: 'サンプル部品B', usd: 11.8 }], moq: 100, costVersions: [{ label: '2025年版', fob: 800, rate: 150 }] },
         { key: 's', name: 'レベラー用スプリング', group: 'サンプルレベラー', consume: [{ codes: ['DEMO-L'], ratio: 1, label: '本体' }], supplier: '架空工業', currency: 'USD', codes: ['DEMO-S'], costVersions: [{ label: '2025年版', fob: 60, rate: 150 }] },
         { key: 'x', name: '品目コード未設定の例', group: 'サンプルカート', supplier: '架空商事', currency: 'USD', codes: [], costVersions: [] }
       ]
