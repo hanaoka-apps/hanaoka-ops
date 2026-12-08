@@ -2177,7 +2177,11 @@ function renderVal(B){
   let tot={fa:0,fl:0,ga:0,gl:0};
   const sumRows=Object.entries(R.S).filter(([f,s])=>s.fa||s.fl||s.ga||s.gl||s.fn||s.gn).map(([f,s])=>{ for(const k in tot) tot[k]+=s[k];
     return `<tr><td><b>${esc(f)}</b></td><td class="n">${y(s.fa)}</td><td class="n">${y(s.fl)}</td><td class="n">${y(s.ga)}</td><td class="n">${y(s.gl)}</td><td class="n"><b>${y(s.fa+s.ga)}</b></td><td class="n"><b>${y(s.fl+s.gl)}</b></td><td class="n"><b>${y(s.fa+s.fl+s.ga+s.gl)}</b></td><td style="font-size:11px;color:#b45309">${s.noPrice?`単価なし ${s.noPrice}件 `:''}${s.noLab?`工数未取込 ${s.noLab}行`:''}</td></tr>`; }).join('');
-  const candShow=R.cand.filter(c=>VAL.open==='all'||(VAL.open==='flag'&&c.hard)||(VAL.open==='toku'&&c.toku)).filter(c=>!VAL.q||_normSearch(c.code+' '+c.name).includes(_normSearch(VAL.q))).filter(c=>!VAL.minDiff||Math.abs(c.diff||0)>=VAL.minDiff);
+  // 絞り込み（2026-12-09 室長依頼）：見る範囲（未判断を足した）・印・工場・メモの有無
+  const _cFac=c=>[...new Set((c.rows||[]).map(r=>r.fac))];
+  const candShow=R.cand.filter(c=>VAL.open==='all'||(VAL.open==='flag'&&c.hard)||(VAL.open==='toku'&&c.toku)||(VAL.open==='todo'&&c.hard&&!c.toku))
+    .filter(c=>!VAL.fFlag||c.flags.includes(VAL.fFlag)).filter(c=>!VAL.fFac||_cFac(c).includes(VAL.fFac))
+    .filter(c=>!VAL.fMemo||(VAL.fMemo==='yes'?!!memoMap()[c.code]:!memoMap()[c.code])).filter(c=>!VAL.q||_normSearch(c.code+' '+c.name).includes(_normSearch(VAL.q))).filter(c=>!VAL.minDiff||Math.abs(c.diff||0)>=VAL.minDiff);
   const flagTag=f=>`<span style="display:inline-block;border-radius:4px;padding:0 5px;margin:1px;font-size:11px;font-weight:700;background:${/0円/.test(f)?'#fef3c7':/単価なし/.test(f)?'#fee2e2':'#ede9fe'};color:${/0円/.test(f)?'#92400e':/単価なし/.test(f)?'#b91c1c':'#5b21b6'}">${esc(f)}</span>`;
   B.innerHTML=`
   <div class="note" style="line-height:1.7">工場別に <b>FUJIN管理（アプリの棚卸登録）</b>＋<b>FUJIN管理外（工場のExcel）</b> の 工数なし金額・工数金額 を出します。<br>
@@ -2209,9 +2213,14 @@ function renderVal(B){
   <div class="note">候補＝FUJIN単価がExcel単価の<b>半分以下</b>（<b>FUJINの方が高い品目はFUJINを採用</b>するので候補にしない）／<b>積上途中かも</b>／<b>単価なし</b>／<b>構成に0円の部品があってFUJINの方が安い</b>。「特採にする」で棚卸だけの単価にします（初期値はExcelの単価と社内工賃）。${dT?`保存済み：${fmtTs(dT.ts)}・${Object.keys((dT&&dT.data)||{}).length}品目（これまでの版 ${dT.versions}）`:'特採はまだありません。'}${VAL.tokuEdit?'　<b style="color:#b45309">保存していない変更があります</b>':''}</div>
   <div class="row" style="margin:6px 0;gap:6px;flex-wrap:wrap;align-items:center">
    <label><input type="radio" name="vOpen" value="flag" ${VAL.open==='flag'?'checked':''}> 候補（${R.cand.filter(c=>c.hard).length}）</label>
+   <label><input type="radio" name="vOpen" value="todo" ${VAL.open==='todo'?'checked':''}> まだ特採にしていない候補（${R.cand.filter(c=>c.hard&&!c.toku).length}）</label>
    <label><input type="radio" name="vOpen" value="toku" ${VAL.open==='toku'?'checked':''}> 特採にした品目（${nT}）</label>
    <label><input type="radio" name="vOpen" value="all" ${VAL.open==='all'?'checked':''}> 印のある品目すべて（${R.cand.length}）</label>
    <input id="vQ" placeholder="品目コード・名前" value="${esc(VAL.q)}" style="width:160px">
+   <select id="vFFlag" title="印で絞る"><option value="">印：すべて</option>${[...new Set(R.cand.flatMap(c=>c.flags))].map(f=>`<option ${VAL.fFlag===f?'selected':''}>${esc(f)}</option>`).join('')}</select>
+   <select id="vFFac" title="工場で絞る"><option value="">工場：すべて</option>${FACTORIES.map(f=>`<option ${VAL.fFac===f?'selected':''}>${esc(f)}</option>`).join('')}</select>
+   <select id="vFMemo" title="メモで絞る"><option value="">メモ：すべて</option><option value="yes" ${VAL.fMemo==='yes'?'selected':''}>メモあり</option><option value="no" ${VAL.fMemo==='no'?'selected':''}>メモなし</option></select>
+   <span style="color:#64748b;font-size:12px">表示 ${candShow.length}品目</span>
    <label>金額の差が <input id="vMin" inputmode="numeric" value="${VAL.minDiff||''}" placeholder="0" style="width:90px"> 円以上</label>
    <button class="s" id="vTokuBulk" title="表示中の候補のうち、まだ特採にしていてExcelの単価がある品目を、Excelの単価で特採にします（保存は「特採を保存」）">表示中の候補をまとめて特採にする（${candShow.filter(c=>c.hard&&!c.toku&&c.ex&&c.ex.u>0).length}）</button>
    <button class="s" id="vCandCsv">候補の一覧（CSV）</button>
@@ -2224,6 +2233,7 @@ function renderVal(B){
     <td>${c.toku?`<b>${y(c.toku.u)}</b>＋工数 ${y(c.toku.lab||0)}<br><small>${esc(c.toku.why||'')}</small><br><button class="s" data-tk-off="${esc(c.code)}">特採をやめる</button>`:(c.noEx?`<small style="color:#b45309">Excelに単価なし</small><br><button class="s" data-tk-on="${esc(c.code)}" title="単価を自分で入れるときだけ">単価を入れて特採</button>`:`<button class="s" data-tk-on="${esc(c.code)}">特採にする</button>`)}${(()=>{ const mm=memoMap()[c.code]; return `<div style="margin-top:4px">${mm?`<small style="display:block;background:#f1f5f9;border-radius:4px;padding:2px 5px">📝 ${esc(mm.t)}<span style="color:#94a3b8">（${esc(mm.by||'')}）</span></small>`:''}<button class="s" data-memo="${esc(c.code)}" style="font-size:11px;padding:1px 6px">${mm?'メモを直す':'メモ'}</button></div>`; })()}</td></tr>`).join('')||'<tr><td colspan="7" style="color:#64748b">該当なし</td></tr>'}
    </table></div>`;
   B.querySelectorAll('input[name=vOpen]').forEach(r=>r.onchange=()=>{ VAL.open=r.value; renderAdmin(); });
+  $('vFFlag').onchange=()=>{ VAL.fFlag=$('vFFlag').value; renderAdmin(); }; $('vFFac').onchange=()=>{ VAL.fFac=$('vFFac').value; renderAdmin(); }; $('vFMemo').onchange=()=>{ VAL.fMemo=$('vFMemo').value; renderAdmin(); };
   let _vqT=null; $('vQ').oninput=()=>{ clearTimeout(_vqT); _vqT=setTimeout(()=>{ VAL.q=$('vQ').value.trim(); renderAdmin(); },400); };
   B.querySelectorAll('[data-va]').forEach(a=>a.onclick=e=>{ e.preventDefault(); openVa(a.dataset.va); });
   let _vmT=null; $('vMin').oninput=()=>{ clearTimeout(_vmT); _vmT=setTimeout(()=>{ VAL.minDiff=Math.abs(Number(String($('vMin').value).replace(/[,，]/g,'')))||0; renderAdmin(); },400); };
