@@ -2141,7 +2141,9 @@ function valCompute(){
     const zp=x?zeroParts(c.code):[]; if(zp.length) flags.push('0円の部品あり');
     if(ex&&ex.u>0&&fu!=null){ if(fu<=ex.u*VAL_LO) flags.push('Excelの半分以下'); if(fu>=ex.u*VAL_HI) flags.push('Excelの2倍以上'); }
     // 0円部品は FUJIN の方が安いときだけ候補（高いときは0円部品が効いていない）
-    const hard=flags.filter(f=>f!=='0円の部品あり').length>0 || (zp.length&&ex&&fu!=null&&fu<ex.u);
+    // FUJINの方が高い（またはExcelと同じ）品目はFUJINを採用するので候補にしない（2026-12-09 室長確定）
+    const fujinHigher=!!(ex&&ex.u>0&&fu!=null&&fu>=ex.u);
+    const hard=!fujinHigher && (flags.filter(f=>f!=='0円の部品あり').length>0 || (zp.length&&ex&&fu!=null&&fu<ex.u));
     if(flags.length) cand.push({code:c.code, name:c.name, qty:c.qty, fu, lab:x?x.lab:0, ex, flags, zp, hard, diff:(ex&&fu!=null)?(fu-ex.u)*c.qty:null, toku:toku[c.code]||null, rows:c.rows}); }
   cand.sort((a,b)=>Math.abs(b.diff||0)-Math.abs(a.diff||0));
   // 管理外
@@ -2162,6 +2164,9 @@ function gaiExcluded(x){ const e=PERIOD&&GAI_EXCLUDE[PERIOD.id]; return !!(e&&e[
 function gaiFromEx(){ return VAL.ex.filter(x=>x.kind==='GAI'&&!gaiExcluded(x)).map(x=>({f:x.f, r:x.r, nm:x.nm, cls:x.cls, place:x.place, q:x.q||0, un:x.un, u:x.u, lab:laborOfRow(x.f,x.r), code:x.code, ans:x.ans})); }
 // ---- 画面 ----
 function renderVal(B){
+  // 押すたびに一番上に戻らないように、書き直す前のスクロール位置を覚えて戻す（2026-12-09）
+  const _sc=[B, B.parentElement, $('vCandBox')].map(e=>e?e.scrollTop:0), _fo=document.activeElement&&document.activeElement.id, _fs=_fo&&document.activeElement.selectionStart;
+  setTimeout(()=>{ const t=[B, B.parentElement, $('vCandBox')]; t.forEach((e,i)=>{ if(e&&_sc[i]) e.scrollTop=_sc[i]; }); if(_fo&&$(_fo)){ const f=$(_fo); f.focus(); try{ if(_fs!=null) f.setSelectionRange(_fs,_fs); }catch(_){} } },0);
   if(!TCOST.map){ B.innerHTML='<div class="note">単価・工数を読み込んでいます…</div>'; loadTanaCosts().then(()=>{ if(ATAB==='val') renderAdmin(); }, e=>{ B.innerHTML=`<div class="note" style="color:#b91c1c">単価を読めません：${esc(e.message)}</div>`; }); return; }
   if(!ITEM_MASTER){ B.innerHTML='<div class="note">品目マスタを読み込んでいます…</div>'; loadItemMaster().then(()=>{ if(ATAB==='val') renderAdmin(); }, e=>{ B.innerHTML=`<div class="note" style="color:#b91c1c">品目マスタを読めません：${esc(e.message)}</div>`; }); return; }
   if(!VAL.ex&&!VAL.autoTried&&!VAL.loading){ const L=confLinks(); if(L.share||L.f1||L.f3){ valAutoLoad(); } }
@@ -2199,29 +2204,29 @@ function renderVal(B){
   <div class="row" style="margin-top:6px;gap:6px"><button class="s" id="vGaiSave" ${R.live?'':'disabled'}>この内容で管理外を保存（確定の記録）</button>${R.mi.length?'<button class="s" id="vMiCsv">未確定の行（CSV）</button>':''}</div>
 
   <h3 style="margin:16px 0 6px">③ 特採単価（FUJINの単価が当てにならない品目）</h3>
-  <div class="note">候補＝FUJIN単価がExcel単価の<b>半分以下・2倍以上</b>／<b>積上途中かも</b>／<b>単価なし</b>／<b>構成に0円の部品があってFUJINの方が安い</b>。「特採にする」で棚卸だけの単価にします（初期値はExcelの単価と社内工賃）。${dT?`保存済み：${fmtTs(dT.ts)}・${Object.keys((dT&&dT.data)||{}).length}品目（これまでの版 ${dT.versions}）`:'特採はまだありません。'}${VAL.tokuEdit?'　<b style="color:#b45309">保存していない変更があります</b>':''}</div>
+  <div class="note">候補＝FUJIN単価がExcel単価の<b>半分以下</b>（<b>FUJINの方が高い品目はFUJINを採用</b>するので候補にしない）／<b>積上途中かも</b>／<b>単価なし</b>／<b>構成に0円の部品があってFUJINの方が安い</b>。「特採にする」で棚卸だけの単価にします（初期値はExcelの単価と社内工賃）。${dT?`保存済み：${fmtTs(dT.ts)}・${Object.keys((dT&&dT.data)||{}).length}品目（これまでの版 ${dT.versions}）`:'特採はまだありません。'}${VAL.tokuEdit?'　<b style="color:#b45309">保存していない変更があります</b>':''}</div>
   <div class="row" style="margin:6px 0;gap:6px;flex-wrap:wrap;align-items:center">
    <label><input type="radio" name="vOpen" value="flag" ${VAL.open==='flag'?'checked':''}> 候補（${R.cand.filter(c=>c.hard).length}）</label>
    <label><input type="radio" name="vOpen" value="toku" ${VAL.open==='toku'?'checked':''}> 特採にした品目（${nT}）</label>
    <label><input type="radio" name="vOpen" value="all" ${VAL.open==='all'?'checked':''}> 印のある品目すべて（${R.cand.length}）</label>
    <input id="vQ" placeholder="品目コード・名前" value="${esc(VAL.q)}" style="width:160px">
-   <label>金額の差が <input id="vMin" type="number" min="0" step="10000" value="${VAL.minDiff||''}" placeholder="0" style="width:90px"> 円以上</label>
-   <button class="s" id="vTokuBulk" title="表示中の候補のうち、まだ特採にしていてExcelの単価がある品目を、Excelの単価で特採にします（保存は「特採を保存」）">表示中の候補をまとめて特採にする（${candShow.filter(c=>!c.toku&&c.ex&&c.ex.u>0).length}）</button>
+   <label>金額の差が <input id="vMin" inputmode="numeric" value="${VAL.minDiff||''}" placeholder="0" style="width:90px"> 円以上</label>
+   <button class="s" id="vTokuBulk" title="表示中の候補のうち、まだ特採にしていてExcelの単価がある品目を、Excelの単価で特採にします（保存は「特採を保存」）">表示中の候補をまとめて特採にする（${candShow.filter(c=>c.hard&&!c.toku&&c.ex&&c.ex.u>0).length}）</button>
    <button class="s" id="vCandCsv">候補の一覧（CSV）</button>
    <button class="s" id="vTokuSave" ${VAL.tokuEdit?'':'disabled'} style="${VAL.tokuEdit?'background:#0f766e;color:#fff':''}">特採を保存</button><button class="s" id="vTokuUndo" ${VAL.tokuEdit?'':'disabled'}>変更を取り消す</button></div>
   ${VAL.ex?'':'<div class="note" style="color:#b45309">Excelを読み込むと、Excel単価との比較と特採の初期値が出ます。</div>'}
-  <div style="overflow:auto;max-height:55vh"><table><tr><th>品目</th><th ${th}>数量</th><th ${th}>FUJIN単価<br>（工数）</th><th ${th}>Excel単価<br>（社内工賃）</th><th ${th}>金額の差<br>（FUJIN−Excel）</th><th>印</th><th>特採単価</th></tr>
+  <div id="vCandBox" style="overflow:auto;max-height:55vh"><table><tr><th>品目</th><th ${th}>数量</th><th ${th}>FUJIN単価<br>（工数）</th><th ${th}>Excel単価<br>（社内工賃）</th><th ${th}>金額の差<br>（FUJIN−Excel）</th><th>印</th><th>特採単価</th></tr>
    ${candShow.slice(0,400).map(c=>`<tr><td><a href="#" data-va="${esc(c.code)}" title="FUJINの標準原価（積上）の中身を開く"><b>${esc(c.code)}</b> 🔍</a><br><small>${esc(c.name)}</small>${c.zp.length?`<br><small style="color:#92400e" title="${esc(c.zp.join(' '))}">0円：${esc(c.zp.slice(0,3).join('・'))}${c.zp.length>3?' ほか':''}</small>`:''}</td>
     <td class="n">${c.qty.toLocaleString('ja-JP')}</td><td class="n">${c.fu==null?'—':y(c.fu)}<br><small>${y(c.lab)}</small></td><td class="n">${c.ex?y(c.ex.u):'—'}<br><small>${c.ex&&c.ex.lab!=null?y(c.ex.lab):'—'}</small></td>
     <td class="n" style="color:${(c.diff||0)<0?'#b91c1c':'#1d4ed8'}">${c.diff==null?'—':y(c.diff)}</td><td>${c.flags.map(flagTag).join('')}</td>
     <td>${c.toku?`<b>${y(c.toku.u)}</b>＋工数 ${y(c.toku.lab||0)}<br><small>${esc(c.toku.why||'')}</small><br><button class="s" data-tk-off="${esc(c.code)}">特採をやめる</button>`:`<button class="s" data-tk-on="${esc(c.code)}">特採にする</button>`}</td></tr>`).join('')||'<tr><td colspan="7" style="color:#64748b">該当なし</td></tr>'}
    </table></div>`;
   B.querySelectorAll('input[name=vOpen]').forEach(r=>r.onchange=()=>{ VAL.open=r.value; renderAdmin(); });
-  $('vQ').onchange=()=>{ VAL.q=$('vQ').value.trim(); renderAdmin(); };
+  let _vqT=null; $('vQ').oninput=()=>{ clearTimeout(_vqT); _vqT=setTimeout(()=>{ VAL.q=$('vQ').value.trim(); renderAdmin(); },400); };
   B.querySelectorAll('[data-va]').forEach(a=>a.onclick=e=>{ e.preventDefault(); openVa(a.dataset.va); });
-  $('vMin').onchange=()=>{ VAL.minDiff=Number($('vMin').value)||0; renderAdmin(); };
+  let _vmT=null; $('vMin').oninput=()=>{ clearTimeout(_vmT); _vmT=setTimeout(()=>{ VAL.minDiff=Math.abs(Number(String($('vMin').value).replace(/[,，]/g,'')))||0; renderAdmin(); },400); };
   // まとめて特採：単価＝Excelの単価。工数＝工場Excelの社内工賃（無ければFUJINの工数を残す）。保存は「特採を保存」で
-  $('vTokuBulk').onclick=()=>{ const list=candShow.filter(c=>!c.toku&&c.ex&&c.ex.u>0); if(!list.length) return toast('まとめて特採にできる品目がありません',true);
+  $('vTokuBulk').onclick=()=>{ const list=candShow.filter(c=>c.hard&&!c.toku&&c.ex&&c.ex.u>0); if(!list.length) return toast('まとめて特採にできる品目がありません',true);
     const sumD=list.reduce((t,c)=>t+(c.diff||0),0);
     if(!confirm(`${list.length}品目を、Excelの単価で特採にします。\n工数なし金額の変化：${yen0(-sumD)}円\n（まだ保存されません。確認して「特採を保存」を押してください）`)) return;
     const t=Object.assign({}, tokuMap()), by=(me()||{}).name||'', at=new Date().toISOString();
