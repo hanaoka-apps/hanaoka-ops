@@ -2136,15 +2136,15 @@ function valCompute(){
   // 特採の候補
   const cand=[];
   for(const c of byCode.values()){ if(!c.qty) continue; const x=c.rows[0].x, p=x&&x.p, ex=exInfo(c.code), fu=x?x.std:null, flags=[];
-    if(!x) flags.push('単価なし');
+    if(!x||!(x.std>0)) flags.push('単価なし'); if(!(ex&&ex.u>0)) flags.push('Excelに単価なし');
     if(p&&p.partial) flags.push('積上途中かも');
     const zp=x?zeroParts(c.code):[]; if(zp.length) flags.push('0円の部品あり');
     if(ex&&ex.u>0&&fu!=null){ if(fu<=ex.u*VAL_LO) flags.push('Excelの半分以下'); if(fu>=ex.u*VAL_HI) flags.push('Excelの2倍以上'); }
     // 0円部品は FUJIN の方が安いときだけ候補（高いときは0円部品が効いていない）
     // FUJINの方が高い（またはExcelと同じ）品目はFUJINを採用するので候補にしない（2026-12-09 室長確定）
     const fujinHigher=!!(ex&&ex.u>0&&fu!=null&&fu>=ex.u);
-    const hard=!fujinHigher && (flags.filter(f=>f!=='0円の部品あり').length>0 || (zp.length&&ex&&fu!=null&&fu<ex.u));
-    if(flags.length) cand.push({code:c.code, name:c.name, qty:c.qty, fu, lab:x?x.lab:0, ex, flags, zp, hard, diff:(ex&&fu!=null)?(fu-ex.u)*c.qty:null, toku:toku[c.code]||null, rows:c.rows}); }
+    const hard=!fujinHigher && (flags.filter(f=>f!=='0円の部品あり'&&f!=='Excelに単価なし').length>0 || (zp.length&&ex&&fu!=null&&fu<ex.u));
+    if(flags.length) cand.push({code:c.code, name:c.name, qty:c.qty, fu, lab:x?x.lab:0, ex, flags, zp, hard, diff:(ex&&ex.u>0&&fu!=null&&fu>0)?(fu-ex.u)*c.qty:null, noEx:!(ex&&ex.u>0), noFu:!(fu>0), toku:toku[c.code]||null, rows:c.rows}); }
   cand.sort((a,b)=>Math.abs(b.diff||0)-Math.abs(a.diff||0));
   // 管理外
   // 管理外：共有Excelを読み込んでいれば毎回作り直す。読めないときは保存した版を使う
@@ -2218,8 +2218,8 @@ function renderVal(B){
   <div id="vCandBox" style="overflow:auto;max-height:55vh"><table><tr><th>品目</th><th ${th}>数量</th><th ${th}>FUJIN単価<br>（工数）</th><th ${th}>Excel単価<br>（社内工賃）</th><th ${th}>金額の差<br>（FUJIN−Excel）</th><th>印</th><th>特採単価</th></tr>
    ${candShow.slice(0,400).map(c=>`<tr><td><a href="#" data-va="${esc(c.code)}" title="FUJINの標準原価（積上）の中身を開く"><b>${esc(c.code)}</b> 🔍</a><br><small>${esc(c.name)}</small>${c.zp.length?`<br><small style="color:#92400e" title="${esc(c.zp.join(' '))}">0円：${esc(c.zp.slice(0,3).join('・'))}${c.zp.length>3?' ほか':''}</small>`:''}</td>
     <td class="n">${c.qty.toLocaleString('ja-JP')}</td><td class="n">${c.fu==null?'—':y(c.fu)}<br><small>${y(c.lab)}</small></td><td class="n">${c.ex?y(c.ex.u):'—'}<br><small>${c.ex&&c.ex.lab!=null?y(c.ex.lab):'—'}</small></td>
-    <td class="n" style="color:${(c.diff||0)<0?'#b91c1c':'#1d4ed8'}">${c.diff==null?'—':y(c.diff)}</td><td>${c.flags.map(flagTag).join('')}</td>
-    <td>${c.toku?`<b>${y(c.toku.u)}</b>＋工数 ${y(c.toku.lab||0)}<br><small>${esc(c.toku.why||'')}</small><br><button class="s" data-tk-off="${esc(c.code)}">特採をやめる</button>`:`<button class="s" data-tk-on="${esc(c.code)}">特採にする</button>`}</td></tr>`).join('')||'<tr><td colspan="7" style="color:#64748b">該当なし</td></tr>'}
+    <td class="n" style="color:${(c.diff||0)<0?'#b91c1c':'#1d4ed8'}">${c.diff==null?`<small style="color:#64748b">${c.noEx&&c.noFu?'両方に単価なし':c.noEx?'Excelに単価なし':'FUJINに単価なし'}</small>`:y(c.diff)}</td><td>${c.flags.map(flagTag).join('')}</td>
+    <td>${c.toku?`<b>${y(c.toku.u)}</b>＋工数 ${y(c.toku.lab||0)}<br><small>${esc(c.toku.why||'')}</small><br><button class="s" data-tk-off="${esc(c.code)}">特採をやめる</button>`:(c.noEx?`<small style="color:#b45309">Excelに単価なし</small><br><button class="s" data-tk-on="${esc(c.code)}" title="単価を自分で入れるときだけ">単価を入れて特採</button>`:`<button class="s" data-tk-on="${esc(c.code)}">特採にする</button>`)}</td></tr>`).join('')||'<tr><td colspan="7" style="color:#64748b">該当なし</td></tr>'}
    </table></div>`;
   B.querySelectorAll('input[name=vOpen]').forEach(r=>r.onchange=()=>{ VAL.open=r.value; renderAdmin(); });
   let _vqT=null; $('vQ').oninput=()=>{ clearTimeout(_vqT); _vqT=setTimeout(()=>{ VAL.q=$('vQ').value.trim(); renderAdmin(); },400); };
@@ -2248,7 +2248,7 @@ function renderVal(B){
   if($('vMiCsv')) $('vMiCsv').onclick=()=>{ const out=[['工場','原本行','品目','FUJINコード','正しい在庫（回答）','Excel数量','単位','Excel単価','金額']]; for(const x of R.mi) out.push([x.f,x.r,x.nm,x.code,x.ans,x.q,x.un,x.u,(x.q||0)*(x.u||0)]);
     download(`棚卸_未確定の行_${PERIOD.id}_${new Date().toISOString().slice(0,10)}.csv`,'\uFEFF'+out.map(r=>r.map(v=>{ const s=String(v==null?'':v); return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }).join(',')).join('\r\n'),'text/csv'); };
   B.querySelectorAll('[data-tk-on]').forEach(b=>b.onclick=()=>{ const code=b.dataset.tkOn, c=R.cand.find(x=>x.code===code); const ex=c&&c.ex;
-    const u=prompt(`${code} の特採単価（工数なし・円）`, ex?ex.u:(c&&c.fu!=null?Math.round(c.fu*100)/100:'')); if(u==null||u===''||!isFinite(Number(u))) return;
+    const u=prompt(`${code} の特採単価（工数なし・円）`, ex&&ex.u>0?ex.u:''); if(u==null) return; if(u===''||!isFinite(Number(u))||!(Number(u)>0)) return toast('特採単価は0より大きい数を入れてください（単価が無いまま特採にはしません）',true);
     const l=prompt(`${code} の工数（円/個。工場Excelの社内工賃。無ければ0）`, ex&&ex.lab!=null?Math.round(ex.lab*100)/100:0); if(l==null||!isFinite(Number(l))) return;
     const why=prompt('理由（例：積上途中・0円部品・単位違い）', c?c.flags.join('・'):'')||'';
     VAL.tokuEdit=Object.assign({}, tokuMap(), {[code]:{u:Number(u), lab:Number(l)||0, why, by:(me()||{}).name||'', at:new Date().toISOString(), fujin:c&&c.fu, excel:ex&&ex.u}}); renderAdmin(); });
