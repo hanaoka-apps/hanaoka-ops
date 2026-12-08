@@ -110,12 +110,10 @@
     <button class="tab" data-tab="stock">在庫の推移</button>
     <button class="tab" data-tab="orderlist">今回の発注</button>
     <button class="tab" data-tab="cost">原価の推移</button>
-    <button class="tab" data-tab="orders">注残</button>
     <button class="tab" data-tab="status">発注状況</button>
     <button class="tab" data-tab="shiire">月次の仕入</button>
     <button class="tab" data-tab="tana">実棚の履歴</button>
     <button class="tab" data-tab="tjm">TJM見積もり</button>
-    <button class="tab" data-tab="find">品目を探す</button>
   </div>
   <main>
     <div id="msg"></div>
@@ -537,7 +535,7 @@ function render() {
     return;
   }
   if (!CALC) { view.innerHTML = '<div class="card"><span class="spin"></span> 読み込み中…</div>'; return; }
-  ({ overview: vOverview, stock: vStock, orderlist: vOrderList, cost: vCost, orders: vOrders, status: vStatus, shiire: vShiire, tjm: vTjm, tana: vTana, find: vFind }[STATE.tab] || vOverview)(view);
+  ({ overview: vOverview, stock: vStock, orderlist: vOrderList, cost: vCost, status: vStatus, shiire: vShiire, tjm: vTjm, tana: vTana }[STATE.tab] || vOverview)(view);
   bindProductSelect();
 }
 
@@ -631,6 +629,7 @@ function stockSection(c, solo) {
     ${rowOf('月末在庫', r => r.end, 'cur')}
     ${c.p.anchor ? `<tr class="sub"><th>在庫の根拠</th>${rs.map(r => `<td class="${cm(r).trim()}" style="text-align:right;font-size:12px">${r.ym === c.p.anchor.ym ? '<span class="badge b-blue">実棚 ' + fmt(c.p.anchor.qty) + '</span>' : (r.kind === 'cur' ? '<span class="badge b-gray">' + (c.stock.basis === 'anchor' ? '計算 ' : 'SMILE ') + fmt(c.stock.value) + '</span>' : '')}</td>`).join('')}</tr>` : ''}
     ${(c.p.parts || []).length ? `<tr class="sub"><th>部品の発注</th>${rs.map(r => { const q = c.pl.rc[r.ym]; if (r.kind === 'past' || !(q > 0)) return `<td class="${cm(r).trim()}"></td>`; const n = ordLines(c, r.ym).rows.filter(x => x.part && x.qty > 0).length; return `<td class="${cm(r).trim()}" style="text-align:right"><button class="ordBtn" data-key="${key}" data-ym="${r.ym}">${n ? '部品' + n + '件 ✎' : '部品を発注'}</button></td>`; }).join('')}</tr>` : ''}
+    ${c.open.usable ? `<tr class="sub"><th>注残（受注済み）</th>${rs.map(r => { const n = r.kind === 'past' ? 0 : (r.orders || 0); return `<td class="${cm(r).trim()}" style="text-align:right">${n > 0 ? `<button class="ordBtn openBtn" data-key="${key}" data-ym="${r.ym}">${fmt(n)}</button>` : ''}</td>`; }).join('')}</tr>` : ''}
     <tr class="sub"><th>入荷の区分</th>${rs.map(r => { const a = (c.arrivals || []).find(x => x.ym === r.ym); return `<td class="${cm(r).trim()}" style="text-align:right;font-size:12px">${a ? (a.kind === 'ordered' ? '<span class="badge b-green">発注済み</span>' : '<span class="badge b-amber">見込み</span>') : ''}</td>`; }).join('')}</tr>
     </tbody></table></div>
     <p class="note">グレーの数は、システムが出した数です（予測出荷＝直近6か月の平均、入荷＝過去は SMILE の受入・今月以降は SMILE の発注済み）。黒い数は、あなたが入れた数です。数字を入れて確定すると保存されて、みんなに反映します。空にするとグレーに戻ります。<br>月末在庫＝前の月末在庫＋入荷−出荷（過去の月は、いまの SMILE 在庫から逆算）。<br>参考：直近3か月の平均 ${fmt(IP.avgMonthly(c.sales, CALC.curYm, 3))}、直近6か月の平均 ${fmt(c.avg)}${c.p.consume && c.p.consume.length ? '<br>この製品は、本体の出荷・注残に合わせて減ります（' + c.p.consume.map(x => esc((x.label || '') + ' 1台につき' + (x.ratio == null ? 1 : x.ratio) + '本')).join('、') + '）。' : ''}</p></div>`;
@@ -647,7 +646,8 @@ function vStock(view) {
   view.innerHTML = h;
   const gv = document.getElementById('grpView'); if (gv) gv.onchange = () => { STATE.groupView = gv.checked; render(); };
   view.querySelectorAll('.plIn').forEach(el => el.onfocus = () => el.select());
-  view.querySelectorAll('.ordBtn').forEach(b => b.onclick = () => openOrdModal(b.dataset.key, +b.dataset.ym));
+  view.querySelectorAll('.ordBtn:not(.openBtn)').forEach(b => b.onclick = () => openOrdModal(b.dataset.key, +b.dataset.ym));
+  view.querySelectorAll('.openBtn').forEach(b => b.onclick = () => openOpenModal(b.dataset.key, +b.dataset.ym));
   view.querySelectorAll('.splIn').forEach(el => el.onchange = () => { (STATE.split = STATE.split || {})[el.dataset.pair] = Object.assign({}, STATE.split[el.dataset.pair], { qty: Math.max(0, numIn(el.value) || 0) }); render(); });
   view.querySelectorAll('.splFt').forEach(el => el.onchange = () => { (STATE.split = STATE.split || {})[el.dataset.pair] = Object.assign({}, STATE.split[el.dataset.pair], { ft: el.value }); render(); });
   view.querySelectorAll('.plIn').forEach(el => el.onchange = async () => {
@@ -720,6 +720,18 @@ function openOrdModal(key, ym) {
   const close = () => { m.remove(); render(); };
   document.getElementById('ordClose').onclick = close; m.onclick = e => { if (e.target === m) close(); };
 }
+function openOpenModal(key, ym) {   // その月の注残（受注済み・未出荷）の中身
+  const c = CALC.products.find(x => x.p.key === key); if (!c) return;
+  const cu = CALC.curYm, list = c.open.list.filter(o => { const k = o.due ? IP.ymOf(o.due) : 0; return ym === cu ? (k <= cu) : k === ym; });
+  const tot = list.reduce((s2, o) => s2 + o.qty, 0);
+  const trs = list.map(o => `<tr><td>${esc(o.no || '—')}</td><td>${esc(o.cust)}</td><td>${esc(o.item)}</td><td class="num">${fmt(o.qty)}</td><td>${dl(o.due)}</td></tr>`).join('');
+  let m = document.getElementById('ordModal'); if (!m) { m = document.createElement('div'); m.id = 'ordModal'; m.className = 'modalBg'; document.body.appendChild(m); }
+  m.innerHTML = `<div class="modal"><h2 style="margin-top:0">${esc(c.p.name)}　${IP.ymLabel(ym)}の注残（受注済み・未出荷）　${list.length}件／${fmt(tot)}</h2>
+    <div class="scroll"><table><thead><tr><th>受注No</th><th>得意先</th><th>品目</th><th class="num">数量</th><th>納期</th></tr></thead><tbody>${trs || '<tr><td colspan="5" class="muted">該当なし</td></tr>'}</tbody></table></div>
+    <p class="note">Sales HUB の「注残」と同じ判定です（完納区分が空のもの。分納のときは受注残数）。${ym === cu ? '今月分には、納期が過ぎたものと納期なしのものも入っています。' : ''}</p>
+    <div class="row" style="justify-content:flex-end"><button id="ordClose">閉じる</button></div></div>`;
+  const close = () => m.remove(); document.getElementById('ordClose').onclick = close; m.onclick = e => { if (e.target === m) close(); };
+}
 function ordSummary() {   // 入荷に数量を入れた月ごとの発注内容（本体＋部品）
   const out = [];
   CALC.products.forEach(c => {
@@ -777,19 +789,6 @@ function orderBuilder(c) {
     <div class="scroll"><table><thead><tr><th>品目</th><th class="num">単価（${unitLabel}）</th><th class="num">数量</th><th class="num">金額（${unitLabel}）</th><th class="num">円換算</th></tr></thead><tbody>${trs}
       <tr class="cur"><td><b>商品代の合計</b></td><td></td><td></td><td class="num"><b>${fmt1(totU)}</b></td><td class="num"><b>${fmt(totU * rate)}</b></td></tr></tbody></table></div>
     <p class="note">単価は、設定の最新の仕入れ値です。円換算は今の社内レート（${fmt1(CALC.fx.rate)}円）です。運賃・通関などの諸掛は含みません${p.freight ? `（40FT 1本の諸掛の目安：${fmt(IP.freightTotal(CALC.freight, CALC.fx.rate))}円）` : ''}。数量を変えると、その場で合計が変わります。</p></div>`;
-}
-
-function vOrders(view) {
-  const c = cur();
-  if (!c) { view.innerHTML = '<div class="card">製品がありません</div>'; return; }
-  let h = `<div class="row">${productSelect()}</div>`;
-  if (!c.hasCodes) { view.innerHTML = h + '<div class="warn">品目コードが未設定です。</div>'; return; }
-  if (!c.open.usable) { view.innerHTML = h + `<div class="warn">${esc(c.open.reason || '注残が読めません')}</div>`; return; }
-  const trs = c.open.list.map(o => `<tr><td>${esc(o.no || '—')}</td><td>${esc(o.cust)}</td><td>${esc(o.item)}</td><td class="num">${fmt(o.qty)}</td><td>${dl(o.due)}</td></tr>`).join('');
-  h += `<div class="kpis"><div class="kpi"><div class="v">${fmt(c.open.total)}</div><div class="l">注残の合計（${c.open.list.length}件）</div></div></div>
-    <div class="card"><h2>注残（受注済み・未出荷）</h2><div class="scroll"><table><thead><tr><th>受注No</th><th>得意先</th><th>品目</th><th class="num">数量</th><th>納期</th></tr></thead><tbody>${trs || '<tr><td colspan="5" class="muted">注残はありません</td></tr>'}</tbody></table></div>
-    <p class="note">Sales HUB の「注残」と同じ判定です（完納区分が空のもの。分納のときは受注残数）。</p></div>`;
-  view.innerHTML = h;
 }
 
 function statusLines() {
@@ -915,29 +914,6 @@ function vTjm(view) {   // TJMへの見積もり：基準価格（円・基準�
     const tsv = ['品目\t単価\t個数\t合計'].concat(lines.map(l => [l.it.label.replace(/\n/g, ' '), l.unit, l.q, l.sum].join('\t')), ['追加運賃費用（$' + fUsd + '）\t' + fUnit + '\t1\t' + fUnit, '合計\t\t\t' + total]).join('\n');
     try { await navigator.clipboard.writeText(tsv); alert('コピーしました。'); } catch (e) { alert('コピーできませんでした：' + e.message); }
   };
-}
-
-function vFind(view) {
-  view.innerHTML = `<div class="card"><h2>品目を探す（設定ファイルに書く品目コードを調べる）</h2>
-    <div class="row"><input type="text" id="findQ" placeholder="品目名やコードの一部（例：PAL、ﾌﾗｯﾄ）" style="min-width:320px"><button class="btn" id="findBtn">探す</button></div>
-    <div id="findOut" class="note">売上データにある品目を、直近12か月の売上数の多い順に出します。</div></div>`;
-  const run = () => {
-    const q = IP.nk(document.getElementById('findQ').value).toLowerCase();
-    const out = document.getElementById('findOut');
-    if (!q) { out.textContent = '探す言葉を入れてください'; return; }
-    const rows = (DATA.facts && DATA.facts.rows) || [], since = IP.addMonths(CALC.curYm, -11), m = {};
-    rows.forEach(r => {
-      const code = IP.nk(r[18]), name = IP.nk(r[19]);
-      if (!(code.toLowerCase().includes(q) || name.toLowerCase().includes(q))) return;
-      const o = m[code] || (m[code] = { code, name, qty: 0, last: 0 });
-      if (+r[0] >= since) o.qty += IP.num(r[20]);
-      if (+r[0] > o.last) o.last = +r[0];
-    });
-    const list = Object.values(m).sort((a, b) => b.qty - a.qty).slice(0, 40);
-    out.innerHTML = list.length ? `<table><thead><tr><th>品目コード</th><th>品目名</th><th class="num">直近12か月の売上数</th><th>最後の売上月</th></tr></thead><tbody>${list.map(o => `<tr><td>${esc(o.code)}</td><td>${esc(o.name)}</td><td class="num">${fmt(o.qty)}</td><td>${IP.ymLabel(o.last)}</td></tr>`).join('')}</tbody></table>` : '見つかりませんでした';
-  };
-  document.getElementById('findBtn').onclick = run;
-  document.getElementById('findQ').onkeydown = e => { if (e.key === 'Enter') run(); };
 }
 
 document.getElementById('tabs').onclick = e => { const t = e.target.closest('.tab'); if (t) { STATE.tab = t.dataset.tab; render(); } };
