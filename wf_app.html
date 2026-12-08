@@ -98,6 +98,7 @@ h2{font-size:18px;margin:0 0 6px}
 .kv .k{color:var(--sub)}.kv .kv-sec{grid-column:1 / -1;font-weight:600;font-size:13px;color:var(--pri);border-bottom:1px solid var(--line);padding:8px 0 3px;margin-top:4px}.kv .kv-sec:first-child{padding-top:0;margin-top:0}.kv .v{white-space:pre-wrap;word-break:break-word}
 .kv .v.changed{background:#fff3b0;border-radius:3px;padding:0 4px}
 .kv .v .was{display:block;color:var(--sub);font-size:12px;text-decoration:line-through}
+.tbl td.changed{background:#fff3b0}
 .return-banner{border:1px solid var(--warn);border-left:5px solid var(--warn);background:var(--warn-l);border-radius:6px;padding:10px 14px;margin-bottom:14px}
 .return-banner b{color:var(--warn)}
 .return-banner{border-color:#e7b3ad;border-left-color:var(--ng);background:var(--ng-l)}.return-banner b{color:var(--ng)}
@@ -2343,6 +2344,9 @@ function dataCard(form, data, prev, ctx = {}) {
     fields.filter((f, i, a) => f.type !== 'section' || (a[i + 1] && a[i + 1].type !== 'section')).map(f => {
       if (f.type === 'section') return `<div class="kv-sec">${esc(f.label)}</div>`;
       const v = data[f.key], changed = prev && JSON.stringify(prev[f.key] ?? null) !== JSON.stringify(v ?? null);
+      // 表は、変わったセルだけ黄色にして前回の値を出す（なくなった行は線を引いて残す）
+      if (changed && f.type === 'table' && Array.isArray(v) && v.length && Array.isArray(prev[f.key]) && prev[f.key].length)
+        return `<div class="k">${esc(f.label)}</div><div class="v">${tableView(f, v, receiptOffsets(form ? form.fields : [], data)[f.key], prev[f.key])}<span class="muted" style="font-size:12px">黄色＝前回から変わったところ</span></div>`;
       return `<div class="k">${esc(f.label)}</div><div class="v ${changed ? 'changed' : ''}">${show(f, v)}${changed ? `<span class="was">前回: ${prev[f.key] == null || prev[f.key] === '' ? '（未入力）' : (f.type === 'table' ? '（表）' : f.type === 'file' ? esc(fileNames(prev[f.key])) : esc(Array.isArray(prev[f.key]) ? prev[f.key].join('、') : prev[f.key]))}</span>` : ''}</div>`;
     }).join('') + '</div></div>';
 }
@@ -2389,9 +2393,21 @@ function renumberRows() {
   const off = receiptOffsets(ed.form.fields, ed.data);
   document.querySelectorAll('#flds td[data-rn]').forEach(td => { const [k, i] = td.dataset.rn.split('.'); td.textContent = (off[k] || 0) + Number(i) + 1; });
 }
-function tableView(f, rows, off = 0) {
+/* prev：再申請のときの前回の行。あれば、変わったセルを黄色にして前回の値を出し、なくなった行は線を引いて残す */
+function tableView(f, rows, off = 0, prev = null) {
+  const txt = (c, r) => c.type === 'currency' || c.type === 'calc' ? yen(r[c.key]) : c.type === 'user' ? nameOf(r[c.key]) : r[c.key];
+  const same = (a, b) => JSON.stringify(a ?? '') === JSON.stringify(b ?? '');
+  const td = (c, r, i) => {
+    if (!prev) return `<td>${esc(txt(c, r))}</td>`;
+    const p = prev[i];
+    if (!p) return `<td class="changed">${esc(txt(c, r))}</td>`;   // 足された行
+    if (same(p[c.key], r[c.key])) return `<td>${esc(txt(c, r))}</td>`;
+    const was = p[c.key] == null || p[c.key] === '' ? '（未入力）' : txt(c, p);
+    return `<td class="changed">${esc(txt(c, r))}<span class="was">前回: ${esc(was)}</span></td>`;
+  };
+  const gone = prev ? prev.slice(rows.length).map((p, j) => `<tr class="gone"><td class="muted">${off + rows.length + j + 1}</td>${f.columns.map(c => `<td><span class="was">${esc(txt(c, p) ?? '')}</span></td>`).join('')}</tr>`).join('') : '';
   return `<table class="tbl"><tr><th>No.</th>${f.columns.map(c => `<th>${esc(c.label)}</th>`).join('')}</tr>` +
-    rows.map((r, i) => `<tr><td class="muted">${off + i + 1}</td>${f.columns.map(c => `<td>${esc(c.type === 'currency' || c.type === 'calc' ? yen(r[c.key]) : c.type === 'user' ? nameOf(r[c.key]) : r[c.key])}</td>`).join('')}</tr>`).join('') + '</table>';
+    rows.map((r, i) => `<tr><td class="muted">${off + i + 1}</td>${f.columns.map(c => td(c, r, i)).join('')}</tr>`).join('') + gone + '</table>';
 }
 function returnBanner(lr, canRe) {
   if (!lr) return '';
@@ -3210,7 +3226,7 @@ function formSummary(f) {
     return w(c); };
   // AI に伝える決まり：社員を選ぶ欄は画面で選ぶ（AI は入れない）、日付の範囲（申請前の確認と同じ。max・minField）。short は表の列用
   const rule = (x, short) => {
-    if (x.type === 'user') return short ? '（画面で選ぶ。AI は入れない）' : ' 画面で選ぶ欄（AI は入れない。名前は聞かず、「下書きの画面で選んでください」と案内する）';
+    if (x.type === 'user') return short ? '（画面で選ぶ。AI は入れない）' : ' 画面で選ぶ欄（AI は入れない。名前は聞かず、「このあと『申請内容を確認する』を押して開く画面で選んでください」と案内する）';
     if (x.type !== 'date') return '';
     const p = [x.max === 'today' ? '今日まで' : '', x.minField ? `${lab[x.minField] || x.minField}以降` : ''].filter(Boolean);
     return !p.length ? '' : short ? `（${p.join('・')}）` : ` 日付は${p.join('・')}（合わない日付は入れず、正しい日付を聞き直す。「正しければそのままで大丈夫」とは言わない）`;
@@ -3220,7 +3236,7 @@ function formSummary(f) {
     if (fd.type === 'note') return `（説明）${fd.text}`;
     if (['tabs', 'calc'].includes(fd.type) || !fd.label) return fd.type === 'calc' ? `- ${fd.label}：自動で計算（入れない）` : '';
     const o = ['select', 'radio', 'checkbox'].includes(fd.type) ? optsForAi(fd, lab) : [];
-    return `- ${fd.key}「${fd.label}」${fd.required ? '［必須］' : fd.requiredIf ? `［${cond(fd.requiredIf)} のとき必須］` : ''}${o.length ? ' 選択肢：' + o.join('／') : ''}${fd.type === 'table' ? ' 表（列：' + fd.columns.map(c => c.label + (c.required ? '［必須］' : c.requiredIf ? `［${colCond(fd, c.requiredIf)} の行で必須］` : '') + rule(c, true)).join('・') + '）' : ''}${fd.type === 'file' ? ' 添付（この画面の「書類を置く」で）' : ''}${rule(fd)}${fd.showIf ? `（${cond(fd.showIf)} のときだけ）` : ''}${fd.help ? ' ※' + fd.help : ''}`;
+    return `- ${fd.key}「${fd.label}」${fd.required ? '［必須］' : fd.requiredIf ? `［${cond(fd.requiredIf)} のとき必須］` : ''}${o.length ? ' 選択肢：' + o.join('／') : ''}${fd.type === 'table' ? ' 表（列：' + fd.columns.map(c => c.label + (c.required ? '［必須］' : c.requiredIf ? `［${colCond(fd, c.requiredIf)} の行で必須］` : '') + rule(c, true)).join('・') + '）' : ''}${fd.type === 'file' ? ' 添付（この画面の「書類を置く」で。申請の画面であとから添付してもよい。「書類はない」「あとで出す」と言われたら、一度だけ、要る書類と出し方（申請の画面で添付する、または欄の説明にある出し方）を伝え、それ以上は求めない。要らないとは言わない）' : ''}${rule(fd)}${fd.showIf ? `（${cond(fd.showIf)} のときだけ）` : ''}${fd.help ? ' ※' + fd.help : ''}`;
   }).filter(Boolean).join('\n');
 }
 async function consultTurn(text, file, hidden) {   // hidden：入口で見せた受け答えの続き（社員の文はもう出ているので、ここでは出さない）
@@ -3234,8 +3250,8 @@ async function consultTurn(text, file, hidden) {   // hidden：入口で見せ�
     const sch = aiSchema(C.form);
     const schema = { type: 'object', additionalProperties: false, required: ['reply', 'fields', 'missing', 'ready', 'noApply'], properties: {
       reply: { type: 'string', description: '社員への返事（短く。聞くことは2〜3個まで）' }, fields: sch.properties.fields,
-      missing: { type: 'array', items: { type: 'string' }, description: 'まだ足りない項目の名前（必須・必要な書類）' },
-      ready: { type: 'boolean', description: '必須がそろい、書類も確かめた' }, noApply: { type: 'string', description: '申請が要らない場合に当たるとき、その理由（一覧の when）。当たらなければ空の文字' } } };
+      missing: { type: 'array', items: { type: 'string' }, description: 'まだ足りない項目の名前（必須・必要な書類。「あとで出す」と言われた書類は入れない）' },
+      ready: { type: 'boolean', description: '必須がそろい、書類も確かめた（書類は、置いてもらったか「ない・あとで出す」と言われていればよい）' }, noApply: { type: 'string', description: '申請が要らない場合に当たるとき、その理由（一覧の when）。当たらなければ空の文字' } } };
     const d = new Date(), today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const ctx = [`## したいこと：${C.it.label}`,
       C.confirmed ? '' : '（これは入口の AI が選んだ候補で、本人はまだ決めていません。本人が言ったことだけを本人の言葉として扱い、言っていないことを決めつけない。本人の答えがこの申請に合わないときは、画面の「別の申請にする」を案内する）',
@@ -3808,7 +3824,7 @@ function preview() {
   updateReqLeft();
   const res = routeFor(st.editor);
   const real = a => res.test && a && a.length ? `<br><small class="muted">本番なら：${esc(a.map(nameOf).join(' / '))}</small>` : '';
-  $('preview').innerHTML = (res.test ? `<div class="return-banner" style="margin-bottom:8px">🧪 テスト中の申請書です。承認・後処理・回覧は役割「${esc(res.test)}」の人だけに回り、本番の担当者には通知が届きません。件名に「【テスト】」を付けてください。</div>` : '') +
+  $('preview').innerHTML = (res.test ? `<div class="return-banner" style="margin-bottom:8px">🧪 テスト中の申請書です。承認・後処理・回覧は役割「${esc(res.test)}」の人だけに回り、本番の担当者には通知が届きません。件名の頭には「【テスト】」が自動で付きます。</div>` : '') +
     (res.errors.length ? `<div class="errbox">${res.errors.map(esc).join('<br>')}</div>` : '') +
     '<div class="proute">' + res.route.map(s => `<div class="${s.skipped ? 'skip' : ''} ${s.type === '決裁' ? 'kessai' : ''}"><b>${esc(s.name)}</b>（${esc(s.type)}）<br>${s.skipped ? esc(s.reason) : esc(s.upns.map(nameOf).join(' / ')) + (s.upns.length > 1 ? (s.mode === 'all' ? '（全員）' : '（いずれか）') : '') + (s.skipped ? '' : real(s.realUpns))}${!s.skipped && s.delegates && Object.keys(s.delegates).length ? `<br><span style="color:var(--warn)">🏖 ${esc(Object.entries(s.delegates).map(([u, d]) => nameOf(u) + ' は不在中 → 代理：' + nameOf(d)).join('、'))}</span>` : ''}</div>`).join('') + '</div>' +
     (res.post.length ? `<h3>決裁後の後処理</h3><div class="muted">${res.post.map(p => esc(p.name) + '：' + esc(p.upns.map(nameOf).join('・')) + real(p.realUpns)).join('<br>')}</div>` : '') +
@@ -3917,9 +3933,11 @@ async function submit() {
   // 条件で隠れている項目の値は送らない（前に入れた値が残っていても）
   ed.data = Object.fromEntries(Object.entries(ed.data).filter(([k]) => { const fd = f.fields.find(x => x.key === k); return !fd || isShown(fd, ed.data); }));
   // 件名：{項目} を値に置き換える。{表.列} は表のその列を「・」でつなぐ
-  const title = (f.TitleTemplate || '{subject}').replace(/\{(\w+)(?:\.(\w+))?\}/g, (_, k, c) => { const v = ed.data[k];
+  const title0 = (f.TitleTemplate || '{subject}').replace(/\{(\w+)(?:\.(\w+))?\}/g, (_, k, c) => { const v = ed.data[k];
     if (c) return [...new Set((v || []).map(r => r[c]).filter(Boolean))].join('・');
     return Array.isArray(v) ? v.join('・') : (v ?? ''); }).replace(/（\s*）/g, '').trim() || f.Title;
+  // テスト中の経路なら、件名の頭に【テスト】を付ける（件名が自動で作られる申請書でも付くように。もう付いていれば足さない）
+  const title = res.test && !title0.includes('【テスト】') ? '【テスト】' + title0 : title0;
   // SummaryFields: "Amount=total;PartnerName=vendor" → 検索用の列へ
   const summary = Object.fromEntries((f.SummaryFields || '').split(';').filter(Boolean).map(x => x.split('=')).map(([c, k]) => [c, ed.data[k]]));
   const payload = { prefix: f.NumberPrefix, title, formVersion: f.Version, workflowVersion: res.wf.Version,
