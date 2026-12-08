@@ -2115,6 +2115,12 @@ async function valAutoLoad(force){
 function laborOfRow(f, r){ const m=VAL.labor[f]; return (m&&r!=null&&m.has(r))?m.get(r):null; }
 // 品目コードからExcelの単価・社内工賃（特採の初期値）
 function exInfo(code){ if(!VAL.ex) return null; if(VAL._exFor!==VAL.ex){ VAL._exIdx=new Map(); for(const x of VAL.ex){ if(!x.code) continue; const l=VAL._exIdx.get(x.code)||[]; l.push(x); VAL._exIdx.set(x.code,l); } VAL._exFor=VAL.ex; } const rs=VAL._exIdx.get(code)||[]; if(!rs.length) return null; const r=rs.find(x=>x.u>0)||rs[0]; let lab=null; for(const x of rs){ const y=laborOfRow(x.f,x.r); if(y){ lab=y; break; } } return {u:r.u, lab, rows:rs.map(x=>x.f+'/'+x.r)}; }
+// 品目の中身（付加価値アプリの品目画面）を、この画面の上に開く。棚卸の特採単価は出ない（FUJINの積上の参考）。2026-12-09 室長依頼
+function openVa(code){ const m=String(baseCostMonth()||'').replace('-',''), hash=`#va_item=${encodeURIComponent(code)}&va_month=${m}&t=${Date.now()}`; let ov=$('vaOv');
+  if(!ov){ ov=document.createElement('div'); ov.id='vaOv'; ov.style.cssText='position:fixed;inset:3vh 3vw;z-index:100000;background:#fff;border-radius:12px;box-shadow:0 10px 40px rgba(0,0,0,.35);display:flex;flex-direction:column';
+    ov.innerHTML=`<div style="display:flex;gap:10px;align-items:center;padding:8px 12px;background:#fef3c7;border-radius:12px 12px 0 0;font-size:13px;line-height:1.5"><b>FUJINの標準原価（積上）の中身</b><span>比べるための参考です。棚卸の特採単価はここには出ません。開くたびに最初の読み込みに少し時間がかかります。</span><span style="flex:1"></span><button class="s" id="vaClose">閉じる ✕</button></div><iframe id="vaFrame" title="品目の中身" style="flex:1;border:0;width:100%;border-radius:0 0 12px 12px"></iframe>`;
+    document.body.appendChild(ov); $('vaClose').onclick=()=>{ ov.style.display='none'; }; $('vaFrame').src='value_analysis.html'+hash; return; }
+  ov.style.display='flex'; try{ $('vaFrame').contentWindow.location.hash=hash; }catch(_){ $('vaFrame').src='value_analysis.html'+hash; } }
 // ---- 計算 ----
 function valCompute(){
   const toku=tokuMap(), items=whItems(), byCode=new Map(), rows=[];
@@ -2205,13 +2211,14 @@ function renderVal(B){
    <button class="s" id="vTokuSave" ${VAL.tokuEdit?'':'disabled'} style="${VAL.tokuEdit?'background:#0f766e;color:#fff':''}">特採を保存</button><button class="s" id="vTokuUndo" ${VAL.tokuEdit?'':'disabled'}>変更を取り消す</button></div>
   ${VAL.ex?'':'<div class="note" style="color:#b45309">Excelを読み込むと、Excel単価との比較と特採の初期値が出ます。</div>'}
   <div style="overflow:auto;max-height:55vh"><table><tr><th>品目</th><th ${th}>数量</th><th ${th}>FUJIN単価<br>（工数）</th><th ${th}>Excel単価<br>（社内工賃）</th><th ${th}>金額の差<br>（FUJIN−Excel）</th><th>印</th><th>特採単価</th></tr>
-   ${candShow.slice(0,400).map(c=>`<tr><td><b>${esc(c.code)}</b><br><small>${esc(c.name)}</small>${c.zp.length?`<br><small style="color:#92400e" title="${esc(c.zp.join(' '))}">0円：${esc(c.zp.slice(0,3).join('・'))}${c.zp.length>3?' ほか':''}</small>`:''}</td>
+   ${candShow.slice(0,400).map(c=>`<tr><td><a href="#" data-va="${esc(c.code)}" title="FUJINの標準原価（積上）の中身を開く"><b>${esc(c.code)}</b> 🔍</a><br><small>${esc(c.name)}</small>${c.zp.length?`<br><small style="color:#92400e" title="${esc(c.zp.join(' '))}">0円：${esc(c.zp.slice(0,3).join('・'))}${c.zp.length>3?' ほか':''}</small>`:''}</td>
     <td class="n">${c.qty.toLocaleString('ja-JP')}</td><td class="n">${c.fu==null?'—':y(c.fu)}<br><small>${y(c.lab)}</small></td><td class="n">${c.ex?y(c.ex.u):'—'}<br><small>${c.ex&&c.ex.lab!=null?y(c.ex.lab):'—'}</small></td>
     <td class="n" style="color:${(c.diff||0)<0?'#b91c1c':'#1d4ed8'}">${c.diff==null?'—':y(c.diff)}</td><td>${c.flags.map(flagTag).join('')}</td>
     <td>${c.toku?`<b>${y(c.toku.u)}</b>＋工数 ${y(c.toku.lab||0)}<br><small>${esc(c.toku.why||'')}</small><br><button class="s" data-tk-off="${esc(c.code)}">特採をやめる</button>`:`<button class="s" data-tk-on="${esc(c.code)}">特採にする</button>`}</td></tr>`).join('')||'<tr><td colspan="7" style="color:#64748b">該当なし</td></tr>'}
    </table></div>`;
   B.querySelectorAll('input[name=vOpen]').forEach(r=>r.onchange=()=>{ VAL.open=r.value; renderAdmin(); });
   $('vQ').onchange=()=>{ VAL.q=$('vQ').value.trim(); renderAdmin(); };
+  B.querySelectorAll('[data-va]').forEach(a=>a.onclick=e=>{ e.preventDefault(); openVa(a.dataset.va); });
   $('vMin').onchange=()=>{ VAL.minDiff=Number($('vMin').value)||0; renderAdmin(); };
   // まとめて特採：単価＝Excelの単価。工数＝工場Excelの社内工賃（無ければFUJINの工数を残す）。保存は「特採を保存」で
   $('vTokuBulk').onclick=()=>{ const list=candShow.filter(c=>!c.toku&&c.ex&&c.ex.u>0); if(!list.length) return toast('まとめて特採にできる品目がありません',true);
