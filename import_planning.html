@@ -401,6 +401,11 @@ function compute() {
         c.drift = { at: at, days: at ? Math.floor((Date.now() - at.getTime()) / 86400e3) : null, label: a.confirm ? '確認' : '棚卸', qty: a.jisseki, expected: e.expected, diff: f.diff, level: f.level };
       }
     }
+    c.smileStock = c.stock;   // SMILEの有効在庫の数（実棚の基準がある製品は、現在庫に「実棚＋入荷−売上」の計算値を使う）
+    if (p.anchor && p.anchor.basis !== 'smile' && STATE.loaded.rcv && STATE.loaded.facts) {
+      const e = IP.expectedFromAnchor(p.anchor.ym, p.anchor.qty, c.sales, c.rcv.byYm, curYm);
+      c.stock = { value: e.expected, hit: 1, miss: [], basis: 'anchor' };
+    }
     c.orderPoint = p.orderPoint != null ? +p.orderPoint : Math.round(c.avg * (p.orderPointMonths || 3));
     c.proj = IP.project({ curYm, stockNow: c.stock.value, sales: c.sales, receipts: rcvAll, poByYm: poBy2, ordersByYm: c.open.byYm, ordersTotal: c.open.usable ? c.open.total : 0, forecast: ym => c.pl.fc[ym] != null ? c.pl.fc[ym] : IP.forecastFor(p, ym, c.avg), back: fyBack, fwd: 12 });
     c.trigger = IP.orderTrigger({ hasStock: c.proj.hasStock, rows: c.proj.rows.map(r => Object.assign({}, r, { free: r.end })) }, c.orderPoint);   // 判定は、表の「月末在庫」が発注点を切る月
@@ -539,9 +544,10 @@ function driftBadge(c) {   // 概要の製品名の下：SMILEの在庫が実棚
   return `<div style="font-size:12px"><span class="badge ${d.level === 'big' ? 'b-red' : 'b-amber'}" title="${esc(d.label)}の${fmt(d.qty)}を起点に入荷・売上を足し引きした予想は${fmt(d.expected)}。SMILEは${fmt(c.stock.value)}">SMILEの在庫が実棚起点の予想と${d.diff > 0 ? '+' : ''}${fmt(d.diff)}ずれています</span></div>`;
 }
 function basisLine(c) {   // 実棚（工場で数えた数）とSMILEの数を並べて見せる（実棚の基準がある製品だけ）
-  const a = c.p.anchor, d = c.drift; if (!a || c.stock.value == null) return '';
-  const diff = d ? d.diff : null;
-  return `<div class="muted" style="font-size:12px;white-space:nowrap">SMILE <b>${fmt(c.stock.value)}</b></div><div style="font-size:12px;white-space:nowrap"><span class="badge b-blue" title="${esc(a.label || '')}">実棚</span> <b>${fmt(a.qty)}</b><span class="muted">（${esc(IP.ymLabel(a.ym))}末）</span></div>${diff != null && d.level !== 'ok' ? `<div class="muted" style="font-size:12px">予想との差 ${diff > 0 ? '+' : ''}${fmt(diff)}</div>` : ''}`;
+  const a = c.p.anchor, d = c.drift; if (!a) return '';
+  const sm = c.smileStock && c.smileStock.value != null ? fmt(c.smileStock.value) : '読めません';
+  if (c.stock.basis === 'anchor') return `<div style="font-size:12px;white-space:nowrap"><span class="badge b-blue" title="${esc(a.label || '')}">実棚</span> ${fmt(a.qty)}（${esc(IP.ymLabel(a.ym))}末）＋入荷−売上</div><div class="muted" style="font-size:12px;white-space:nowrap">SMILE ${sm}${d && d.level !== 'ok' ? '（差 ' + (d.diff > 0 ? '+' : '') + fmt(d.diff) + '）' : ''}</div>`;
+  return '';
 }
 function vOverview(view) {
   const rows = CALC.products.slice().sort((a, b) => a.status.rank - b.status.rank);
@@ -556,9 +562,9 @@ function vOverview(view) {
       <td><span class="badge ${c.status.cls}" title="${esc(c.status.why || '')}">${esc(c.status.text)}</span>${c.status.next ? `<div class="muted" style="font-size:12px">入荷後は ${IP.ymLabel(c.status.next)} に発注点を切る</div>` : ''}${pairLine(c)}${c.p.moq ? `<div class="muted" style="font-size:12px">発注の最小：${fmt(c.p.moq)}${esc(c.p.moqNote ? '（' + c.p.moqNote + '）' : '')}</div>` : (c.p.moqNote ? `<div class="muted" style="font-size:12px">${esc(c.p.moqNote)}</div>` : '')}${c.p.containerQty ? `<div class="muted" style="font-size:12px">40FT ${fmt(c.p.containerQty)}台${c.p.ft20Qty ? '／20FT ' + fmt(c.p.ft20Qty) + '台' : ''}</div>` : ''}${c.p.mixNote ? `<div class="muted" style="font-size:12px">${esc(c.p.mixNote)}</div>` : ''}</td></tr>`).join('');
   view.innerHTML = (warns.length ? `<div class="warn">${warns.map(esc).join('<br>')}</div>` : '') +
     `<div class="card"><h2>いつ発注するか（要発注の製品が上）</h2><div class="scroll"><table>
-      <thead><tr><th>製品</th><th class="num">現在庫（SMILE）</th><th class="num">月販（直近6か月）</th><th class="num">発注点</th><th>入荷予定（月・数量）</th><th>判定</th></tr></thead>
+      <thead><tr><th>製品</th><th class="num">現在庫</th><th class="num">月販（直近6か月）</th><th class="num">発注点</th><th>入荷予定（月・数量）</th><th>判定</th></tr></thead>
       <tbody>${trs}</tbody></table></div>
-      <p class="note">入荷予定は、<b>発注済み</b>（SMILEの発注の納期の月）と、<b>見込み</b>（「在庫推移」の表の入荷に自分で入れた数）の2種類です。判定は、「在庫推移」の表の月末在庫が発注点を切る月で見ます。いま切っていても、入荷予定でそのあと発注点まで回復する場合は「入荷待ち」です。発注点は設定の固定値、なければ月販×3か月。予測は設定の月別の計画、なければ直近6か月の月販。現在庫は SMILE の数です。</p></div>`;
+      <p class="note">入荷予定は、<b>発注済み</b>（SMILEの発注の納期の月）と、<b>見込み</b>（「在庫推移」の表の入荷に自分で入れた数）の2種類です。判定は、「在庫推移」の表の月末在庫が発注点を切る月で見ます。いま切っていても、入荷予定でそのあと発注点まで回復する場合は「入荷待ち」です。発注点は設定の固定値、なければ月販×3か月。予測は設定の月別の計画、なければ直近6か月の月販。現在庫は SMILE の数です。ただし実棚の基準がある製品（PAL360・スプリング）は、<b>実棚の数＋その後の入荷−売上</b>の計算値です（SMILEの数は下に並べて表示）。</p></div>`;
 }
 
 function pairLine(c) {
@@ -607,21 +613,21 @@ function stockSection(c, solo) {
     return `<td class="num${cm(r)}"><input class="plIn${set == null ? ' def' : ''}" type="text" inputmode="numeric" autocomplete="off" data-key="${key}" data-kind="${kind}" data-ym="${r.ym}" placeholder="${def == null ? '' : fmt(def)}" value="${set != null ? set : ''}"></td>`;
   }).join('')}</tr>`;
   h += `<div class="kpis">
-    <div class="kpi"><div class="v">${fmt(c.stock.value)}</div><div class="l">現在庫（SMILE）</div></div>
-    ${c.p.anchor ? `<div class="kpi"><div class="v">${fmt(c.p.anchor.qty)}</div><div class="l">実棚（${esc(IP.ymLabel(c.p.anchor.ym))}末の工場カウント）</div></div>` : ''}
+    <div class="kpi"><div class="v">${fmt(c.stock.value)}</div><div class="l">${c.stock.basis === 'anchor' ? '現在庫（実棚' + fmt(c.p.anchor.qty) + '＋入荷−売上の計算）' : '現在庫（SMILE）'}</div></div>
+    ${c.stock.basis === 'anchor' ? `<div class="kpi"><div class="v">${c.smileStock.value == null ? '—' : fmt(c.smileStock.value)}</div><div class="l">SMILEの数（参考。実棚は${esc(IP.ymLabel(c.p.anchor.ym))}末の工場カウント）</div></div>` : ''}
     ${c.stockAdj != null ? `<div class="kpi"><div class="v">${fmt(c.stockAdj)}</div><div class="l">実棚補正後（${esc(c.tanaLast.period)}の実棚起点）</div></div>` : ''}
     <div class="kpi"><div class="v">${fmt(c.poTotal)}${c.planRcTotal ? `<span style="font-size:13px">＋入力${fmt(c.planRcTotal)}</span>` : ''}</div><div class="l">入荷予定（発注済＋入力）</div></div>
     <div class="kpi"><div class="v">${fmt(c.orderPoint)}</div><div class="l">発注点</div></div>
     <div class="kpi"><div class="v"><span class="badge ${c.status.cls}">${esc(c.status.text)}</span></div><div class="l">判定${c.status.next ? '（入荷後は' + IP.ymLabel(c.status.next) + 'に発注点割れ）' : ''}</div></div></div>`;
   h += moqCard(c);
-  if ((c.stockParts || []).length > 1) h += `<p class="note" style="margin:4px 0 8px">現在庫の内訳（SMILE）：${c.stockParts.map(x => esc(x.name) + ' <b>' + fmt(x.qty) + '</b>').join('　＋　')}　＝　<b>${fmt(c.stock.value)}</b></p>`;
+  if ((c.stockParts || []).length > 1) h += `<p class="note" style="margin:4px 0 8px">SMILEの内訳：${c.stockParts.map(x => esc(x.name) + ' <b>' + fmt(x.qty) + '</b>').join('　＋　')}　＝　<b>${fmt(c.smileStock.value)}</b></p>`;
   const poOf = r => (r.kind === 'past' ? null : (c.poBy[r.ym] || 0) + (r.kind === 'cur' ? Object.keys(c.poBy).filter(k => +k < r.ym).reduce((s2, k) => s2 + c.poBy[k], 0) : 0));
   h += `<div class="scroll"><table><thead><tr><th class="prodTh">${esc(c.p.name)}<br><span class="sub">在庫予測</span></th>${th}</tr></thead><tbody>
     ${rowOf('売上（出荷）', r => r.kind === 'future' ? null : r.sales)}
     ${inRow('予測出荷', 'fc', r => IP.forecastFor(c.p, r.ym, c.avg), r => r.kind !== 'past')}
     ${inRow('入荷', 'rc', r => r.kind === 'past' ? (c.rcvRaw[r.ym] || 0) : poOf(r) + (r.kind === 'cur' ? (c.rcvRaw[r.ym] || 0) : 0), r => true)}
     ${rowOf('月末在庫', r => r.end, 'cur')}
-    ${c.p.anchor ? `<tr class="sub"><th>在庫の根拠</th>${rs.map(r => `<td class="${cm(r).trim()}" style="text-align:right;font-size:12px">${r.ym === c.p.anchor.ym ? '<span class="badge b-blue">実棚 ' + fmt(c.p.anchor.qty) + '</span>' : (r.kind === 'cur' ? '<span class="badge b-gray">SMILE ' + fmt(c.stock.value) + '</span>' : '')}</td>`).join('')}</tr>` : ''}
+    ${c.p.anchor ? `<tr class="sub"><th>在庫の根拠</th>${rs.map(r => `<td class="${cm(r).trim()}" style="text-align:right;font-size:12px">${r.ym === c.p.anchor.ym ? '<span class="badge b-blue">実棚 ' + fmt(c.p.anchor.qty) + '</span>' : (r.kind === 'cur' ? '<span class="badge b-gray">' + (c.stock.basis === 'anchor' ? '計算 ' : 'SMILE ') + fmt(c.stock.value) + '</span>' : '')}</td>`).join('')}</tr>` : ''}
     <tr class="sub"><th>入荷の区分</th>${rs.map(r => { const a = (c.arrivals || []).find(x => x.ym === r.ym); return `<td class="${cm(r).trim()}" style="text-align:right;font-size:12px">${a ? (a.kind === 'ordered' ? '<span class="badge b-green">発注済み</span>' : '<span class="badge b-amber">見込み</span>') : ''}</td>`; }).join('')}</tr>
     </tbody></table></div>
     <p class="note">グレーの数は、システムが出した数です（予測出荷＝直近6か月の平均、入荷＝過去は SMILE の受入・今月以降は SMILE の発注済み）。黒い数は、あなたが入れた数です。数字を入れて確定すると保存されて、みんなに反映します。空にするとグレーに戻ります。<br>月末在庫＝前の月末在庫＋入荷−出荷（過去の月は、いまの SMILE 在庫から逆算）。<br>参考：直近3か月の平均 ${fmt(IP.avgMonthly(c.sales, CALC.curYm, 3))}、直近6か月の平均 ${fmt(c.avg)}${c.p.consume && c.p.consume.length ? '<br>この製品は、本体の出荷・注残に合わせて減ります（' + c.p.consume.map(x => esc((x.label || '') + ' 1台につき' + (x.ratio == null ? 1 : x.ratio) + '本')).join('、') + '）。' : ''}</p></div>`;
@@ -667,15 +673,12 @@ function vCost(view) {
     <div class="scroll"><table><thead><tr><th>版</th><th class="num">仕入れ値</th><th class="num">為替（円/ドル）</th><th class="num">諸掛（円/台）</th><th class="num">着価（円/台）</th><th class="num">前の版との差</th><th class="num">利益率（最低販価）</th></tr></thead><tbody>${trs}
     ${k ? `<tr class="cur"><td><b>今の試算</b><div class="muted" style="font-size:12px">最新の仕入れ値 × 今の社内レート＋今の諸掛</div></td><td class="num">${fmt1(k.fob)}${jpy ? '' : ' ドル'}</td><td class="num">${jpy ? '—' : fmt1(k.rate)}</td><td class="num">${fmt1(k.freightPerUnit)}</td><td class="num"><b>${fmt1(k.landed)}</b></td><td class="num">—</td><td class="num">${p.minPrice ? pct(IP.margin(k.landed, p.minPrice)) : '—'}</td></tr>` : ''}</tbody></table></div>
     <p class="note">着価＝仕入れ値×為替＋諸掛（1台あたり）。諸掛は ${p.freight ? `40フィート1本（${fmt(p.containerQty)}台入り）の合計 ${fmt(IP.freightTotal(CALC.freight, CALC.fx.rate))}円 ÷ 入り数` : '設定されていません（この製品は仕入れ値だけで見ています）'}。為替は全製品共通の社内レート（${fmt1(CALC.fx.rate)}円${CALC.fx.updated ? '、' + esc(CALC.fx.updated) + '更新' : ''}）。過去の版は、その版に記録した為替で計算しています。</p></div>`;
-  h += orderBuilder(c);
   if (p.freight) {
     h += `<div class="card"><h2>諸掛の内訳（40フィート1本）</h2><table><thead><tr><th>項目</th><th class="num">ドル</th><th class="num">円</th><th class="num">円換算</th></tr></thead><tbody>
       ${(CALC.freight.items || []).map(it => `<tr><td>${esc(it.label)}</td><td class="num">${it.usd ? fmt1(it.usd) : '—'}</td><td class="num">${it.jpy ? fmt(it.jpy) : '—'}</td><td class="num">${fmt((it.usd ? it.usd * CALC.fx.rate : 0) + (it.jpy || 0))}</td></tr>`).join('')}
       <tr class="cur"><td><b>合計</b></td><td></td><td></td><td class="num"><b>${fmt(IP.freightTotal(CALC.freight, CALC.fx.rate))}</b></td></tr></tbody></table></div>`;
   }
   view.innerHTML = h;
-  view.querySelectorAll('.ordIn').forEach(el => el.onchange = () => { STATE.ordQty = STATE.ordQty || {}; (STATE.ordQty[el.dataset.key] = STATE.ordQty[el.dataset.key] || {})[el.dataset.id] = Math.max(0, numIn(el.value) || 0); setTimeout(render, 0); });
-  view.querySelectorAll('.ordIn').forEach(el => el.onfocus = () => el.select());
 }
 
 
@@ -709,13 +712,15 @@ function vOrders(view) {
   const c = cur();
   if (!c) { view.innerHTML = '<div class="card">製品がありません</div>'; return; }
   let h = `<div class="row">${productSelect()}</div>`;
-  if (!c.hasCodes) { view.innerHTML = h + '<div class="warn">品目コードが未設定です。</div>'; return; }
-  if (!c.open.usable) { view.innerHTML = h + `<div class="warn">${esc(c.open.reason || '注残が読めません')}</div>`; return; }
+  const wire = () => { view.querySelectorAll('.ordIn').forEach(el => { el.onchange = () => { STATE.ordQty = STATE.ordQty || {}; (STATE.ordQty[el.dataset.key] = STATE.ordQty[el.dataset.key] || {})[el.dataset.id] = Math.max(0, numIn(el.value) || 0); setTimeout(render, 0); }; el.onfocus = () => el.select(); }); };
+  h += orderBuilder(c);   // 発注内容（試算）：部品の単価×数量で金額を出す
+  if (!c.hasCodes) { view.innerHTML = h + '<div class="warn">品目コードが未設定です。</div>'; wire(); return; }
+  if (!c.open.usable) { view.innerHTML = h + `<div class="warn">${esc(c.open.reason || '注残が読めません')}</div>`; wire(); return; }
   const trs = c.open.list.map(o => `<tr><td>${esc(o.no || '—')}</td><td>${esc(o.cust)}</td><td>${esc(o.item)}</td><td class="num">${fmt(o.qty)}</td><td>${dl(o.due)}</td></tr>`).join('');
   h += `<div class="kpis"><div class="kpi"><div class="v">${fmt(c.open.total)}</div><div class="l">注残の合計（${c.open.list.length}件）</div></div></div>
     <div class="card"><h2>注残（受注済み・未出荷）</h2><div class="scroll"><table><thead><tr><th>受注No</th><th>得意先</th><th>品目</th><th class="num">数量</th><th>納期</th></tr></thead><tbody>${trs || '<tr><td colspan="5" class="muted">注残はありません</td></tr>'}</tbody></table></div>
-    <p class="note">Sales HUB の「注残」と同じ判定です（完納区分が空のもの。分納のときは受注残数）。${c.p.parts ? '' : ''}</p></div>`;
-  view.innerHTML = h;
+    <p class="note">Sales HUB の「注残」と同じ判定です（完納区分が空のもの。分納のときは受注残数）。</p></div>`;
+  view.innerHTML = h; wire();
 }
 
 function statusLines() {
