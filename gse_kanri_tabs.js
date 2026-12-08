@@ -522,7 +522,7 @@ function renderHelp() {
 <li>なぞって（または Shift＋矢印で）範囲を選ぶと、下に計画・実績の合計が出る。範囲を選んで Delete で一括で消せる。</li>
 <li>「◀ 1週」「今日へ」「1週 ▶」で横に動く。表の右下をドラッグすると縦に大きくできる（大きさは覚えます）。</li>
 <li>休みの日は灰色。土曜出勤のときもマスに入れられます。本番では、土日・祝日・会社の予定表の「休日」が休み、予定表の「土曜出社日」は稼働日。工場だけの休み・出勤は日付の見出しをダブルクリックで切り替え。</li>
-<li>Excel にない機種・工程は、行の左にマウスを置くと出る「＋」で、その場所に足す。会社名〜工程をダブルクリックで直す。状態は押すと選べる（「終了」にすると表・印刷・候補から外れる）。計画マスの 👤 は担当がまだ入っていない日（押すと担当パネル）。</li>
+<li>Excel にない機種・工程は、各工程の「累計」の行の左にある「＋ 下に足す」で、その場所に足す。会社名〜工程をダブルクリックで直す。状態は押すと選べる（「終了」にすると表・印刷・候補から外れる）。計画マスの 👤 は担当がまだ入っていない日（押すと担当パネル）。</li>
 </ul>
 <h3>■ 当て込み</h3>
 <ul>
@@ -870,14 +870,14 @@ function openRowEdit(ri) {
   if (!r) {
     const fill = () => fillPos(ank[+$('rdAnken').value]); $('rdAnken').onchange = fill;
     /* 行の左の ＋ から開いたとき：その行の案件・その行の上を選んでおく */
-    const at = S.insAt; S.insAt = null;
+    const at = S.insAt, below = S.insBelow; S.insAt = null; S.insBelow = false;
     if (at != null) {
       const x = K.rows[at], ai = ank.findIndex(a => a.co === x.co && a.model === x.model && (a.spec || '') === (x.spec || ''));
       const ai2 = ai >= 0 ? ai : ank.findIndex(a => a.co === x.co && a.model === x.model);
       if (ai2 >= 0) $('rdAnken').value = String(ai2);
       fill();
       const grp = rdGroup(ank[+$('rdAnken').value]), k = grp.indexOf(at);
-      if (k === 0) $('rdPos').value = 'first'; else if (k > 0) $('rdPos').value = String(grp[k - 1]);
+      if (below && k >= 0) $('rdPos').value = String(at); else if (k === 0) $('rdPos').value = 'first'; else if (k > 0) $('rdPos').value = String(grp[k - 1]);
       $('rdHan').value = x.han || $('rdHan').value;
     } else fill();
   }
