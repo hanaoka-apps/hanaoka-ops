@@ -110,7 +110,7 @@ function renderKp() {
   const K = S.K || S.xl, box = $('kpArea');
   if (!K) { box.innerHTML = ''; return; }
   if (!$('kpHan').options.length) $('kpHan').innerHTML = '<option value="">すべての班</option>' + G.HAN_ORDER.map(h => `<option>${esc(h)}</option>`).join('');
-  if (!$('kpStart').value) $('kpStart').value = G.isoDay(G.day0(S.today));
+  if (!$('kpStart').value) { const d = G.day0(S.today); $('kpStart').value = G.isoDay(G.addDays(d, -((d.getDay() + 6) % 7))); } /* 今週の月曜から（過ぎた日は実績も出る） */
   const han = $('kpHan').value, kIdx = {}; K.dates.forEach((d, j) => { kIdx[G.isoDay(d)] = j; });
   /* 開始日から稼働日 10 日（2 週間） */
   const ds = []; let d = G.fromIso($('kpStart').value), guard = 0;
@@ -121,14 +121,16 @@ function renderKp() {
     return ds.some(j => r.plan[j] || r.act[j]);
   });
   idx = G.sortByHan(K.rows, idx);
-  let h = `<div class="fvHead"><h2>管理表印刷（2週間）　${esc(han || 'すべての班')}</h2><div class="lbl">${ds.length ? mdS(K.dates[ds[0]]) + '〜' + mdS(K.dates[ds[ds.length - 1]]) : ''}　実績・累計実績は現場で記入</div></div>
-    <table class="kp"><thead><tr><th>会社名</th><th>機種（受注数）</th><th>班</th><th>工程</th><th>区分</th>${ds.map(j => `<th>${mdS(K.dates[j])}<br>${WD[K.dates[j].getDay()]}</th>`).join('')}</tr></thead><tbody>`;
+  const t0 = G.day0(S.today).getTime(), past = j => K.dates[j].getTime() < t0, cls = j => past(j) ? ' pd' : K.dates[j].getTime() === t0 ? ' td' : ' fd';
+  let h = `<div class="fvHead"><h2>管理表印刷（2週間）　${esc(han || 'すべての班')}</h2><div class="lbl">${ds.length ? mdS(K.dates[ds[0]]) + '〜' + mdS(K.dates[ds[ds.length - 1]]) : ''}　過ぎた日＝計画・実績・累計実績（足りない日は赤）／今日から＝計画（実績・累計は現場で記入）</div></div>
+    <table class="kp"><thead><tr><th>会社名</th><th>機種（受注数）</th><th>班</th><th>工程</th><th>区分</th>${ds.map(j => `<th class="${cls(j)}">${mdS(K.dates[j])}<br>${WD[K.dates[j].getDay()]}${past(j) ? '・済' : K.dates[j].getTime() === t0 ? '・今日' : ''}</th>`).join('')}</tr></thead><tbody>`;
   let prevHan = null;
   idx.forEach(i => {
     const r = K.rows[i], top = prevHan !== r.han ? ' hanTop' : ''; prevHan = r.han;
-    h += `<tr class="kpP${top}"><td>${esc(r.co)}</td><td>${esc(r.model)}${r.order ? `（${fmt(r.order)}台）` : ''}</td><td>${esc(r.han)}</td><td>${esc(r.proc)}</td><td>計画</td>${ds.map(j => `<td class="n">${r.plan[j] ? fmt(r.plan[j]) : ''}</td>`).join('')}</tr>`;
-    h += `<tr class="kpA"><td></td><td></td><td></td><td class="sub">${esc(r.staff || '')}</td><td>実績</td>${ds.map(() => '<td></td>').join('')}</tr>`;
-    h += `<tr class="kpC"><td></td><td></td><td></td><td></td><td>累計実績</td>${ds.map(() => '<td></td>').join('')}</tr>`;
+    const cu = G.cumActs(r), v = x => x ? fmt(x) : '';
+    h += `<tr class="kpP${top}"><td>${esc(r.co)}</td><td>${esc(r.model)}${r.order ? `（${fmt(r.order)}台）` : ''}</td><td>${esc(r.han)}</td><td>${esc(r.proc)}</td><td>計画</td>${ds.map(j => `<td class="n${cls(j)}">${v(r.plan[j])}</td>`).join('')}</tr>`;
+    h += `<tr class="kpA"><td></td><td></td><td></td><td class="sub">${esc(r.staff || '')}</td><td>実績</td>${ds.map(j => past(j) ? `<td class="n pd${(r.act[j] || 0) < (r.plan[j] || 0) ? ' short' : ''}">${r.plan[j] || r.act[j] ? fmt(r.act[j] || 0) : ''}</td>` : `<td class="${cls(j)}"></td>`).join('')}</tr>`;
+    h += `<tr class="kpC"><td></td><td></td><td></td><td></td><td>累計実績</td>${ds.map(j => past(j) ? `<td class="n pd">${fmt(cu[j] || 0)}</td>` : `<td class="${cls(j)}"></td>`).join('')}</tr>`;
   });
   h += '</tbody></table>';
   if (!idx.length) h += '<div class="sub" style="padding:10px">この 2 週間に計画がある工程はありません。</div>';
@@ -503,7 +505,7 @@ function renderHelp() {
 <div class="warn"><b>入れたら必ず「💾 保存する」（右下）。実績はその日の夜まで。</b><span class="todo">→ 保存しないで閉じようとすると警告が出ます</span></div>
 <h3>■ 毎日のルール</h3>
 <ol>
-<li>過去の計画は直さない。<b>今日と過ぎた日の計画マスはしま模様で変えられません。</b></li>
+<li>過去の計画は直さない。<b>原則、計画は変えない。</b>過ぎた日の計画マスはしま模様で変えられません（今日の計画までは入れられる。直すと誰がいつ直したか記録に残る）。</li>
 <li>実績は毎日入れる（黄色の行。休みの日に出勤したときも、その日のマスに入れる）。</li>
 <li>遅れた分・増えた分は、<b>明日以降の計画</b>に入れ直す。</li>
 </ol>
