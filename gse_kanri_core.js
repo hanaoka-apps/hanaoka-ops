@@ -397,9 +397,9 @@
     var cell = function (lb, dd) {
       if (!lb) return null;
       var r = lb.xlRow ? byXl[lb.xlRow] : null, ki = kIdx[isoDay(dd)];
-      var qty = r && ki != null ? r.plan[ki] : null;
+      var qty = r && ki != null ? r.plan[ki] : null, act = r && ki != null ? r.act[ki] : null;
       if (tasks.indexOf(lb.text) < 0) tasks.push(lb.text);
-      return { text: lb.text, qty: qty, xlRow: lb.xlRow, color: tasks.indexOf(lb.text) };
+      return { text: lb.text, qty: qty, act: act, xlRow: lb.xlRow, color: tasks.indexOf(lb.text) };
     };
     var people = ate.people.filter(function (p) { return !han || norm(p.han) === norm(han); }).map(function (p) {
       return {
