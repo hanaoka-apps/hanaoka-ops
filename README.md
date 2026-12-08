@@ -240,7 +240,7 @@ HUBで新しい列を使う場合は `HUB_KEEP_COLS` に追加すること（テ
 
 ## 開発・運用
 
-- HTMLはGitHub Pagesで配信
+- HTMLは Azure Static Web Apps（`https://apps.hanaoka-corp.co.jp/`）で配信。載るのは `publish-allowlist.txt` に書いたファイルだけ（古い住所 hanaoka-apps.github.io/hanaoka-ops/ は 2026-12-07 から自動で新しい住所へ移る）
 - Azure ADのリダイレクトURIに登録されたURLからのみアクセス可
 - 編集権限はSharePoint Listの権限管理で制御（個別Listごとに設定）
 
