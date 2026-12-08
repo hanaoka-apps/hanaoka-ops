@@ -2070,16 +2070,26 @@ async function readShareExcel(buf){
     const r=rows[rows.length-1]; r.kind=kindOf(r.ans, r.code); }
   return rows;
 }
-// 工場の元のExcel（棚卸一覧）：行番号＝共有Excelの「原本行」。1個あたりの社内工賃（円）を読む。社内工賃の列が無ければ 工数（秒）÷60×基準月のレート
+// 工場の元のExcel（棚卸一覧）：行番号＝共有Excelの「原本行」。1個あたりの社内工賃（円）を読む。
+// 2026-12-08：元データの「社内工賃」の列は、工場の数量が0の行では0になる（=IF(数計=0,0,…)）ので使わない。
+//   「工数」×「工数単位」（h＝時間・mm＝分・ss＝秒）×基準月のレートで、工場のExcelと同じ式で1個あたりを出す。
+//   単位が空の行は工場のExcelでも工賃が付かないので0（件数は画面に出す）。単位の列が無いときだけ「社内工賃」の列を使う。
 async function readFactoryExcel(buf){
   await needXlsx(); const wb=XLSX.read(buf,{type:'array'});
+  const rt=laborRate(baseCostMonth()); if(!rt) throw new Error('基準月のレートがありません');
+  let best=null;
   for(const sn of wb.SheetNames){ const ws=wb.Sheets[sn]; if(!ws||!ws['!ref']) continue; const r0=XLSX.utils.decode_range(ws['!ref']).s.r; const aoa=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:null,blankrows:true});
-    for(let hr=0;hr<Math.min(5,aoa.length);hr++){ const h=(aoa[hr]||[]).map(_hn); const iw=h.indexOf('社内工賃'), it=h.indexOf('工数');
-      if(iw<0&&it<0) continue;
-      const rt=laborRate(baseCostMonth()); const m=new Map();
-      aoa.forEach((x,i)=>{ if(i<=hr||!x) return; let y=iw>=0?_num(x[iw]):null; if((y==null||y===0)&&it>=0&&rt){ const s=_num(x[it]); if(s) y=s/60*rt.yen; } if(y) m.set(r0+i+1, y); });
-      return {sheet:sn, map:m}; } }
-  throw new Error('社内工賃・工数の列が見つかりません（シート：'+wb.SheetNames.join('、')+'）');
+    for(let hr=0;hr<Math.min(5,aoa.length);hr++){ const h=(aoa[hr]||[]).map(_hn); const iw=h.indexOf('社内工賃'), it=h.indexOf('工数'), iu=h.indexOf('工数単位');
+      if(it<0&&iw<0) continue;
+      const m=new Map(); let noUnit=0, odd=0;
+      aoa.forEach((x,i)=>{ if(i<=hr||!x) return; let y=null;
+        if(it>=0&&iu>=0){ const t=_num(x[it]); if(t){ const u=String(x[iu]==null?'':x[iu]).trim().toLowerCase();
+            if(u==='h') y=t*60*rt.yen; else if(u==='mm') y=t*rt.yen; else if(u==='ss') y=t/60*rt.yen; else if(!u) noUnit++; else odd++; } }
+        else if(iw>=0){ y=_num(x[iw]); if(!y&&it>=0){ const t=_num(x[it]); if(t) y=t/60*rt.yen; } }
+        if(y) m.set(r0+i+1, Math.round(y)); });
+      const cand={sheet:sn, map:m, noUnit, odd}; if(m.size) return cand; if(!best) best=cand; break; } } // 先頭の一覧シートを使う（廃棄・変更分などの後ろのシートは見ない）
+  if(!best) throw new Error('社内工賃・工数の列が見つかりません（シート：'+wb.SheetNames.join('、')+'）');
+  return best;
 }
 // 共有リンクからファイルを読む（Graph の shares。リンクはリポジトリに書かず、棚卸期間のリストの CONF| に保存）
 async function fetchShared(link){
@@ -2094,7 +2104,7 @@ async function valAutoLoad(force){
   const errs=[];
   try{
     if(L.share){ try{ VAL.ex=await readShareExcel(await fetchShared(L.share)); VAL.exName='共有Excel（'+new Date().toLocaleTimeString('ja-JP')+'に読み込み）'; }catch(e){ errs.push('共有Excel：'+e.message); } }
-    for(const [k,f] of [['f1','第一'],['f3','第三']]){ if(!L[k]) continue; try{ const r=await readFactoryExcel(await fetchShared(L[k])); VAL.labor[f]=r.map; VAL.laborName[f]='元データ／'+r.sheet; }catch(e){ errs.push(f+'の元データ：'+e.message); } }
+    for(const [k,f] of [['f1','第一'],['f3','第三']]){ if(!L[k]) continue; try{ const r=await readFactoryExcel(await fetchShared(L[k])); VAL.labor[f]=r.map; VAL.laborName[f]='元データ／'+r.sheet+(r.noUnit?`・工数単位が空 ${r.noUnit}行`:'')+(r.odd?`・単位不明 ${r.odd}行`:''); }catch(e){ errs.push(f+'の元データ：'+e.message); } }
   } finally { VAL.loading=false; VAL.loadErr=errs.join('　'); }
   if(ATAB==='val') renderAdmin();
 }
