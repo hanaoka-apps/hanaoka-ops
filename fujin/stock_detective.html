@@ -2011,7 +2011,7 @@ function aggregate(){
 // ・FUJIN管理外：工場の棚卸差異確認Excel（区分＝FUJIN管理外の行）を取り込んでアプリで持つ。単価・工数はExcelを優先。
 // ・特採単価・管理外の明細・ファイルのリンクは、棚卸期間のリスト（FUJIN_棚卸期間）に「TOKU|」「GAI|」「CONF|」＋「期間|時刻|連番」で保存する（帳簿 BOOK| と同じ持ち方。古い版は消さずに残す）。
 const VAL={ex:null, exName:'', labor:{}, laborName:{}, tokuEdit:null, open:'flag', q:'', loading:false, loadErr:'', autoTried:false};
-const FACTORIES=['第一','第三','その他（デモ機・B品）','その他（本社・支店）','判定できず'];
+const FACTORIES=['第一','第二','第三','その他（デモ機・B品）','その他（本社・支店）','判定できず'];
 const VAL_LO=0.5, VAL_HI=2;   // FUJIN単価がExcel単価の半分以下・2倍以上なら特採の候補（2026-12-08 室長確定）
 function dataSet(prefix){
   if(!PERIOD) return null;
@@ -2068,11 +2068,11 @@ async function readShareExcel(buf){
   const sn=wb.SheetNames.find(n=>n.trim()==='Excel全明細'); if(!sn) throw new Error('「Excel全明細」シートがありません');
   const aoa=XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:true,defval:null,blankrows:false});
   const h=(aoa[0]||[]).map(_hn), I=n=>h.findIndex(x=>x===n), J=n=>h.findIndex(x=>x.includes(n));
-  const c={f:I('工場'), r:I('原本行'), cls:I('分類'), memo:I('覚書'), place:I('場所'), q:I('Excel数量'), un:I('単位'), u:I('Excel単価'), code:I('FUJINコード'), ag:J('確定数量'), wh:I('推定倉庫'), ans:I('正しい在庫')};
+  const c={f:I('工場'), r:I('原本行'), cls:I('分類'), memo:I('覚書'), place:I('場所'), q:I('Excel数量'), un:I('単位'), u:I('Excel単価'), code:I('FUJINコード'), ag:J('確定数量'), wh:I('推定倉庫'), ans:I('正しい在庫'), dai:J('大分類'), chu:J('中分類')};
   if(c.f<0||c.u<0||c.ans<0||c.q<0) throw new Error('「Excel全明細」の列の形が想定と違います（工場・Excel数量・Excel単価・正しい在庫の列が必要）');
   const rows=[]; for(const x of aoa.slice(1)){ const f=String(x[c.f]||'').trim(); if(!f) continue;
     rows.push({f, r:_num(x[c.r]), nm:String((c.memo>=0&&x[c.memo])||(c.cls>=0&&x[c.cls])||'').trim(), cls:String(c.cls>=0&&x[c.cls]||'').trim(), place:String(c.place>=0&&x[c.place]||'').trim(),
-      q:_num(x[c.q]), ag:c.ag>=0?_num(x[c.ag]):null, un:String(c.un>=0&&x[c.un]||'').trim(), u:_num(x[c.u])||0, code:String(c.code>=0&&x[c.code]||'').trim(), ans:String(x[c.ans]||'').trim(), wh:String(c.wh>=0&&x[c.wh]||'').trim()});
+      q:_num(x[c.q]), ag:c.ag>=0?_num(x[c.ag]):null, un:String(c.un>=0&&x[c.un]||'').trim(), u:_num(x[c.u])||0, code:String(c.code>=0&&x[c.code]||'').trim(), ans:String(x[c.ans]||'').trim(), wh:String(c.wh>=0&&x[c.wh]||'').trim(), dai:String(c.dai>=0&&x[c.dai]||'').trim(), chu:String(c.chu>=0&&x[c.chu]||'').trim()});
     const r=rows[rows.length-1]; r.kind=kindOf(r.ans, r.code); }
   return rows;
 }
@@ -2097,6 +2097,23 @@ async function readFactoryExcel(buf){
   if(!best) throw new Error('社内工賃・工数の列が見つかりません（シート：'+wb.SheetNames.join('、')+'）');
   return best;
 }
+// 第二工場の棚卸一覧（FUJINで管理していないので、Excelの全行を確定在庫としてアプリで持つ）。2026-12-09 室長依頼
+// 見出しの名前で読む：数計（数量）・単価・工数・工数単位（無ければ社内工賃）・名称/覚書・種類・部門
+async function readFactoryList(buf){
+  await needXlsx(); const wb=XLSX.read(buf,{type:'array'}); const rt=laborRate(baseCostMonth()); if(!rt) throw new Error('基準月のレートがありません');
+  for(const sn of wb.SheetNames){ const ws=wb.Sheets[sn]; if(!ws||!ws['!ref']) continue; const r0=XLSX.utils.decode_range(ws['!ref']).s.r; const aoa=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:null,blankrows:true});
+    for(let hr=0;hr<Math.min(5,aoa.length);hr++){ const h=(aoa[hr]||[]).map(_hn), I=n=>h.indexOf(n);
+      const iq=I('数計'), iu=I('単価'); if(iq<0||iu<0) continue;
+      const iw=I('社内工賃'), it=I('工数'), iun=I('工数単位'), inm=I('覚書')>=0?I('覚書'):I('名称'), ik=I('種類'), ib=I('部門'), ip=I('場所'), un=I('ｹ');
+      const rows=[];
+      aoa.forEach((x,i)=>{ if(i<=hr||!x) return; const q=_num(x[iq])||0, u=_num(x[iu])||0; if(!q&&!u) return; let lab=null;
+        if(it>=0&&iun>=0){ const t=_num(x[it]); if(t){ const k=String(x[iun]==null?'':x[iun]).normalize('NFKC').trim().toLowerCase(); if(k==='h') lab=t*60*rt.yen; else if(k==='mm') lab=t*rt.yen; else if(k==='ss') lab=t/60*rt.yen; } }
+        else if(iw>=0){ const w=_num(x[iw]); if(w) lab=w; }
+        rows.push({f:'第二', r:r0+i+1, nm:String(inm>=0&&x[inm]||'').trim(), cls:String(ik>=0&&x[ik]||'').trim(), dai:String(ik>=0&&x[ik]||'').trim(), chu:String(ib>=0&&x[ib]||'').trim(), place:String(ip>=0&&x[ip]||'').trim(), q, un:String(un>=0&&x[un]||'').trim(), u, lab:lab==null?null:Math.round(lab), code:'', ans:'第二工場Excel'}); });
+      if(rows.length) return {sheet:sn, rows}; break; } }
+  throw new Error('「数計」「単価」の列がある一覧のシートが見つかりません（シート：'+wb.SheetNames.join('、')+'）');
+}
+function dai2Rows(){ if(VAL.dai2) return VAL.dai2; const d=dataSet('DAI2'); return (d&&d.data&&d.data.rows)||[]; }
 // 共有リンクからファイルを読む（Graph の shares。リンクはリポジトリに書かず、棚卸期間のリストの CONF| に保存）
 async function fetchShared(link){
   const enc='u!'+btoa(unescape(encodeURIComponent(String(link).trim()))).replace(/=+$/,'').replace(/\//g,'_').replace(/\+/g,'-');
@@ -2106,10 +2123,11 @@ async function fetchShared(link){
 }
 function confLinks(){ const d=dataSet('CONF'); return (d&&d.data)||{}; }
 async function valAutoLoad(force){
-  const L=confLinks(); if(!L.share&&!L.f1&&!L.f3) return; if(VAL.loading) return; VAL.loading=true; VAL.loadErr=''; VAL.autoTried=true;
+  const L=confLinks(); if(!L.share&&!L.f1&&!L.f3&&!L.f2) return; if(VAL.loading) return; VAL.loading=true; VAL.loadErr=''; VAL.autoTried=true;
   const errs=[];
   try{
     if(L.share){ try{ VAL.ex=await readShareExcel(await fetchShared(L.share)); VAL.exName='共有Excel（'+new Date().toLocaleTimeString('ja-JP')+'に読み込み）'; }catch(e){ errs.push('共有Excel：'+e.message); } }
+    if(L.f2){ try{ const r=await readFactoryList(await fetchShared(L.f2)); VAL.dai2=r.rows; VAL.dai2Name='元データ／'+r.sheet; }catch(e){ errs.push('第二の元データ：'+e.message); } }
     for(const [k,f] of [['f1','第一'],['f3','第三']]){ if(!L[k]) continue; try{ const r=await readFactoryExcel(await fetchShared(L[k])); VAL.labor[f]=r.map; VAL.laborName[f]='元データ／'+r.sheet+(r.noUnit?`・工数単位が空 ${r.noUnit}行`:'')+(r.odd?`・単位不明 ${r.odd}行`:''); }catch(e){ errs.push(f+'の元データ：'+e.message); } }
   } finally { VAL.loading=false; VAL.loadErr=errs.join('　'); }
   if(ATAB==='val') renderAdmin();
@@ -2158,7 +2176,51 @@ function valCompute(){
   const S={}; for(const f of FACTORIES) S[f]={fa:0,fl:0,ga:0,gl:0,fn:0,gn:0,noPrice:0,noLab:0};
   for(const r of rows){ const s=S[r.fac]||(S[r.fac]={fa:0,fl:0,ga:0,gl:0,fn:0,gn:0,noPrice:0,noLab:0}); s.fa+=r.amt; s.fl+=r.labAmt; if(r.qty) s.fn++; if(r.u==null&&r.qty) s.noPrice++; }
   for(const g of gai){ const f=FACTORIES.includes(g.f)?g.f:(g.f==='第一'||g.f==='第三'?g.f:'判定できず'); const s=S[f]||(S[f]={fa:0,fl:0,ga:0,gl:0,fn:0,gn:0,noPrice:0,noLab:0}); s.ga+=g.amt; s.gl+=g.labAmt; s.gn++; if(g.lab==null) s.noLab++; }
-  return {rows, cand, gai, S, live:!!live, mi, miAmt:mi.reduce((s,x)=>s+(x.q||0)*(x.u||0),0)};
+  // 第二工場（Excelの全行。工数は元データの工数×単位）
+  const dai2=dai2Rows().map(g=>({...g, amt:(Number(g.q)||0)*(Number(g.u)||0), labAmt:(Number(g.q)||0)*(Number(g.lab)||0)}));
+  for(const g of dai2){ const s=S['第二']; s.ga+=g.amt; s.gl+=g.labAmt; s.gn++; if(g.lab==null) s.noLab++; }
+  return {rows, cand, gai, dai2, S, live:!!live, mi, miAmt:mi.reduce((s,x)=>s+(x.q||0)*(x.u||0),0)};
+}
+// ---- 工場長の表（工場のExcel）との差 ----（2026-12-09 室長依頼）
+// 工場長の数字 ＋ ①範囲 ＋ ②数量（数の違い×Excel単価）＋ ③単価（確定数×単価の違い）＝ アプリの確定額 になるように分ける
+function bridgeCompute(R){
+  if(!VAL.ex) return null;
+  const K=new Map(), key=(f,c)=>f+'|'+c, E={}, LB={};
+  const add=(f,c)=>{ const k=key(f,c); let o=K.get(k); if(!o){ o={f, code:c, name:'', dai:'', chu:'', Qe:0, Ee:0, Qa:0, Aa:0, scope:0, why:'', src:''}; K.set(k,o); } return o; };
+  const excluded=new Set((VAL.ex||[]).filter(x=>x.kind==='GAI'&&gaiExcluded(x)).map(x=>x.f+'|'+x.r));
+  for(const x of VAL.ex){ if(x.f!=='第一'&&x.f!=='第三') continue; const q=Number(x.q)||0, u=Number(x.u)||0, l=laborOfRow(x.f,x.r)||0;
+    E[x.f]=(E[x.f]||0)+q*u; LB[x.f]=(LB[x.f]||0)+q*l;
+    if(x.kind==='FUJIN'){ const o=add(x.f, x.code||('（コードなし）'+x.r)); o.Qe+=q; o.Ee+=q*u; if(!o.dai){ o.dai=x.dai; o.chu=x.chu; o.name=x.nm; } }
+    else { const o=add(x.f, 'Excel行'+x.r); o.name=x.nm; o.dai=x.dai; o.chu=x.chu; o.Qe=q; o.Ee=q*u;
+      if(x.kind==='GAI'&&!excluded.has(x.f+'|'+x.r)){ o.Qa=q; o.Aa=q*u; o.src='管理外'; }
+      else { o.scope=-q*u; o.why=x.kind==='MI'?'未確定（アプリに入っていない）':'二重のため外した行'; } } }
+  for(const r of R.rows){ if(r.fac!=='第一'&&r.fac!=='第三') continue; const o=add(r.fac, r.code); o.Qa+=r.qty; o.Aa+=r.amt; if(!o.name) o.name=r.name; o.src=r.src; }
+  const items=[];
+  for(const o of K.values()){
+    if(o.src==='管理外'||o.why){ o.qd=0; o.pd=0; }
+    else if(!o.Qe){ o.scope=o.Aa; o.why='工場のExcelに無いFUJIN在庫'; o.qd=0; o.pd=0; o.dai=o.dai||'（Excelに無い品目）'; o.chu=o.chu||'（Excelに無い品目）'; }
+    else { const Ue=o.Ee/o.Qe; o.Ue=Ue; o.qd=(o.Qa-o.Qe)*Ue; o.pd=o.Aa-o.Qa*Ue; }
+    o.Ua=o.Qa?o.Aa/o.Qa:null; if(!o.Ue&&o.Qe) o.Ue=o.Ee/o.Qe; items.push(o); }
+  const F={}; for(const f of ['第一','第三']){ const s=R.S[f]||{fa:0,ga:0,fl:0,gl:0}; F[f]={E:E[f]||0, scope:0, qd:0, pd:0, A:s.fa+s.ga, LB:LB[f]||0, LA:s.fl+s.gl}; }
+  for(const o of items){ const t=F[o.f]; t.scope+=o.scope; t.qd+=o.qd; t.pd+=o.pd; }
+  const other=['第二','その他（デモ機・B品）','その他（本社・支店）','判定できず'].map(f=>({f, A:(R.S[f]||{}).fa+(R.S[f]||{}).ga||0, L:(R.S[f]||{}).fl+(R.S[f]||{}).gl||0})).filter(x=>x.A||x.L);
+  return {items, F, other};
+}
+function bridgeHtml(R, L){
+  const b=bridgeCompute(R); if(!b) return '<div class="note" style="margin-top:8px">共有Excelを読み込むと、工場長の表との差（範囲・数量・単価・工数）が出ます。</div>';
+  const y=v=>yen0(v), th='style="text-align:right"', kj=(L&&L.kojo)||{}, by=VAL.brBy||'dai';
+  const facRows=['第一','第三'].map(f=>{ const t=b.F[f], k=kj[f]||{}, chk=Math.round(t.E+t.scope+t.qd+t.pd-t.A);
+    return `<tr><td><b>${f}</b></td><td class="n">${k.d?y(k.d):'—'}</td><td class="n">${y(t.E)}</td><td class="n">${y(t.scope)}</td><td class="n">${y(t.qd)}</td><td class="n">${y(t.pd)}</td><td class="n"><b>${y(t.A)}</b></td><td class="n">${k.l?y(k.l):'—'}</td><td class="n">${y(t.LB)}</td><td class="n"><b>${y(t.LA)}</b></td><td class="n">${y(t.LA-(k.l||t.LB))}</td><td>${chk?`<span style="color:#b91c1c">合わない ${y(chk)}</span>`:'一致'}</td></tr>`; }).join('');
+  const oth=b.other.map(o=>{ const k=kj[o.f]||{}; return `<tr><td>${esc(o.f)}</td><td class="n">${k.d?y(k.d):'—'}</td><td class="n">—</td><td class="n">${o.f==='第二'?'—':y(o.A)}</td><td class="n">—</td><td class="n">—</td><td class="n"><b>${y(o.A)}</b></td><td class="n">${k.l?y(k.l):'—'}</td><td class="n">—</td><td class="n"><b>${y(o.L)}</b></td><td class="n">${k.l?y(o.L-k.l):'—'}</td><td>${o.f==='第二'?'工場のExcelそのまま':'工場長の表に無い在庫'}</td></tr>`; }).join('');
+  const G=new Map(); for(const o of b.items){ const g=by==='chu'?(o.chu||'（未分類）'):(o.dai||'（未分類）'), k=o.f+'|'+g; let x=G.get(k); if(!x){ x={f:o.f, g, scope:0, qd:0, pd:0, up:0, dn:0, its:[]}; G.set(k,x); } x.scope+=o.scope; x.qd+=o.qd; x.pd+=o.pd; if(o.pd>0) x.up+=o.pd; else x.dn+=o.pd; x.its.push(o); }
+  const it=o=>`${esc(o.code.startsWith('Excel行')?'':o.code)} ${esc(String(o.name||'').slice(0,18))} <small>${o.Ue!=null?y(o.Ue):'—'}→${o.Ua!=null?y(o.Ua):'—'}${o.src==='特採'?'（特採）':''}</small> <b>${y(o.pd)}</b>`;
+  const gRows=[...G.values()].sort((a,b2)=>a.f.localeCompare(b2.f)||Math.abs(b2.pd+b2.qd+b2.scope)-Math.abs(a.pd+a.qd+a.scope)).map(x=>{ const up=x.its.filter(o=>o.pd>0).sort((a,b2)=>b2.pd-a.pd).slice(0,3), dn=x.its.filter(o=>o.pd<0).sort((a,b2)=>a.pd-b2.pd).slice(0,3);
+    return `<tr><td>${esc(x.f)}</td><td><b>${esc(x.g)}</b></td><td class="n">${y(x.scope)}</td><td class="n">${y(x.qd)}</td><td class="n">${y(x.pd)}<br><small style="color:#1d4ed8">上がり ${y(x.up)}</small><br><small style="color:#b91c1c">下がり ${y(x.dn)}</small></td><td style="font-size:12px;line-height:1.5">${up.map(it).join('<br>')||'—'}</td><td style="font-size:12px;line-height:1.5">${dn.map(it).join('<br>')||'—'}</td></tr>`; }).join('');
+  return `<h3 style="margin:16px 0 6px">工場長の表との差（工場のExcel → アプリの確定額）</h3>
+  <div class="note" style="line-height:1.6">工場のExcel（工場長の集計の元）＋ ①範囲（Excelに無いFUJIN在庫・外した行）＋ ②数量の差（（確定数−Excel数）×Excel単価）＋ ③単価の差（確定数×（確定単価−Excel単価））＝ アプリの確定額。工数はFUJINの積上と工場のExcelの差。<br>「工場長の表」の数字は、ファイルのリンクの欄で入れておくと並べて出ます（工場のExcelの合計と少し違うときは、Excelの集計後に行を足し引きした分）。</div>
+  <div style="overflow:auto"><table><tr><th>工場</th><th ${th}>工場長の表<br>直材</th><th ${th}>工場のExcel<br>直材</th><th ${th}>①範囲</th><th ${th}>②数量の差</th><th ${th}>③単価の差</th><th ${th}>アプリ<br>工数なし</th><th ${th}>工場長の表<br>工数</th><th ${th}>工場のExcel<br>工数</th><th ${th}>アプリ<br>工数</th><th ${th}>工数の差</th><th>確認</th></tr>${facRows}${oth}</table></div>
+  <div class="row" style="margin:10px 0 6px;gap:10px;align-items:center;flex-wrap:wrap"><b>分類ごとの差</b><label><input type="radio" name="vBrBy" value="dai" ${by==='dai'?'checked':''}> 大分類</label><label><input type="radio" name="vBrBy" value="chu" ${by==='chu'?'checked':''}> 中分類（製品群）</label><button class="s" id="vBrCsv">差の明細（CSV）</button></div>
+  <div style="overflow:auto;max-height:55vh"><table><tr><th>工場</th><th>分類</th><th ${th}>①範囲</th><th ${th}>②数量の差</th><th ${th}>③単価の差</th><th>単価が上がった品目（Excel→確定）</th><th>単価が下がった品目</th></tr>${gRows}</table></div>`;
 }
 // 工場Excelの「管理外」の行のうち、FUJINにも同じ物があって二重になる行（期間ごと・工場ごとの原本行）。
 // 2026-09：第一のデモ機4行（UDL-DX・UDL-DX-PB×2・UDH-LSC-PB）はFUJINの工場デモ機置場と台数が一致するのでFUJIN側を使う（2026-12-09 室長確定）
@@ -2172,7 +2234,7 @@ function renderVal(B){
   setTimeout(()=>{ const t=[B, B.parentElement, $('vCandBox')]; t.forEach((e,i)=>{ if(e&&_sc[i]) e.scrollTop=_sc[i]; }); if(_fo&&$(_fo)){ const f=$(_fo); f.focus(); try{ if(_fs!=null) f.setSelectionRange(_fs,_fs); }catch(_){} } },0);
   if(!TCOST.map){ B.innerHTML='<div class="note">単価・工数を読み込んでいます…</div>'; loadTanaCosts().then(()=>{ if(ATAB==='val') renderAdmin(); }, e=>{ B.innerHTML=`<div class="note" style="color:#b91c1c">単価を読めません：${esc(e.message)}</div>`; }); return; }
   if(!ITEM_MASTER){ B.innerHTML='<div class="note">品目マスタを読み込んでいます…</div>'; loadItemMaster().then(()=>{ if(ATAB==='val') renderAdmin(); }, e=>{ B.innerHTML=`<div class="note" style="color:#b91c1c">品目マスタを読めません：${esc(e.message)}</div>`; }); return; }
-  if(!VAL.ex&&!VAL.autoTried&&!VAL.loading){ const L=confLinks(); if(L.share||L.f1||L.f3){ valAutoLoad(); } }
+  if(!VAL.ex&&!VAL.autoTried&&!VAL.loading){ const L=confLinks(); if(L.share||L.f1||L.f3||L.f2){ valAutoLoad(); } }
   const R=valCompute(), dT=dataSet('TOKU'), dG=dataSet('GAI'), toku=tokuMap(), nT=Object.keys(toku).length, L=confLinks();
   const y=v=>yen0(v), th='style="text-align:right"';
   let tot={fa:0,fl:0,ga:0,gl:0};
@@ -2191,14 +2253,17 @@ function renderVal(B){
   <div style="overflow:auto"><table><tr><th>工場</th><th ${th}>FUJIN管理<br>工数なし</th><th ${th}>FUJIN管理<br>工数</th><th ${th}>管理外<br>工数なし</th><th ${th}>管理外<br>工数</th><th ${th}>合計<br>工数なし</th><th ${th}>合計<br>工数</th><th ${th}>TOTAL</th><th>注意</th></tr>${sumRows}
    <tr style="background:#f0fdfa"><td><b>合計</b></td><td class="n">${y(tot.fa)}</td><td class="n">${y(tot.fl)}</td><td class="n">${y(tot.ga)}</td><td class="n">${y(tot.gl)}</td><td class="n"><b>${y(tot.fa+tot.ga)}</b></td><td class="n"><b>${y(tot.fl+tot.gl)}</b></td><td class="n"><b>${y(tot.fa+tot.fl+tot.ga+tot.gl)}</b></td><td></td></tr></table></div>
   <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap"><button class="s" id="vCsvSum">工場別の表（CSV）</button><button class="s" id="vCsvDet">明細（CSV：FUJIN管理＋管理外）</button></div>
+  ${bridgeHtml(R, L)}
 
   <h3 style="margin:16px 0 6px">① 工場のExcel（共有Excelと工場の元データ）</h3>
   <div class="note" style="line-height:1.7">${VAL.loading?'<b>読み込んでいます…</b>':''}${VAL.loadErr?`<b style="color:#b91c1c">${esc(VAL.loadErr)}</b><br>`:''}
    共有Excel：${VAL.ex?`<b>${esc(VAL.exName)}</b>（${VAL.ex.length.toLocaleString()}行：FUJIN管理 ${VAL.ex.filter(x=>x.kind==='FUJIN').length}・管理外 ${VAL.ex.filter(x=>x.kind==='GAI').length}・未確定 ${VAL.ex.filter(x=>x.kind==='MI').length}）`:'未読み込み'}<br>
-   工数の元データ：${['第一','第三'].map(f=>VAL.labor[f]?`${f}＝${esc(VAL.laborName[f])}（${VAL.labor[f].size.toLocaleString()}行）`:`${f}＝未読み込み`).join('　')}</div>
-  <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap"><button class="s" id="vReload" ${(L.share||L.f1||L.f3)&&!VAL.loading?'':'disabled'} style="background:#0f766e;color:#fff">最新を読み込む</button><button class="s" id="vLinkBtn">ファイルのリンクを登録・変更</button></div>
+   工数の元データ：${['第一','第三'].map(f=>VAL.labor[f]?`${f}＝${esc(VAL.laborName[f])}（${VAL.labor[f].size.toLocaleString()}行）`:`${f}＝未読み込み`).join('　')}<br>
+   第二工場：${VAL.dai2?`${esc(VAL.dai2Name||'')}（${VAL.dai2.length.toLocaleString()}行）`:(dataSet('DAI2')?`保存した版（${fmtTs(dataSet('DAI2').ts)}・${dai2Rows().length}行）`:'未読み込み（リンクを登録してください）')}${VAL.dai2?` <button class="s" id="vDai2Save">第二工場を保存（確定の記録）</button>`:''}</div>
+  <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap"><button class="s" id="vReload" ${(L.share||L.f1||L.f3||L.f2)&&!VAL.loading?'':'disabled'} style="background:#0f766e;color:#fff">最新を読み込む</button><button class="s" id="vLinkBtn">ファイルのリンクを登録・変更</button></div>
   <div id="vLinkBox" style="display:none;margin-top:6px" class="note">SharePoint・OneDriveの「リンクをコピー」で取ったリンクを貼ってください（リンクはアプリのデータ側に保存し、プログラムには書きません）。<br>
-   共有Excel（Excel全明細）<input id="vL0" style="width:100%" value="${esc(L.share||'')}"><br>第一工場の元データ（社内工賃の入った一覧）<input id="vL1" style="width:100%" value="${esc(L.f1||'')}"><br>第三工場の元データ（社内工賃の入った一覧）<input id="vL3" style="width:100%" value="${esc(L.f3||'')}"><br><button class="s" id="vLinkSave" style="margin-top:4px">リンクを保存して読み込む</button></div>
+   共有Excel（Excel全明細）<input id="vL0" style="width:100%" value="${esc(L.share||'')}"><br>第一工場の元データ（社内工賃の入った一覧）<input id="vL1" style="width:100%" value="${esc(L.f1||'')}"><br>第三工場の元データ（社内工賃の入った一覧）<input id="vL3" style="width:100%" value="${esc(L.f3||'')}"><br>第二工場の棚卸一覧（FUJINで管理していないので、全行を確定在庫として持つ）<input id="vL2" style="width:100%" value="${esc(L.f2||'')}"><br>
+   工場長の表の数字（比べる相手。円）：${['第一','第二','第三'].map(f=>`${f} 直材<input id="vK_${f}_d" inputmode="numeric" style="width:110px" value="${esc(((L.kojo||{})[f]||{}).d||'')}"> 工数<input id="vK_${f}_l" inputmode="numeric" style="width:95px" value="${esc(((L.kojo||{})[f]||{}).l||'')}">`).join('　')}<br><button class="s" id="vLinkSave" style="margin-top:4px">リンクを保存して読み込む</button></div>
   <details style="margin-top:6px"><summary style="cursor:pointer;font-size:12px;color:#64748b">リンクを使わずにファイルを選んで読み込む</summary>
    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px"><label>共有Excel <input type="file" id="vEx" accept=".xlsx,.xlsm"></label>
    <label>工場の元データ <select id="vLabF"><option>第一</option><option>第三</option></select><input type="file" id="vLab" accept=".xlsx,.xlsm,.xls"></label></div></details>
@@ -2253,7 +2318,7 @@ function renderVal(B){
   $('vLab').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; const fac=$('vLabF').value; try{ const r=await readFactoryExcel(await f.arrayBuffer()); VAL.labor[fac]=r.map; VAL.laborName[fac]=f.name+'／'+r.sheet; toast(`${fac}の社内工賃を読み込みました（${r.map.size}行）`); }catch(err){ toast(err.message,true); } renderAdmin(); };
   $('vReload').onclick=()=>valAutoLoad(true);
   $('vLinkBtn').onclick=()=>{ const b=$('vLinkBox'); b.style.display=b.style.display==='none'?'block':'none'; };
-  $('vLinkSave').onclick=async()=>{ const v={share:$('vL0').value.trim(), f1:$('vL1').value.trim(), f3:$('vL3').value.trim()};
+  $('vLinkSave').onclick=async()=>{ const nn=id=>Number(String($(id).value).replace(/[,，\s]/g,''))||null; const kojo={}; for(const f of ['第一','第二','第三']) kojo[f]={d:nn('vK_'+f+'_d'), l:nn('vK_'+f+'_l')}; const v={share:$('vL0').value.trim(), f1:$('vL1').value.trim(), f3:$('vL3').value.trim(), f2:$('vL2').value.trim(), kojo};
     try{ await saveDataSet('CONF', v, 'ファイルのリンク'); toast('リンクを保存しました。読み込みます'); await valAutoLoad(true); }catch(err){ toast(err.message,true); renderAdmin(); } };
   $('vGaiSave').onclick=async()=>{ if(!VAL.ex) return; const rows=gaiFromEx(), sumA=rows.reduce((s,g)=>s+(g.q||0)*(g.u||0),0), miss=rows.filter(g=>g.lab==null).length;
     if(!confirm(`管理外 ${rows.length}行を、確定の記録として保存します。\n工数なし金額：${yen0(sumA)}円\n工数が無い行：${miss}行\n\n前の版は消さずに残ります。よろしいですか？`)) return;
@@ -2268,6 +2333,12 @@ function renderVal(B){
   B.querySelectorAll('[data-tk-off]').forEach(b=>b.onclick=()=>{ const t=Object.assign({}, tokuMap()); delete t[b.dataset.tkOff]; VAL.tokuEdit=t; renderAdmin(); });
   $('vTokuSave').onclick=async()=>{ if(!VAL.tokuEdit&&!VAL.memoEdit) return; try{ if(VAL.memoEdit){ await saveDataSet('MEMO', VAL.memoEdit, `メモ ${Object.keys(VAL.memoEdit).length}品目`); VAL.memoEdit=null; } if(VAL.tokuEdit){ await saveDataSet('TOKU', VAL.tokuEdit, `特採 ${Object.keys(VAL.tokuEdit).length}品目`); VAL.tokuEdit=null; } toast('特採単価を保存しました'); }catch(err){ toast(err.message,true); } renderAdmin(); };
   $('vTokuUndo').onclick=()=>{ VAL.tokuEdit=null; VAL.memoEdit=null; renderAdmin(); };
+  if($('vDai2Save')) $('vDai2Save').onclick=async()=>{ const rows=VAL.dai2||[], a=rows.reduce((t,g)=>t+(g.q||0)*(g.u||0),0); if(!confirm(`第二工場 ${rows.length}行を確定の記録として保存します。\n工数なし金額：${yen0(a)}円\n前の版は消さずに残ります。`)) return; try{ await saveDataSet('DAI2',{rows, src:VAL.dai2Name||'', by:(me()||{}).name||''}, VAL.dai2Name||''); toast('第二工場を保存しました'); }catch(err){ toast(err.message,true); } renderAdmin(); };
+  B.querySelectorAll('input[name=vBrBy]').forEach(r=>r.onchange=()=>{ VAL.brBy=r.value; renderAdmin(); });
+  if($('vBrCsv')) $('vBrCsv').onclick=()=>{ const b=bridgeCompute(R); if(!b) return; const q=v=>{ const s=String(v==null?'':v); return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }, r2=v=>v==null?'':Math.round(v);
+    const out=[['工場','大分類','中分類','品目コード・行','品目名','Excel数量','Excel単価','確定数量','確定単価','①範囲','②数量の差','③単価の差','単価の出どころ','範囲の理由','特採の理由','メモ']];
+    for(const o of b.items) out.push([o.f,o.dai,o.chu,o.code,o.name,o.Qe,r2(o.Ue),o.Qa,o.Ua==null?'':Math.round(o.Ua*100)/100,r2(o.scope),r2(o.qd),r2(o.pd),o.src,o.why,(tokuMap()[o.code]||{}).why||'',(memoMap()[o.code]||{}).t||'']);
+    download(`棚卸_工場長の表との差_${PERIOD.id}_${new Date().toISOString().slice(0,10)}.csv`,'\uFEFF'+out.map(r=>r.map(q).join(',')).join('\r\n'),'text/csv'); };
   B.querySelectorAll('[data-memo]').forEach(b=>b.onclick=()=>{ const code=b.dataset.memo, cur=memoMap()[code]; const t=prompt(`${code} のメモ（単価が無い理由・確認すること など。金額は変わりません。空にすると消します）`, cur?cur.t:''); if(t==null) return;
     const m=Object.assign({}, memoMap()); if(t.trim()) m[code]={t:t.trim(), by:(me()||{}).name||'', at:new Date().toISOString()}; else delete m[code]; VAL.memoEdit=m; renderAdmin(); });
   const q2=v=>{ const s=String(v==null?'':v); return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }, r2=v=>v==null?'':Math.round(v*100)/100;
@@ -2276,6 +2347,7 @@ function renderVal(B){
     out.push(['合計',r2(t.fa),r2(t.fl),r2(t.ga),r2(t.gl),r2(t.fa+t.ga),r2(t.fl+t.gl),r2(t.fa+t.fl+t.ga+t.gl)]);
     download(`棚卸金額_工場別_${PERIOD.id}_${new Date().toISOString().slice(0,10)}.csv`,'﻿'+out.map(r=>r.map(q2).join(',')).join('\r\n'),'text/csv'); };
   $('vCsvDet').onclick=()=>{ const out=[['区分','工場','倉庫コード','倉庫名・場所','品目コード','品目名','数量','単位','単価（工数なし）','工数（円/個）','工数なし金額','工数金額','単価の出どころ','工数の状態','メモ']];
+    for(const g of R.dai2||[]) out.push(['第二工場Excel','第二','',g.place,'',g.nm,g.q,g.un,r2(g.u),r2(g.lab),r2(g.amt),r2(g.labAmt),'第二工場Excel',g.lab==null?'工数なし':'元データの工数',`原本行 ${g.r}`]);
     for(const r of R.rows) out.push(['FUJIN管理',r.fac,r.wh,r.whName,r.code,r.name,r.qty,unitOf(r.code),r2(r.u),r2(r.lab),r2(r.amt),r2(r.labAmt),r.src+(r.src==='FUJIN'&&r.x?'：'+costWhyText(r.x.p):''),r.lst,[r.dummy?'ダミー品目のため0':'',(memoMap()[r.code]||{}).t||''].filter(Boolean).join('／')]);
     for(const g of R.gai) out.push(['FUJIN管理外',g.f,'',g.place,g.code||'',g.nm,g.q,g.un,r2(g.u),g.lab==null?'':r2(g.lab),r2(g.amt),r2(g.labAmt),'工場Excel',g.lab==null?'工数未取込':'工場Excelの社内工賃','原本行 '+(g.r==null?'':g.r)]);
     download(`棚卸金額_明細_${PERIOD.id}_${new Date().toISOString().slice(0,10)}.csv`,'﻿'+out.map(r=>r.map(q2).join(',')).join('\r\n'),'text/csv'); };
