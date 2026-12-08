@@ -60,7 +60,7 @@
   input.plIn{width:66px;text-align:right;border:1px solid var(--line);border-radius:4px;padding:2px 4px;font:inherit;color:var(--navy)}
   input.plIn.def{color:#9aa3af}
   .badge{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:700;white-space:nowrap}
-  .b-red{background:var(--red-soft);color:var(--red)} .b-amber{background:var(--amber-soft);color:var(--amber)} .b-green{background:var(--green-soft);color:var(--green)} .b-gray{background:var(--line);color:var(--sub)}
+  .b-red{background:var(--red-soft);color:var(--red)} .b-amber{background:var(--amber-soft);color:var(--amber)} .b-green{background:var(--green-soft);color:var(--green)} .b-gray{background:var(--line);color:var(--sub)} .b-blue{background:#e3eefb;color:#1f5fa8}
   .neg{color:var(--red);font-weight:700}
   .note{font-size:12px;color:var(--sub);line-height:1.7}
   .warn{background:var(--amber-soft);color:var(--amber);border-radius:8px;padding:8px 12px;font-size:13px;margin-bottom:12px}
@@ -538,13 +538,18 @@ function driftBadge(c) {   // 概要の製品名の下：SMILEの在庫が実棚
   const d = c.drift; if (!d || d.level === 'ok') return '';
   return `<div style="font-size:12px"><span class="badge ${d.level === 'big' ? 'b-red' : 'b-amber'}" title="${esc(d.label)}の${fmt(d.qty)}を起点に入荷・売上を足し引きした予想は${fmt(d.expected)}。SMILEは${fmt(c.stock.value)}">SMILEの在庫が実棚起点の予想と${d.diff > 0 ? '+' : ''}${fmt(d.diff)}ずれています</span></div>`;
 }
+function basisLine(c) {   // 実棚（工場で数えた数）とSMILEの数を並べて見せる（実棚の基準がある製品だけ）
+  const a = c.p.anchor, d = c.drift; if (!a || c.stock.value == null) return '';
+  const diff = d ? d.diff : null;
+  return `<div class="muted" style="font-size:12px;white-space:nowrap">SMILE <b>${fmt(c.stock.value)}</b></div><div style="font-size:12px;white-space:nowrap"><span class="badge b-blue" title="${esc(a.label || '')}">実棚</span> <b>${fmt(a.qty)}</b><span class="muted">（${esc(IP.ymLabel(a.ym))}末）</span></div>${diff != null && d.level !== 'ok' ? `<div class="muted" style="font-size:12px">予想との差 ${diff > 0 ? '+' : ''}${fmt(diff)}</div>` : ''}`;
+}
 function vOverview(view) {
   const rows = CALC.products.slice().sort((a, b) => a.status.rank - b.status.rank);
   const warns = [];
   if (STATE.errs.facts) warns.push('売上・受注のデータが読めていません：' + STATE.errs.facts);
   const arrTxt = c => (c.arrivals || []).length ? c.arrivals.map(a => `<div style="white-space:nowrap">${IP.ymLabel(a.ym)}　<b>${fmt(a.qty)}</b>${a.kind === 'ordered' ? ' <span class="badge b-green">発注済み</span>' : ' <span class="badge b-amber">見込み</span>'}</div>`).join('') : '<span class="muted">なし</span>';
   const trs = rows.map(c => `<tr><td><b>${esc(c.p.name)}</b><div class="muted" style="font-size:12px">${esc(c.p.group || '')}　${esc(c.p.supplier || '')}</div>${driftBadge(c)}</td>
-      <td class="num"><b>${fmt(c.stock.value)}</b></td>
+      <td class="num"><b>${fmt(c.stock.value)}</b>${basisLine(c)}</td>
       <td class="num">${fmt(c.avg)}</td>
       <td class="num">${fmt(c.orderPoint)}</td>
       <td>${arrTxt(c)}</td>
@@ -603,6 +608,7 @@ function stockSection(c, solo) {
   }).join('')}</tr>`;
   h += `<div class="kpis">
     <div class="kpi"><div class="v">${fmt(c.stock.value)}</div><div class="l">現在庫（SMILE）</div></div>
+    ${c.p.anchor ? `<div class="kpi"><div class="v">${fmt(c.p.anchor.qty)}</div><div class="l">実棚（${esc(IP.ymLabel(c.p.anchor.ym))}末の工場カウント）</div></div>` : ''}
     ${c.stockAdj != null ? `<div class="kpi"><div class="v">${fmt(c.stockAdj)}</div><div class="l">実棚補正後（${esc(c.tanaLast.period)}の実棚起点）</div></div>` : ''}
     <div class="kpi"><div class="v">${fmt(c.poTotal)}${c.planRcTotal ? `<span style="font-size:13px">＋入力${fmt(c.planRcTotal)}</span>` : ''}</div><div class="l">入荷予定（発注済＋入力）</div></div>
     <div class="kpi"><div class="v">${fmt(c.orderPoint)}</div><div class="l">発注点</div></div>
@@ -615,6 +621,7 @@ function stockSection(c, solo) {
     ${inRow('予測出荷', 'fc', r => IP.forecastFor(c.p, r.ym, c.avg), r => r.kind !== 'past')}
     ${inRow('入荷', 'rc', r => r.kind === 'past' ? (c.rcvRaw[r.ym] || 0) : poOf(r) + (r.kind === 'cur' ? (c.rcvRaw[r.ym] || 0) : 0), r => true)}
     ${rowOf('月末在庫', r => r.end, 'cur')}
+    ${c.p.anchor ? `<tr class="sub"><th>在庫の根拠</th>${rs.map(r => `<td class="${cm(r).trim()}" style="text-align:right;font-size:12px">${r.ym === c.p.anchor.ym ? '<span class="badge b-blue">実棚 ' + fmt(c.p.anchor.qty) + '</span>' : (r.kind === 'cur' ? '<span class="badge b-gray">SMILE ' + fmt(c.stock.value) + '</span>' : '')}</td>`).join('')}</tr>` : ''}
     <tr class="sub"><th>入荷の区分</th>${rs.map(r => { const a = (c.arrivals || []).find(x => x.ym === r.ym); return `<td class="${cm(r).trim()}" style="text-align:right;font-size:12px">${a ? (a.kind === 'ordered' ? '<span class="badge b-green">発注済み</span>' : '<span class="badge b-amber">見込み</span>') : ''}</td>`; }).join('')}</tr>
     </tbody></table></div>
     <p class="note">グレーの数は、システムが出した数です（予測出荷＝直近6か月の平均、入荷＝過去は SMILE の受入・今月以降は SMILE の発注済み）。黒い数は、あなたが入れた数です。数字を入れて確定すると保存されて、みんなに反映します。空にするとグレーに戻ります。<br>月末在庫＝前の月末在庫＋入荷−出荷（過去の月は、いまの SMILE 在庫から逆算）。<br>参考：直近3か月の平均 ${fmt(IP.avgMonthly(c.sales, CALC.curYm, 3))}、直近6か月の平均 ${fmt(c.avg)}${c.p.consume && c.p.consume.length ? '<br>この製品は、本体の出荷・注残に合わせて減ります（' + c.p.consume.map(x => esc((x.label || '') + ' 1台につき' + (x.ratio == null ? 1 : x.ratio) + '本')).join('、') + '）。' : ''}</p></div>`;
@@ -886,7 +893,7 @@ function loadDemo() {
       products: [
         { key: 'a', name: 'サンプルカートA', group: 'サンプルカート', pair: 'b', supplier: '架空商事', currency: 'USD', codes: ['DEMO-A'], containerQty: 1500, moq: 1500, orderPoint: 600, minPrice: 6000, freight: true, costVersions: [{ label: '2024年版', fob: 28, rate: 140, freightPerUnit: 150 }, { label: '2025年版', fob: 29.5, rate: 150, freightPerUnit: 150 }, { label: '2026年版', fob: 30, rate: 150, freightPerUnit: 160 }] },
         { key: 'b', name: 'サンプルカートB', group: 'サンプルカート', pair: 'a', supplier: '架空商事', currency: 'USD', codes: ['DEMO-B'], containerQty: 1200, moq: 1200, orderPointMonths: 3, minPrice: 7000, freight: true, costVersions: [{ label: '2025年版', fob: 33, rate: 150, freightPerUnit: 160 }] },
-        { key: 'l', name: 'サンプルレベラー', group: 'サンプルレベラー', supplier: '架空工業', currency: 'USD', codes: ['DEMO-L'], containerQty: 120, moq: 100, costVersions: [{ label: '2025年版', fob: 800, rate: 150 }] },
+        { key: 'l', name: 'サンプルレベラー', group: 'サンプルレベラー', supplier: '架空工業', currency: 'USD', codes: ['DEMO-L'], anchor: { ym: 202611, qty: 150, label: '架空の工場カウント' }, containerQty: 120, moq: 100, costVersions: [{ label: '2025年版', fob: 800, rate: 150 }] },
         { key: 's', name: 'レベラー用スプリング', group: 'サンプルレベラー', consume: [{ codes: ['DEMO-L'], ratio: 1, label: '本体' }], supplier: '架空工業', currency: 'USD', codes: ['DEMO-S'], costVersions: [{ label: '2025年版', fob: 60, rate: 150 }] },
         { key: 'x', name: '品目コード未設定の例', group: 'サンプルカート', supplier: '架空商事', currency: 'USD', codes: [], costVersions: [] }
       ]
