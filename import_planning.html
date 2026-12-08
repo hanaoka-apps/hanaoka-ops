@@ -7,6 +7,7 @@
 <link rel="icon" type="image/svg+xml" href="favicon_ship.svg">
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.10.0/lib/msal-browser.min.js" crossorigin="anonymous"></script>
 <script src="hanaoka_auth.js"></script>
+<script src="rpa_queue.js"></script>
 <script src="import_planning_core.js?v=20261207d"></script>
 <link rel="stylesheet" href="hanaoka_theme.css?v=20261004"><!-- 色・フォントは共通ファイル -->
 <style>
@@ -97,10 +98,12 @@
     <h1>輸入品の発注計画</h1>
     <span class="sp"></span>
     <span class="user" id="userName"></span>
+    <button id="regenBtn" title="SMILEの最新データで売上・受注を集計し直します（RPA専用機に依頼。約10分）">🔄 再集計をリクエスト</button>
     <button id="reloadBtn">読み直す</button>
     <a href="hanaoka_hub.html">HUBへ</a>
   </div>
   <div id="statusBar"></div>
+  <div id="regenStatus" style="display:none;padding:0 22px 6px;font-size:12px;color:var(--sub)"></div>
   <div class="tabs" id="tabs">
     <button class="tab on" data-tab="overview">概要（いつ発注するか）</button>
     <button class="tab" data-tab="stock">在庫の推移</button>
@@ -141,6 +144,7 @@ async function init() {
   await msal_.handleRedirectPromise();
   document.getElementById('loginBtn').onclick = login;
   document.getElementById('reloadBtn').onclick = loadAll;
+  document.getElementById('regenBtn').onclick = requestRegen;
   account = await HanaokaAuth.restore(msal_, SCOPES);
   if (account) { showApp(); await loadAll(); }
 }
@@ -249,6 +253,56 @@ async function saveConfirm(c, qty, memo) {
   const r = await fetch(`https://graph.microsoft.com/v1.0/sites/${TANA.site}/lists/${id}/items`, { method: 'POST', headers: { Authorization: 'Bearer ' + tk, 'Content-Type': 'application/json' },
     body: JSON.stringify({ fields: { Title: c.p.key, ProductName: c.p.name, Qty: qty, SmileQty: c.stock.value, Memo: memo || '', Canceled: false } }) });
   if (r.status !== 201) throw new Error('登録できません（' + r.status + '）');
+}
+
+/* 「再集計をリクエスト」：RPA専用機に sales_master（SMILE の日報用マスタ出力 → dashboard_facts.json の再作成）を頼む。
+   Sales HUB と同じ仕組み（rpa_queue.js）。売上・受注が古いときに押す。終わって dashboard_facts.json が新しくなったら読み直す。
+   書くのは SharedMasters/_rpa_queue の依頼ファイル1件だけ（業務データは書かない）。 */
+const REGEN_JOB = 'sales_master', S_WRITE = ['Files.ReadWrite.All'];
+let stopRegen = null;
+function regenSay(t, cls) { const el = document.getElementById('regenStatus'); el.textContent = t; el.style.display = t ? 'block' : 'none'; el.style.color = cls === 'ng' ? 'var(--red, #b42318)' : ''; }
+async function requestRegen() {
+  if (DEMO) { alert('見本画面では使えません'); return; }
+  if (!confirm('SMILE の最新データで、売上・受注を集計し直します（所要時間 約10分。終わると自動で画面が新しくなります）。よろしいですか？')) return;
+  const btn = document.getElementById('regenBtn'), since = Date.now();
+  btn.disabled = true; btn.textContent = '送信中…';
+  try {
+    RpaQueue.init({ getToken: () => getToken(), getWriteToken: () => getToken(S_WRITE), driveId: MASTERS_DRIVE_ID });
+    const req = await RpaQueue.request(REGEN_JOB, { app: '輸入品の発注計画', requestedBy: account ? account.username : '' });
+    watchRegen(req.name, since);
+  } catch (e) { alert('リクエストに失敗しました：' + e.message); btn.disabled = false; btn.textContent = '🔄 再集計をリクエスト'; }
+}
+function watchRegen(name, since) {
+  const btn = document.getElementById('regenBtn'), min = () => Math.floor((Date.now() - since) / 60000);
+  btn.textContent = '⏳ 再集計中…';
+  if (stopRegen) stopRegen();
+  const fin = () => { btn.disabled = false; btn.textContent = '🔄 再集計をリクエスト'; };
+  stopRegen = RpaQueue.watch(name, async s => {
+    const warn = RpaQueue.workerWarning(s);
+    if (warn) regenSay(warn, 'ng');
+    else if (s.state === 'pending') regenSay(s.ahead ? `順番待ち（前に${s.ahead}件／${min()}分）` : `RPA専用機の受付待ち（${min()}分）`);
+    else if (s.state === 'running' || s.state === 'unknown') regenSay(`SMILE 出力・集計中（${min()}分／通常7〜10分）`);
+    else if (s.state === 'done') {
+      if (stopRegen) stopRegen(); stopRegen = null;
+      regenSay('完了。ファイルの同期を待っています…');
+      const end = Date.now() + 5 * 60 * 1000;
+      while (Date.now() < end) {
+        try { const m = await fetchMastersMeta(FILES.facts); if (m && m > since) break; } catch (e) {}
+        await new Promise(r => setTimeout(r, 15000));
+      }
+      regenSay('✅ 再集計しました。読み直します'); fin(); await loadAll(); setTimeout(() => regenSay(''), 8000);
+    } else {
+      if (stopRegen) stopRegen(); stopRegen = null;
+      regenSay(s.state === 'failed' ? '⚠ 再集計に失敗しました：' + (s.error || '') : '⚠ 時間内に終わりませんでした', 'ng'); fin();
+    }
+  }, { timeoutMs: 60 * 60 * 1000 });
+}
+async function fetchMastersMeta(name) {   // SharedMasters 直下のファイルの更新日時（ミリ秒）。無ければ null
+  const tk = await getToken();
+  const r = await fetch(`https://graph.microsoft.com/v1.0/drives/${MASTERS_DRIVE_ID}/root:/${encodeURIComponent(name)}?$select=lastModifiedDateTime`, { headers: { Authorization: 'Bearer ' + tk } });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('Graph ' + r.status);
+  return Date.parse((await r.json()).lastModifiedDateTime);
 }
 
 async function loadAll() {
@@ -811,7 +865,7 @@ document.getElementById('tabs').onclick = e => { const t = e.target.closest('.ta
 function startDemo() {
   DEMO = true;
   document.getElementById('demoBanner').style.display = 'block';
-  document.getElementById('reloadBtn').style.display = 'none';
+  document.getElementById('reloadBtn').style.display = 'none'; document.getElementById('regenBtn').style.display = 'none';
   showApp(); loadDemo();
 }
 function loadDemo() {
