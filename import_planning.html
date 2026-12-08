@@ -234,7 +234,16 @@ async function loadPlans() {   // 予測出荷(fc)と入荷(rc)の入力。追�
     const j = await r.json(); rows.push(...(j.value || [])); url = j['@odata.nextLink'] || null;
   }
   rows.sort((a, b) => String(a.createdDateTime).localeCompare(String(b.createdDateTime)));
-  rows.forEach(i => { const f = i.fields || {}, m = DATA.plans[f.Title] = DATA.plans[f.Title] || { fc: {}, rc: {} }, t = m[f.Kind]; if (!t) return; if (f.Canceled || f.Qty == null) delete t[+f.Ym]; else t[+f.Ym] = Number(f.Qty); });
+  rows.forEach(i => {
+    const f = i.fields || {}, m = DATA.plans[f.Title] = DATA.plans[f.Title] || { fc: {}, rc: {} }, kd = String(f.Kind || '');
+    const pm = /^(pq|pp):(.+)$/.exec(kd);
+    if (pm) {   // 部品の発注：pq＝数量、pp＝単価（部品名ごと・入荷月ごと）
+      const pt = (m.parts = m.parts || {}), mo = (pt[+f.Ym] = pt[+f.Ym] || {}), e = (mo[pm[2]] = mo[pm[2]] || {}), fld = pm[1] === 'pq' ? 'qty' : 'price';
+      if (f.Canceled || f.Qty == null) delete e[fld]; else e[fld] = Number(f.Qty);
+      return;
+    }
+    const t = m[kd]; if (!t) return; if (f.Canceled || f.Qty == null) delete t[+f.Ym]; else t[+f.Ym] = Number(f.Qty);
+  });
 }
 async function savePlan(c, kind, ym, qty) {   // qty が null なら取り消し
   const id = planListId(); if (!DEMO && !id) throw new Error('入力の保存先リストが設定されていません');
@@ -246,6 +255,17 @@ async function savePlan(c, kind, ym, qty) {   // qty が null なら取り消し
   }
   const m = DATA.plans[c.p.key] = DATA.plans[c.p.key] || { fc: {}, rc: {} };
   if (qty == null) delete m[kind][ym]; else m[kind][ym] = qty;
+}
+async function savePart(c, ym, name, fld, val) {   // 部品の数量(qty)・単価(price)の保存。val が null なら取り消し（計画入力リストに追記）
+  const id = planListId(); if (!DEMO && !id) throw new Error('入力の保存先リストが設定されていません');
+  if (!DEMO) {
+    const tk = await getToken(S_LIST);
+    const r = await fetch(`https://graph.microsoft.com/v1.0/sites/${TANA.site}/lists/${id}/items`, { method: 'POST', headers: { Authorization: 'Bearer ' + tk, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: { Title: c.p.key, Kind: (fld === 'qty' ? 'pq:' : 'pp:') + name, Ym: ym, Qty: val == null ? 0 : val, Memo: String(c.p.name + '　' + name).slice(0, 250), Canceled: val == null } }) });
+    if (r.status !== 201) throw new Error('保存できません（' + r.status + '）');
+  }
+  const m = DATA.plans[c.p.key] = DATA.plans[c.p.key] || { fc: {}, rc: {} }, pt = (m.parts = m.parts || {}), mo = (pt[ym] = pt[ym] || {}), e = (mo[name] = mo[name] || {});
+  if (val == null) delete e[fld]; else e[fld] = val;
 }
 async function saveConfirm(c, qty, memo) {
   const id = confirmListId(); if (!id) throw new Error('確認数のリストが設定されていません');
@@ -690,12 +710,11 @@ function vCost(view) {
 
 
 
-/* 発注の流れ：在庫の推移の「入荷」に数量を入れた月ごとに、部品の単価と数量を入れて、「今回の発注」にまとめる（入れた部品の数は、この画面を開いている間だけ保持） */
-function ordState(key, ym) { STATE.ordParts = STATE.ordParts || {}; const k = STATE.ordParts[key] = STATE.ordParts[key] || {}; return k[ym] = k[ym] || {}; }
+/* 発注の流れ：在庫の推移の「入荷」に数量を入れた月ごとに、部品の単価と数量を入れて、「今回の発注」にまとめる（部品の数・単価は計画入力リストに保存） */
 function ordLines(c, ym) {
-  const p = c.p, jpy = p.currency === 'JPY', rate = jpy ? 1 : (CALC.fx.rate || 0), st = ordState(p.key, ym);
+  const p = c.p, jpy = p.currency === 'JPY', rate = jpy ? 1 : (CALC.fx.rate || 0), st = (c.pl.parts && c.pl.parts[ym]) || {};
   const rows = [{ id: 'main', name: p.name + '（本体）', unit: c.cost ? c.cost.fob : null, qty: c.pl.rc[ym] || 0, part: false }];
-  (p.parts || []).forEach((x, i) => { const id = 'p_' + i, s0 = st[id] || {}; rows.push({ id, name: x.name, unit: s0.price != null ? s0.price : (x.usd != null ? x.usd : x.fob), qty: s0.qty != null ? s0.qty : (x.def || 0), part: true }); });
+  (p.parts || []).forEach((x, i) => { const id = 'p_' + i, s0 = st[x.name] || {}; rows.push({ id, name: x.name, unit: s0.price != null ? s0.price : (x.usd != null ? x.usd : x.fob), qty: s0.qty != null ? s0.qty : (x.def || 0), part: true }); });
   rows.forEach(r => { r.amt = r.unit != null ? r.unit * r.qty : null; });
   return { rows, rate, unitLabel: jpy ? '円' : 'ドル', tot: rows.reduce((s2, r) => s2 + (r.amt || 0), 0) };
 }
@@ -712,9 +731,13 @@ function openOrdModal(key, ym) {
     <p class="note" style="margin-top:0">本体と一緒のコンテナに混載する部品の単価（${L.unitLabel}）と数量を入れます。<br><b>最小発注（MOQ）</b>：${p.moq ? fmt(p.moq) + '台' : '設定なし'}　${esc(fill)}</p>
     <div class="scroll"><table><thead><tr><th>品目</th><th class="num">単価（${L.unitLabel}）</th><th class="num">数量</th><th class="num">金額（${L.unitLabel}）</th><th class="num">円換算</th></tr></thead><tbody>${trs}
     <tr class="cur"><td><b>商品代の合計</b></td><td></td><td></td><td class="num"><b>${fmt1(L.tot)}</b></td><td class="num"><b>${fmt(L.tot * L.rate)}</b></td></tr></tbody></table></div>
-    <p class="note">円換算は今の社内レート（${fmt1(CALC.fx.rate)}円）。運賃・通関などの諸掛は含みません。入れた数は「今回の発注」タブにまとまります（この画面を開いている間だけ保持）。</p>
+    <p class="note">円換算は今の社内レート（${fmt1(CALC.fx.rate)}円）。運賃・通関などの諸掛は含みません。入れた数は保存されて、「今回の発注」タブにまとまります。</p>
     <div class="row" style="justify-content:flex-end"><button id="ordClose">閉じる（今回の発注へ反映）</button></div></div>`;
-  const upd = (id, f, v) => { const st = ordState(key, ym); st[id] = Object.assign({}, st[id], { [f]: v }); setTimeout(() => openOrdModal(key, ym), 0); };
+  const upd = async (id, f, v) => {   // 部品の単価・数量を SharePoint の計画入力リストに保存
+    const row = L.rows.find(x => x.id === id); if (!row) return;
+    try { await savePart(c, ym, row.name, f, v); } catch (x) { alert(x.message); return; }
+    compute(); setTimeout(() => openOrdModal(key, ym), 0);
+  };
   m.querySelectorAll('.ordP').forEach(el => { el.onfocus = () => el.select(); el.onchange = () => { const v = numIn(el.value); upd(el.dataset.id, 'price', isFinite(v) ? v : null); }; });
   m.querySelectorAll('.ordQ').forEach(el => { el.onfocus = () => el.select(); el.onchange = () => upd(el.dataset.id, 'qty', Math.max(0, numIn(el.value) || 0)); });
   const close = () => { m.remove(); render(); };
@@ -757,7 +780,7 @@ function vOrderList(view) {
   }).join('');
   view.innerHTML = `<div class="card"><h2>今回の発注（${list.length}件）　円換算の合計 ${fmt(totYen)}円</h2>
     <div class="row"><button id="ordCopy">内容をコピー</button><button id="ordPrint">印刷</button></div>
-    <p class="note">「在庫の推移」の入荷に入れた数量（本体）と、「部品を発注」で入れた部品の数をまとめています。内容を確認して、発注先へ送ってください。円換算は今の社内レート（${fmt1(CALC.fx.rate)}円）、運賃・通関などの諸掛は含みません。部品の数は、この画面を開いている間だけ保持されます（閉じる前にコピーか印刷をしてください）。</p></div>${blocks}`;
+    <p class="note">「在庫の推移」の入荷に入れた数量（本体）と、「部品を発注」で入れた部品の数をまとめています。内容を確認して、発注先へ送ってください。円換算は今の社内レート（${fmt1(CALC.fx.rate)}円）、運賃・通関などの諸掛は含みません。部品の数・単価は保存されます（みんなで同じ内容を見られます）。</p></div>${blocks}`;
   document.getElementById('ordPrint').onclick = () => window.print();
   document.getElementById('ordCopy').onclick = async () => {
     const t = list.map(o => `■ ${IP.ymLabel(o.ym)}入荷　${o.c.p.name}\n` + o.rows.map(r => `・${r.name}　${r.unit == null ? '' : r.unit + o.L.unitLabel + ' × '}${r.qty}　${r.amt == null ? '' : fmt1(r.amt) + o.L.unitLabel}`).join('\n') + `\n合計 ${fmt1(o.L.tot)}${o.L.unitLabel}（${fmt(o.L.tot * o.L.rate)}円）`).join('\n\n') + `\n\n円換算の合計 ${fmt(totYen)}円`;
