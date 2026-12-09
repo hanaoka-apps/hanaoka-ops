@@ -334,3 +334,16 @@ console.log('ok gse_kanri_core');
   assert.strictEqual(L2[0].diff, 0); assert.strictEqual(L2[1].diff, 13 - 10);      // 見込み 18（実績 6＋計画 4 日×3）
   console.log('ok anken split');
 }
+
+/* 管理表の行に案件番号があれば、その案件にそのまま入れる（割り当てない） */
+{
+  const C3 = require("../gse_kanri_core.js");
+  const dates = []; for (let i = 0; i < 4; i++) dates.push(new Date(2026, 11, 1 + i));
+  const old = { co: 'A社', model: 'X', spec: '', han: '完組班', proc: '完組', state: '終了', before: 0, plan: [3, 3, 0, 0], act: [3, 3, null, null], rec: [] };
+  const nw = { co: 'A社', model: 'X', spec: '', han: '完組班', proc: '完組', state: '進行中', before: 0, plan: [0, 0, 2, 2], act: [null, null, null, null], rec: [], ankenNo: '2' };
+  const K3 = { dates, rows: [old, nw], anken: [{ co: 'A社', model: 'X', spec: '', order: 6, no: '1' }, { co: 'A社', model: 'X', spec: '', order: 4, no: '2' }] };
+  const L3 = C3.ankenSummary(K3, 2026, new Date(2026, 11, 3), null);
+  assert.strictEqual(L3[0].actTotal, 6); assert.strictEqual(L3[0].ended, true);
+  assert.strictEqual(L3[1].actTotal, 0); assert.strictEqual(L3[1].total, 4); assert.strictEqual(L3[1].diff, 0); assert.strictEqual(L3[1].ended, false);
+  console.log('ok anken link by no');
+}
