@@ -443,12 +443,16 @@ console.log('ok-proc');
   assert.ok(P.isPrep('DALS-GB') && P.isPrep('DALSC-AB') && P.isPrep('UDALS-AST') && P.isPrep('DABWABv27') && P.isPrep('DGBW6-AB/T'));
   assert.ok(!P.isPrep('DABW') && !P.isPrep('DGBW8') && !P.isPrep('DABW-GS') && !P.isPrep('UDALS'));
   const d = []; for (let i = 0; i < 30; i++) d.push(new Date(2026, 11, 1 + i));
-  const K = { dates: d, rows: [{ item: 'DA', proc: '全周ゴム', plan: new Array(30).fill(null), rec: [], act: new Array(30).fill(null) }] };
-  const ship = new Date(2026, 11, 25);
-  const data = { orders: [{ frame: 'DA', ship, use: new Date(2026, 11, 11), need: 5, model: 'DALS-GB' }], ships: [] };
+  /* 2026/12/9 からの決まり：ふつうの注残は出荷日の1つ前の完成から、AB・GB・AST・特注は2つ前の完成から使う（二重に引かない） */
+  const plan = new Array(30).fill(null); plan[5] = 20; plan[12] = 20; plan[19] = 20;     // 12/6・12/13・12/20 に完成
+  const K = { dates: d, rows: [{ item: 'DA', proc: '全周ゴム', plan, rec: [], act: new Array(30).fill(null) }] };
+  const ship = new Date(2026, 11, 25);                                                    // 1つ前＝12/20、2つ前＝12/13
+  const data = { orders: [{ frame: 'DA', ship, prep: true, need: 5, model: 'DALS-GB' }, { frame: 'DA', ship, need: 3, model: 'DALS' }], ships: [] };
   const A = P.buildAlloc(K, [{ name: 'DA', start: d[0], stock: 10 }], data, d[0]);
-  assert.strictEqual(A.frames.DA.order[10], 5);          // 12/11（出荷の2週間前）に使う
-  assert.strictEqual(A.frames.DA.order[24], 0);
+  assert.strictEqual(A.frames.DA.order[13], 5);          // 2つ前の完成（12/13）の翌日 12/14 に引く
+  assert.strictEqual(A.frames.DA.order[24], 3);          // ふつうの注残は出荷日（12/25）
+  assert.strictEqual(A.frames.DA.order.reduce((a, b) => a + b, 0), 8);   // 二重に引かない
+  assert.strictEqual(+data.orders[0].use, +d[13]);
   console.log('ok-prep');
 })();
 
