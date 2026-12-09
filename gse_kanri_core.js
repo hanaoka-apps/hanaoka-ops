@@ -857,7 +857,8 @@
         g.total += aV.b[i];
         g.diff = g.order == null ? null : g.total - g.order;
         g.sPlan = z12(); for (var q = 0; q < 12; q++) { var yy = fy + (q >= 9 ? 1 : 0), mm = ((3 + q) % 12) + 1; g.sPlan[q] = g.target ? (g.target[ymKey(yy, mm)] || 0) : 0; }
-        g.ended = g.nRows > 0 && g.nEnded === g.nRows;
+        /* 同じ機種の案件が複数のとき、実績が 1 台も割り当たらない案件（次の受注など）は終了扱いにしない */
+        g.ended = g.nRows > 0 && g.nEnded === g.nRows && (!g.split || g.actTotal > 0);
         if (g.hope && g.finish) g.late = Math.round((g.finish - g.hope) / 864e5);
         res.push(g);
       });
