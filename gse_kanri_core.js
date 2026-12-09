@@ -841,7 +841,8 @@
     korder.forEach(function (key) {
       var k = keys[key], items = k.items.slice();
       if (!items.length) items = [{ a: { co: k.co, model: k.model, spec: k.spec, order: k.rowOrder }, idx: 1e9 }];
-      items.forEach(function (it) { it.hope = it.a.hope || (hope ? hope({ co: it.a.co, model: it.a.model, spec: it.a.spec, no: it.a.no }) : null); });
+      /* 案件マスタから来た案件は、その行の希望納期だけを使う（空なら空。同じ機種のほかの行の納期を借りない） */
+      items.forEach(function (it) { it.hope = it.a.hope || ('hopeTxt' in it.a ? null : (hope ? hope({ co: it.a.co, model: it.a.model, spec: it.a.spec, no: it.a.no }) : null)); });
       /* 順番は案件 No（なければ案件マスタの上から）。案件マスタは受けた順に並んでいる前提（納期は書き方がまちまちなので使わない） */
       if (items.length > 1) items.sort(function (x, y) { var nx = +x.a.no || Infinity, ny = +y.a.no || Infinity; return (nx - ny) || (x.idx - y.idx); });
       var sumv = function (a) { var s = 0; for (var q = 0; q < a.length; q++) s += a[q]; return s; };
