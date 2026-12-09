@@ -1375,7 +1375,8 @@ async function loadPeriod(){
   const items = await listAll(TANA.periodList);
   BOOKITEMS = items.filter(i=>String(i.fields.Title||'').startsWith('BOOK|'));
   // 帳簿（BOOK|）・特採単価（TOKU|）・管理外の明細（GAI|）・ファイルのリンク（CONF|）は期間ではないので除く（2026-12-08）
-  PERDATA = items.filter(i=>/^(TOKU|GAI|CONF|MEMO)\|/.test(String(i.fields.Title||'')));
+  // 第二工場（DAI2|）と確定版（FINAL|）も読む。前は DAI2 が抜けていて、保存した第二工場を読めていなかった（2026-12-10 修正）
+  PERDATA = items.filter(i=>/^(TOKU|GAI|CONF|MEMO|DAI2|FINAL)\|/.test(String(i.fields.Title||'')));
   const open = items.filter(i=>!String(i.fields.Title||'').includes('|')).map(i=>({itemId:i.id, id:i.fields.Title, status:i.fields.Status, start:i.fields.StartAt, end:i.fields.EndAt, note:i.fields.Note||'', kind:/^【月次】/.test(i.fields.Note||'')?'月次':'本棚卸'}))
                     .sort((a,b)=>String(b.id).localeCompare(String(a.id)));
   PERIODS = open;
@@ -2389,7 +2390,10 @@ function renderVal(B){
   <h3 style="margin:12px 0 6px">工場別の金額（${esc(PERIOD.id)}）</h3>
   <div style="overflow:auto"><table><tr><th>工場</th><th ${th}>FUJIN管理<br>工数なし</th><th ${th}>FUJIN管理<br>工数</th><th ${th}>管理外<br>工数なし</th><th ${th}>管理外<br>工数</th><th ${th}>合計<br>工数なし</th><th ${th}>合計<br>工数</th><th ${th}>TOTAL</th><th>注意</th></tr>${sumRows}
    <tr style="background:#f0fdfa"><td><b>合計</b></td><td class="n">${y(tot.fa)}</td><td class="n">${y(tot.fl)}</td><td class="n">${y(tot.ga)}</td><td class="n">${y(tot.gl)}</td><td class="n"><b>${y(tot.fa+tot.ga)}</b></td><td class="n"><b>${y(tot.fl+tot.gl)}</b></td><td class="n"><b>${y(tot.fa+tot.fl+tot.ga+tot.gl)}</b></td><td></td></tr></table></div>
-  <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap"><button class="s" id="vCsvSum">工場別の表（CSV）</button><button class="s" id="vCsvDet">明細（CSV：FUJIN管理＋管理外）</button></div>
+  <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap"><button class="s" id="vCsvSum">工場別の表（CSV）</button><button class="s" id="vCsvDet">明細（CSV：FUJIN管理＋管理外）</button><span style="flex:1"></span><button class="s" id="vFinSave" style="border-color:#059669;color:#065f46">この数字で確定版を保存</button></div>
+  ${(()=>{ const fd=dataSet('FINAL'); if(!fd||!fd.data) return `<div class="muted" style="margin-top:4px">確定版：まだ保存していません。締める前に「この数字で確定版を保存」を押してください（押した時点の全部の行と工場別の合計をそのまま残します。後で工場のExcelや標準原価が変わっても、確定版は変わりません）。</div>`;
+    const ft=fd.data.total||0, nt=Object.values(R.S).reduce((t,s)=>t+s.fa+s.fl+s.ga+s.gl,0), dv=Math.round(nt-ft);
+    return `<div style="margin-top:6px;padding:6px 10px;border:1px solid #a7f3d0;background:#ecfdf5;border-radius:8px;font-size:13px">✅ 確定版：${fmtTs(fd.ts)} 保存（${esc(fd.data.by||'')}）・TOTAL ${y(ft)}円${fd.versions>1?`・これまでに ${fd.versions}回保存（前の版も残っています）`:''}　${dv?`<b style="color:#b91c1c">今の計算と ${y(dv)}円 違います（Excel・標準原価・特採が変わった可能性）</b>`:'今の計算と一致'}　<button class="s" id="vFinSum">確定版の工場別（CSV）</button> <button class="s" id="vFinDet">確定版の明細（CSV）</button></div>`; })()}
   ${bridgeHtml(R, L)}
 
   <h3 style="margin:16px 0 6px">① 工場のExcel（共有Excelと工場の元データ）</h3>
@@ -2483,11 +2487,23 @@ function renderVal(B){
     const t={fa:0,fl:0,ga:0,gl:0}; for(const [f,s] of Object.entries(R.S)){ if(!(s.fa||s.fl||s.ga||s.gl)) continue; for(const k in t) t[k]+=s[k]; out.push([f,r2(s.fa),r2(s.fl),r2(s.ga),r2(s.gl),r2(s.fa+s.ga),r2(s.fl+s.gl),r2(s.fa+s.fl+s.ga+s.gl)]); }
     out.push(['合計',r2(t.fa),r2(t.fl),r2(t.ga),r2(t.gl),r2(t.fa+t.ga),r2(t.fl+t.gl),r2(t.fa+t.fl+t.ga+t.gl)]);
     download(`棚卸金額_工場別_${PERIOD.id}_${new Date().toISOString().slice(0,10)}.csv`,'﻿'+out.map(r=>r.map(q2).join(',')).join('\r\n'),'text/csv'); };
-  $('vCsvDet').onclick=()=>{ const out=[['区分','工場','倉庫コード','倉庫名・場所','品目コード','品目名','数量','単位','単価（工数なし）','工数（円/個）','工数なし金額','工数金額','単価の出どころ','工数の状態','メモ']];
+  const detOut=()=>{ const out=[['区分','工場','倉庫コード','倉庫名・場所','品目コード','品目名','数量','単位','単価（工数なし）','工数（円/個）','工数なし金額','工数金額','単価の出どころ','工数の状態','メモ']];
     for(const g of R.dai2||[]) out.push(['第二工場Excel','第二','',g.place,'',g.nm,g.q,g.un,r2(g.u),r2(g.lab),r2(g.amt),r2(g.labAmt),'第二工場Excel',g.lab==null?'工数なし':'元データの工数',`原本行 ${g.r}`]);
     for(const r of R.rows) out.push(['FUJIN管理',r.fac,r.wh,r.whName,r.code,r.name,r.qty,unitOf(r.code),r2(r.u),r2(r.lab),r2(r.amt),r2(r.labAmt),r.src+(r.src==='FUJIN'&&r.x?'：'+costWhyText(r.x.p):''),r.lst,[r.dummy?'ダミー品目のため0':'',(memoMap()[r.code]||{}).t||''].filter(Boolean).join('／')]);
     for(const g of R.gai) out.push(['FUJIN管理外',g.f,'',g.place,g.code||'',g.nm,g.q,g.un,r2(g.u),g.lab==null?'':r2(g.lab),r2(g.amt),r2(g.labAmt),'工場Excel',g.lab==null?'工数未取込':'工場Excelの社内工賃','原本行 '+(g.r==null?'':g.r)]);
-    download(`棚卸金額_明細_${PERIOD.id}_${new Date().toISOString().slice(0,10)}.csv`,'﻿'+out.map(r=>r.map(q2).join(',')).join('\r\n'),'text/csv'); };
+    return out; };
+  const sumOut=()=>{ const out=[['工場','FUJIN管理 工数なし','FUJIN管理 工数','管理外 工数なし','管理外 工数','合計 工数なし','合計 工数','TOTAL']], t={fa:0,fl:0,ga:0,gl:0};
+    for(const [f,s] of Object.entries(R.S)){ if(!(s.fa||s.fl||s.ga||s.gl)) continue; for(const k in t) t[k]+=s[k]; out.push([f,r2(s.fa),r2(s.fl),r2(s.ga),r2(s.gl),r2(s.fa+s.ga),r2(s.fl+s.gl),r2(s.fa+s.fl+s.ga+s.gl)]); }
+    out.push(['合計',r2(t.fa),r2(t.fl),r2(t.ga),r2(t.gl),r2(t.fa+t.ga),r2(t.fl+t.gl),r2(t.fa+t.fl+t.ga+t.gl)]); return {out, t}; };
+  $('vCsvDet').onclick=()=>{ download(`棚卸金額_明細_${PERIOD.id}_${new Date().toISOString().slice(0,10)}.csv`,'﻿'+detOut().map(r=>r.map(q2).join(',')).join('\r\n'),'text/csv'); };
+  // 確定版（FINAL|）：押した時点の工場別の合計と全部の明細をそのまま保存する。後からExcel・標準原価・特採が変わっても確定版は変わらない（2026-12-10 室長依頼）
+  $('vFinSave').onclick=async()=>{ const so=sumOut(), tot=so.t.fa+so.t.fl+so.t.ga+so.t.gl;
+    if(!confirm(`いまの数字を ${PERIOD.id} の確定版として保存します。\nTOTAL：${yen0(tot)}円（工数なし ${yen0(so.t.fa+so.t.ga)}円／工数 ${yen0(so.t.fl+so.t.gl)}円）\n明細も全部残します。前の確定版は消さずに残ります。`)) return;
+    try{ await saveDataSet('FINAL',{total:tot, sum:so.out, det:detOut(), cost:costLabel(), src:{ex:VAL.exName||'', labor:VAL.laborName||{}, dai2:VAL.dai2Name||''}, links:confLinks(), by:(me()||{}).name||'', at:new Date().toISOString()}, `確定版 TOTAL ${Math.round(tot)}`); toast('確定版を保存しました'); }catch(err){ toast(err.message,true); } renderAdmin(); };
+  const finCsv=(kind)=>{ const fd=dataSet('FINAL'); if(!fd||!fd.data) return; const head=[['棚卸期間',PERIOD.id],['確定版の保存',fmtTs(fd.ts)+' '+(fd.data.by||'')],['単価',fd.data.cost||''],[]];
+    const out=kind==='sum'?head.concat(fd.data.sum||[]):(fd.data.det||[]); download(`棚卸金額_確定版_${kind==='sum'?'工場別':'明細'}_${PERIOD.id}_${fd.ts.slice(0,8)}.csv`,'﻿'+out.map(r=>r.map(q2).join(',')).join('\r\n'),'text/csv'); };
+  if($('vFinSum')) $('vFinSum').onclick=()=>finCsv('sum');
+  if($('vFinDet')) $('vFinDet').onclick=()=>finCsv('det');
 }
 function renderAdmin(){
   const B=$('taBody');
