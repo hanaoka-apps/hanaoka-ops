@@ -802,7 +802,9 @@
     var z12 = function () { return [0,0,0,0,0,0,0,0,0,0,0,0]; };
     var mk = function (a) { return { co: a.co, model: a.model, spec: a.spec, order: a.order, before: 0, prevFy: 0, months: z12(), nextFy: 0, total: 0, finish: null, hope: null,
       /* 計画（入れてある計画そのまま）と実績（今日まで）を月ごとに */
-      mPlan: z12(), mAct: z12(), prevPlan: 0, nextPlan: 0, prevAct: 0, nextAct: 0, actTotal: 0 }; };
+      mPlan: z12(), mAct: z12(), prevPlan: 0, nextPlan: 0, prevAct: 0, nextAct: 0, actTotal: 0,
+      /* 販売計画（営業がこの月に何台ほしいか。案件マスタの月目標＝2026年度計画の台数） */
+      target: a.target || null, nRows: 0, nEnded: 0 }; };
     (K.anken || []).forEach(function (a) { var key = targetKey(a.co, a.model, a.spec); if (!groups[key]) { groups[key] = mk(a); order.push(key); } });
     var bi = baseIndex(K.dates, today), ti = -1;
     K.dates.forEach(function (d, j) { if (d.getTime() === t0) ti = j; });
@@ -811,6 +813,8 @@
       var key = targetKey(r.co, r.model, r.spec), g = groups[key];
       if (!g) { g = groups[key] = mk(r); order.push(key); }
       if (g.order == null) g.order = r.order;
+      if (!g.target && r.target && Object.keys(r.target).length) g.target = r.target;
+      g.nRows++; if (/終了/.test(String(r.state || ''))) g.nEnded++;
       g.before += r.before || 0; g.prevFy += r.before || 0; g.prevAct += r.before || 0; g.actTotal += r.before || 0;
       var edge = ti >= 0 && r.act[ti] != null ? ti : bi;
       K.dates.forEach(function (d, j) {
@@ -825,6 +829,8 @@
     });
     return order.map(function (k) {
       var g = groups[k];
+      g.sPlan = z12(); for (var i = 0; i < 12; i++) { var yy = fy + (i >= 9 ? 1 : 0), mm = ((3 + i) % 12) + 1; g.sPlan[i] = g.target ? (g.target[ymKey(yy, mm)] || 0) : 0; }
+      g.ended = g.nRows > 0 && g.nEnded === g.nRows;
       g.total += g.before;
       g.diff = g.order == null ? null : g.total - g.order;
       /* 完成見込み：完組の累計が受注数に届く日 */
