@@ -1,23 +1,30 @@
 """
 SharedMasters (SharePoint) から必要なCSV/TXTをダウンロードして data/ に保存する。
 
-GitHub Actions から実行される。環境変数に以下が必要:
+GitHub Actions から実行するときは、環境変数に以下が必要:
   AZURE_TENANT_ID     - 花岡車輌テナントID
   AZURE_CLIENT_ID     - 花岡車輌 業務アプリ_daemon の Client ID
   AZURE_CLIENT_SECRET - 同上の Client Secret (GitHub Secrets)
+
+RPA専用機（SharedMasters を OneDrive で同期している PC）では、
+  python scripts/download_shared_masters.py --from-dir <SharedMasters の同期フォルダ>
+とすると、SharePoint へは問い合わせず、同期フォルダから同じファイルを data/ に写す。
+更新日時（現在庫基準日・工数の入力元日時）は、同期フォルダのファイルの更新日時を使う。
+このときは AZURE_* も msal も要らない。
 
 Drive ID: SharedMasters ライブラリ
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
+import shutil
 import sys
 import json
 from pathlib import Path
 
-import msal
 import requests
 
 # ---- 設定 ----------------------------------------------------------------
@@ -63,8 +70,21 @@ LEGACY_STANDARD_COST_FILE = re.compile(r"^品目別積上原価一覧表.*\.(?:c
 BASE = Path(__file__).resolve().parent.parent
 DATA = BASE / "data"
 
+# --from-dir のときの同期フォルダ。None なら SharePoint（Graph）から取る。
+LOCAL_DIR: Path | None = None
+
+
+def local_modified_jst(path: Path) -> str:
+    """同期フォルダのファイルの更新日時(JST)を、Graph の lastModifiedDateTime と同じ形で返す。"""
+    from datetime import datetime, timedelta, timezone
+
+    dt = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+    return dt.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
+
 
 def get_token(tenant_id: str, client_id: str, client_secret: str) -> str:
+    import msal  # RPA専用機（--from-dir）では使わないので、使うときだけ読み込む
+
     app = msal.ConfidentialClientApplication(
         client_id,
         authority=f"https://login.microsoftonline.com/{tenant_id}",
@@ -82,6 +102,9 @@ def get_token(tenant_id: str, client_id: str, client_secret: str) -> str:
 
 def get_file_last_modified(token: str, filename: str) -> str:
     """SharePoint上のファイルのlastModifiedDateTime(JST)を返す。取得失敗時は空文字。"""
+    if LOCAL_DIR is not None:
+        path = LOCAL_DIR / filename
+        return local_modified_jst(path) if path.is_file() else ""
     encoded = requests.utils.quote(filename, safe="/")
     url = f"https://graph.microsoft.com/v1.0/drives/{DRIVE_ID}/root:/{encoded}"
     try:
@@ -109,6 +132,18 @@ def download_file(
 ) -> bool:
     """ファイルをダウンロードして dest_dir に保存。成功したら True を返す。"""
     source_path = remote_path or filename
+    if LOCAL_DIR is not None:
+        src = LOCAL_DIR / source_path
+        if not src.is_file():
+            print(f"  [WARN] {source_path} が SharedMasters に見つかりません (スキップ)")
+            return False
+        # 同期中に書き換わっても途中のファイルを残さないよう、一時ファイルに写してから置き換える
+        dest = dest_dir / filename
+        tmp = dest.with_name(dest.name + ".part")
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dest)
+        print(f"  [OK] {source_path} -> {filename} ({dest.stat().st_size / 1024:.0f} KB)")
+        return True
     encoded = requests.utils.quote(source_path, safe="/")
     url = f"https://graph.microsoft.com/v1.0/drives/{DRIVE_ID}/root:/{encoded}:/content"
     res = requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=60)
@@ -130,6 +165,11 @@ def download_file(
 
 def list_folder_files(token: str, folder: str = "") -> list[str]:
     """SharedMasters内の指定フォルダ直下にあるファイル名を返す。"""
+    if LOCAL_DIR is not None:
+        target = LOCAL_DIR / folder if folder else LOCAL_DIR
+        if not target.is_dir():
+            raise RuntimeError(f"SharedMasters一覧取得失敗: HTTP 404 / {folder or '(ルート)'} がありません")
+        return sorted(p.name for p in target.iterdir() if p.is_file())
     if folder:
         encoded_folder = requests.utils.quote(folder, safe="/")
         url = f"https://graph.microsoft.com/v1.0/drives/{DRIVE_ID}/root:/{encoded_folder}:/children"
@@ -175,21 +215,37 @@ def list_standard_cost_files(token: str) -> list[tuple[str, str]]:
 
 
 def main():
-    tenant_id = os.environ.get("AZURE_TENANT_ID", "").strip()
-    client_id = os.environ.get("AZURE_CLIENT_ID", "").strip()
-    client_secret = os.environ.get("AZURE_CLIENT_SECRET", "").strip()
+    global LOCAL_DIR
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    parser.add_argument("--from-dir", help="SharePoint ではなく、この同期フォルダ(SharedMasters)から写す")
+    args = parser.parse_args()
 
-    if not all([tenant_id, client_id, client_secret]):
-        print("[ERROR] 環境変数 AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET が未設定です")
-        sys.exit(1)
+    if args.from_dir:
+        LOCAL_DIR = Path(args.from_dir)
+        if not LOCAL_DIR.is_dir():
+            print(f"[ERROR] 同期フォルダがありません: {LOCAL_DIR}")
+            sys.exit(1)
+        tenant_id = client_id = client_secret = ""
+    else:
+        tenant_id = os.environ.get("AZURE_TENANT_ID", "").strip()
+        client_id = os.environ.get("AZURE_CLIENT_ID", "").strip()
+        client_secret = os.environ.get("AZURE_CLIENT_SECRET", "").strip()
+
+        if not all([tenant_id, client_id, client_secret]):
+            print("[ERROR] 環境変数 AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET が未設定です")
+            sys.exit(1)
 
     DATA.mkdir(parents=True, exist_ok=True)
     print(f"出力先: {DATA}")
     print()
 
-    print("トークン取得中...")
-    token = get_token(tenant_id, client_id, client_secret)
-    print("  [OK] 認証成功")
+    if LOCAL_DIR is not None:
+        token = ""
+        print(f"同期フォルダから写します: {LOCAL_DIR}")
+    else:
+        print("トークン取得中...")
+        token = get_token(tenant_id, client_id, client_secret)
+        print("  [OK] 認証成功")
     print()
 
     print("=== 必須ファイル ===")

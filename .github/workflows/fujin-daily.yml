@@ -1,7 +1,14 @@
 name: FUJIN 日次ビルド
 
-# 毎日 03:30 / 16:30 JST に自動実行
-# dashboard_facts の更新後に実行し、認証済みデータだけを更新する。
+# データ作りをどこでするかは、リポジトリの変数 FUJIN_DATA_BUILD で決める（Settings → Secrets and variables → Actions → Variables）。
+#   rpa（ふだん）… データ作りは RPA専用機の常駐スクリプト（scripts/fujin_local_build.py）がする。
+#                  ここ（Actions）は、画面のファイルを変えたとき（push）に FUJIN.html などを作って公開するだけ。
+#                  定時（schedule）は動かさない。データ（JSON）は SharePoint に置かない（専用機とぶつからないように）。
+#   変数が無い・rpa 以外 … 予備。RPA専用機が止まったときに使う。今までどおり、ここで毎日 03:30 / 16:30 JST に
+#                  データも作って SharePoint に置く（「FUJIN 差し替え検知」も動く）。
+# 手動の実行（Run workflow）は、どちらのときもデータを SharePoint に置く（月次確定値の反映などに使う。
+#   専用機がビルド中でないとき＝毎時0〜10分ごろを避けて押す）。
+# 切り替えの手順は scripts/rpa_setup/新PC引き継ぎ.md の「FUJIN 日次ビルド」。
 on:
   # 付加価値の保護データを作る処理を変えた場合は、次回の予約時刻を待たずに再生成する。
   # 対象を絞り、画面だけの通常更新では業務データのビルドを起動しない。
@@ -15,6 +22,9 @@ on:
       - 'scripts/build_value_analysis_production_results.py'
       - 'scripts/merge_value_analysis_bom.py'
       - 'scripts/download_shared_masters.py'
+      - 'scripts/build_fujin_data.py'
+      - 'scripts/validate_value_analysis_build.py'
+      - 'scripts/upload_fujin_data.py'
       - 'scripts/import_standard_cost_snapshots.py'
       - 'scripts/build_plan_ledger.py'
       - 'static/plan_ledger.html'
@@ -40,8 +50,13 @@ permissions:
 
 jobs:
   build:
+    # RPA専用機でデータを作っているとき（FUJIN_DATA_BUILD=rpa）は、定時の実行をしない
+    if: ${{ github.event_name != 'schedule' || vars.FUJIN_DATA_BUILD != 'rpa' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # データ（JSON）を SharePoint に置くか。専用機でデータを作っているときは、手動の実行のときだけ置く
+      UPLOAD_DATA: ${{ vars.FUJIN_DATA_BUILD != 'rpa' || github.event_name == 'workflow_dispatch' }}
 
     steps:
       # ── リポジトリ取得 ──────────────────────────────────────────
@@ -57,19 +72,9 @@ jobs:
       - name: Install dependencies
         run: pip install openpyxl msal requests
 
-      # ── 手配判定の入力一式を展開 ────────────────────────────────
-      # fujin_build_inputs.zip に case_packets/ ・ infer/results/(AI判定) ・
-      # infer/rules_hints.jsonl ・ infer/build_enhanced_summary.py を同梱。
-      # 2,125件のcase_packetを個別コミットせず、zip1個で持ち込み展開する運用。
-      # これらは手配の案件セット(更新は雅さんが手動でzipを差し替えた時のみ)。
-      - name: Unpack build inputs (case_packets / infer)
-        run: |
-          if [ -f fujin_build_inputs.zip ]; then
-            unzip -o -q fujin_build_inputs.zip -d .
-            echo "展開完了: case_packets $(ls case_packets/case_*.txt 2>/dev/null | wc -l)件 / infer/results $(ls infer/results/*.json 2>/dev/null | wc -l)件"
-          else
-            echo "[WARN] fujin_build_inputs.zip が無いため results_production の生成をスキップします"
-          fi
+      # 手配判定の入力一式（fujin_build_inputs.zip）の展開は、下の build_fujin_data.py の最初で行う。
+      # zip には case_packets/ ・ infer/results/(AI判定) ・ infer/rules_hints.jsonl ・ infer/build_enhanced_summary.py が入っている
+      # (更新は雅さんが手動でzipを差し替えた時のみ)。
 
       # ── SharePoint から CSV を取得 → data/ に保存 ───────────────
       - name: Download CSVs from SharedMasters
@@ -79,223 +84,18 @@ jobs:
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: python scripts/download_shared_masters.py
 
-      # ── auth_dist/ を事前作成 ──────────────────────────────────
-      # build_yama.py / build_item_history.py は AUTH_DIST.exists() をチェックするため
-      # 事前に作成しておかないと GitHub Actions 環境でスキップされてしまう
-      - name: Prepare auth_dist/
-        run: mkdir -p auth_dist
-
-      # ── ビルド（出力先: auth_dist/） ─────────────────────────────
-      - name: Build yama data (山リスト)
-        run: python scripts/build_yama.py
-
-      - name: Build item history (品目出入り)
-        run: python scripts/build_item_history.py
-
-      # value_analysis.json がまだ無い初回だけ、空の安全な土台を作る。
-      # 既存の月次確定値や分析結果がある場合は一切上書きしない。
-      - name: Initialize value analysis data (missing only)
-        run: python scripts/init_value_analysis.py
-
-      - name: Import monthly standard-cost snapshots (品目別積上原価)
-        run: |
-          shopt -s nullglob
-          # standard-cost/ の統一名を優先。旧配置は移行期間中のフォールバック。
-          cost_files=(data/standard_cost_*.csv data/standard_cost_*.xlsx data/standard_cost_*.txt)
-          if [ ${#cost_files[@]} -eq 0 ]; then
-            cost_files=(data/品目別積上原価一覧表*.csv data/品目別積上原価一覧表*.xlsx data/品目別積上原価一覧表*.txt)
-          fi
-          if [ ${#cost_files[@]} -eq 0 ]; then
-            echo "[WARN] 月次積上原価ファイルが無いため原価履歴の更新をスキップ"
-          else
-            python scripts/import_standard_cost_snapshots.py "${cost_files[@]}"
-          fi
-
-      - name: Merge daily sales into value analysis (売上明細)
-        run: python scripts/merge_value_analysis_sales.py
-
-      - name: Merge daily purchases into value analysis (仕入区分のみ)
-        run: python scripts/merge_value_analysis_purchases.py
-
-      - name: Merge confirmed month-end inventory (自由入力・IoT共通枠)
-        run: python scripts/merge_value_analysis_inventory.py
-
-      - name: Apply protected confirmed financial history (月次確定値)
-        if: ${{ inputs.apply_confirmed_history == true }}
+      # ── データを作る（RPA専用機と同じ手順。本体は scripts/build_fujin_data.py） ──
+      # 山リスト・品目出入り・付加価値分析（売上・仕入・在庫・確定値・構成・工数・完成報告）・納期確認・
+      # 画面の外枠と基準日・手配確定/構成ツリー・製番進捗・製造スケジュール・構成印刷・構成なし品目・
+      # 付加価値の検証・HUB 仕入カード用データ を、今までと同じ順番・同じ失敗の扱いで動かす。
+      - name: Build FUJIN data (build_fujin_data.py)
         env:
-          VALUE_ANALYSIS_CONFIRMED_HISTORY_B64: ${{ secrets.VALUE_ANALYSIS_CONFIRMED_HISTORY_B64 }}
-        run: python scripts/merge_value_analysis_confirmed_history.py
-
-      - name: Apply protected confirmed sales allocation (工場別売上確定配賦)
-        # 現行品目マスタで過去の売上を再配賦しないための月次確定配賦。
-        # 金額は公開物ではなく、GitHub Actions Secret のみに保管する。
-        env:
+          APPLY_CONFIRMED_HISTORY: ${{ inputs.apply_confirmed_history == true }}
+          VALUE_ANALYSIS_CONFIRMED_HISTORY_B64: ${{ inputs.apply_confirmed_history == true && secrets.VALUE_ANALYSIS_CONFIRMED_HISTORY_B64 || '' }}
+          # 現行品目マスタで過去の売上を再配賦しないための月次確定配賦。金額は公開物ではなく、GitHub Actions Secret のみに保管する。
           VALUE_ANALYSIS_CONFIRMED_SALES_B64: ${{ secrets.VALUE_ANALYSIS_CONFIRMED_SALES_B64 }}
-        run: |
-          if [ -n "$VALUE_ANALYSIS_CONFIRMED_SALES_B64" ]; then
-            python scripts/merge_value_analysis_confirmed_history.py --env VALUE_ANALYSIS_CONFIRMED_SALES_B64
-          else
-            echo "確定売上配賦の保護入力は未設定（既存の明細配賦を使用）"
-          fi
-
-      - name: Apply authorized monthly close status (月次確定状態)
-        env:
           FINALIZE_THROUGH: ${{ inputs.finalize_through }}
-        run: |
-          if [ -n "$FINALIZE_THROUGH" ]; then
-            python scripts/set_value_analysis_close_status.py --finalize-through "$FINALIZE_THROUGH"
-          else
-            echo "月次確定状態の変更指定なし（既存状態を保持）"
-          fi
-
-      - name: Merge BOM hierarchy into value analysis (構成マスタ)
-        run: python scripts/merge_value_analysis_bom.py
-
-      - name: Merge labor estimates into protected value analysis (工数)
-        run: python scripts/merge_value_analysis_labor.py
-
-      - name: Build protected item production results (最終社内工程の完成報告)
-        # 新規集計のため、失敗しても既存のFUJIN更新は止めない（重点品目の完成数が更新されないだけ）
-        continue-on-error: true
-        run: python scripts/build_value_analysis_production_results.py
-
-      - name: Build plan ledger (納期確認)
-        run: |
-          if [ -f scripts/build_plan_ledger.py ]; then
-            python scripts/build_plan_ledger.py || echo "[WARN] plan_ledger ビルド失敗(納期確認タブは前日データのまま)"
-          else
-            echo "[WARN] scripts/build_plan_ledger.py が無いためスキップ"
-          fi
-
-      - name: Build shell (FUJIN.html 統合シェル・現在庫基準日設定)
-        run: python scripts/build_shell.py
-
-      # ── 手配確定/構成ツリー本体 (results_production.html) を生成 ──
-      # download_shared_masters.py が落とした最新CSV(data/)を読んで生成。
-      # 出力は infer/results_production.html (安定版エイリアス)。
-      # zip未展開でスクリプトが無い場合はスキップ(既存のresults_production.htmlを温存)。
-      - name: Build results_production (手配確定 / 構成ツリー本体)
-        run: |
-          # scripts/ に配置。infer/ は出力先(results_production.html)として使うため事前作成
-          mkdir -p infer
-          if [ -f scripts/build_enhanced_summary.py ]; then
-            python scripts/build_enhanced_summary.py
-            echo "生成: infer/results_production.html ($(du -h infer/results_production.html 2>/dev/null | cut -f1 || echo '未生成'))"
-          else
-            echo "[WARN] scripts/build_enhanced_summary.py が無いためスキップ"
-          fi
-
-      - name: Build seiban_progress (製番進捗)
-        run: |
-          if [ -f scripts/build_seiban_progress.py ]; then
-            python scripts/build_seiban_progress.py
-            echo "生成: data/seiban_progress.json ($(du -h data/seiban_progress.json 2>/dev/null | cut -f1 || echo '未生成'))"
-          else
-            echo "[WARN] scripts/build_seiban_progress.py が無いためスキップ"
-          fi
-
-      - name: Build seiban_gantt (製番 製造スケジュール BOM×L/T)
-        run: |
-          if [ -f scripts/build_seiban_gantt.py ]; then
-            python scripts/build_seiban_gantt.py
-            echo "生成: data/seiban_gantt.json ($(du -h data/seiban_gantt.json 2>/dev/null | cut -f1 || echo '未生成'))"
-          else
-            echo "[WARN] scripts/build_seiban_gantt.py が無いためスキップ"
-          fi
-
-      - name: Build work_instructions (構成印刷/作業指示 → SharePoint認証配信)
-        run: |
-          if [ -f scripts/build_work_instructions.py ]; then
-            python scripts/build_work_instructions.py || echo "[WARN] work_instructions ビルド失敗(構成印刷は当日空。漏えいはrmで防止)"
-          elif [ -f build_work_instructions.py ]; then
-            python build_work_instructions.py || echo "[WARN] work_instructions ビルド失敗(構成印刷は当日空。漏えいはrmで防止)"
-          else
-            echo "[WARN] build_work_instructions.py が無いためスキップ"
-          fi
-          echo "生成: data/work_instructions.json ($(du -h data/work_instructions.json 2>/dev/null | cut -f1 || echo '未生成'))"
-
-      - name: Build orphan_items (構成なし/登録漏れ/使用禁止品目 → SharePoint認証配信)
-        run: |
-          if [ -f scripts/build_orphan_data.py ]; then
-            python scripts/build_orphan_data.py || echo "[WARN] orphan_items ビルド失敗(在庫探偵チップは当日未取得。漏えいはrmで防止)"
-          elif [ -f build_orphan_data.py ]; then
-            python build_orphan_data.py || echo "[WARN] orphan_items ビルド失敗(在庫探偵チップは当日未取得。漏えいはrmで防止)"
-          else
-            echo "[WARN] build_orphan_data.py が無いためスキップ"
-          fi
-          echo "生成: data/orphan_items.json ($(du -h data/orphan_items.json 2>/dev/null | cut -f1 || echo '未生成'))"
-
-      - name: Validate protected value-analysis build (公開前の件数検証)
-        run: |
-          python - <<'PY'
-          import json
-          from datetime import datetime
-          from datetime import timedelta
-          from pathlib import Path
-          from zoneinfo import ZoneInfo
-
-          path = Path("data/value_analysis.json")
-          data = json.loads(path.read_text(encoding="utf-8"))
-          meta = data.get("meta") or {}
-          analysis = data.get("item_analysis") or {}
-          generated_at = meta.get("generated_at")
-          if not generated_at:
-              raise SystemExit("value_analysis.json に meta.generated_at がありません")
-          generated = datetime.fromisoformat(generated_at)
-          now = datetime.now(ZoneInfo("Asia/Tokyo"))
-          if generated.date() != now.date() or abs(now - generated.astimezone(ZoneInfo("Asia/Tokyo"))) > timedelta(minutes=60):
-              raise SystemExit("value_analysis.json の generated_at が今回の実行時刻と一致しません")
-          lead = analysis.get("lead_time")
-          required = ("status", "months", "excluded", "required_columns")
-          if not isinstance(lead, dict) or any(key not in lead for key in required):
-              raise SystemExit("item_analysis.lead_time の必須項目が不足しています")
-          labor = analysis.get("labor")
-          if not isinstance(labor, dict) or labor.get("status") != "ok":
-              raise SystemExit("item_analysis.labor が生成されていません")
-          if not isinstance(labor.get("months"), dict) or not isinstance(labor.get("required_columns"), dict):
-              raise SystemExit("item_analysis.labor の月別結果または必須列情報が不足しています")
-          for month, payload in labor["months"].items():
-              windows = payload.get("windows") if isinstance(payload, dict) else None
-              if not isinstance(windows, dict) or any(key not in windows for key in ("3", "6")):
-                  raise SystemExit("item_analysis.labor の3か月・6か月結果が不足しています")
-              for window in windows.values():
-                  if any(key not in window for key in ("status", "excluded", "needs_review", "review_rows", "actual_record_count")):
-                      raise SystemExit("item_analysis.labor の必須集計項目が不足しています")
-                  handoff = window.get("handoff")
-                  handoff_meta = (handoff or {}).get("meta") or {}
-                  if not isinstance(handoff, dict) or not all(key in handoff_meta for key in ("version_id", "generated_at", "period_from", "period_to", "settings", "sources")):
-                      raise SystemExit("工数引き渡しの版・生成日時・期間・設定・入力元が不足しています")
-                  if handoff_meta.get("generated_at") != generated_at or not handoff_meta.get("version_id"):
-                      raise SystemExit("工数引き渡しの版IDまたは生成日時が今回の実行と一致しません")
-                  if not all(key in handoff_meta["settings"] for key in ("months", "allocate_items", "exclude_items")):
-                      raise SystemExit("工数引き渡しの計算設定が不足しています")
-                  if not all(key in handoff_meta["sources"] for key in ("製造実績の最終日付", "品目手順マスタ更新日時", "構成マスタ更新日時")):
-                      raise SystemExit("工数引き渡しの入力元日時が不足しています")
-                  if not isinstance(handoff.get("items"), dict) or not isinstance(handoff.get("rates"), list):
-                      raise SystemExit("工数引き渡しの品目またはレート履歴が不足しています")
-                  if window["status"] == "no_results" and handoff["items"]:
-                      raise SystemExit("実績のない月に空の品目別工数が重複しています")
-                  if any(not isinstance(rate, dict) or not all(key in rate for key in ("from_month", "yen_per_min")) for rate in handoff["rates"]):
-                      raise SystemExit("工数引き渡しのレート履歴列が不足しています")
-                  for handoff_item in handoff["items"].values():
-                      if any(key not in handoff_item for key in ("own_run_per_unit", "own_setup_per_unit", "own_std_per_unit", "cum_std_per_unit", "input_rate", "rows", "zero_rows", "flags", "steps", "children")):
-                          raise SystemExit("工数引き渡しの品目別項目が不足しています")
-          month_counts = {month: stats.get("count", 0) for month, stats in (lead.get("months") or {}).items()}
-          low_counts = meta.get("low_value_item_counts")
-          if not isinstance(low_counts, dict):
-              raise SystemExit("低付加価値品目の月別件数がありません")
-          print(f"[OK] value-analysis 検証: generated_at={generated_at}")
-          print(f"[OK] protected_json_size_bytes={path.stat().st_size}")
-          print(f"[OK] lead_time: status={lead['status']} / 月別対象件数={month_counts} / 除外={lead['excluded']}")
-          labor_counts = {month: values.get("3", {}).get("actual_record_count", 0) for month, values in (labor.get("diagnostics") or {}).items()}
-          print(f"[OK] labor: status={labor['status']} / 月別3か月対象件数={labor_counts}")
-          print(f"[OK] low_value: 月別件数={low_counts}")
-          PY
-
-      # HUBの仕入カード用に、日別仕入だけの軽量ファイルを作る(value_analysis.json は大きいため
-      # HUBは直接読まない)。下のアップロードで SharedMasters に hub_purchase_facts.json として置かれる。
-      - name: Build hub_purchase_facts (HUB 仕入カード用の軽量データ)
-        run: python scripts/build_hub_purchase_facts.py
+        run: python scripts/build_fujin_data.py
 
       # ── FUJINの業務データを SharePoint へアップロード(公開Pagesに置かない) ──────
       # 2026-06-10〜13 セキュリティ移行: item_history(仕入先名・金額) / yama_data(山積み) /
@@ -303,6 +103,8 @@ jobs:
       # 画面はログインユーザーのトークンで認証取得する(auth_wrapperが window.top._fujin* にセット)。
       # ※ build_item_history / build_yama / build_enhanced_summary の後に置くこと(全JSON生成後)。
       - name: Upload FUJIN data to SharePoint (item_history / yama_data / results_production)
+        # RPA専用機でデータを作っているときは置かない（専用機の同期フォルダの書き込みとぶつからないように）
+        if: ${{ env.UPLOAD_DATA == 'true' }}
         env:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
