@@ -285,14 +285,14 @@ function fCell(name, sh, js, a, edit, o) {
   return `<td class="${cls}" data-a="${a}"${tip ? ` title="${esc(tip)}"` : ''}>${esc(txt)}</td>`;
 }
 function fLastRow(sh, col, from) { let n = from - 1; Object.keys(sh.cells).forEach(a => { const p = XLSX.utils.decode_cell(a); if (XLSX.utils.encode_col(p.c) === col && p.r + 1 >= from && sh.cells[a].t !== '') n = Math.max(n, p.r + 1); }); return n; }
-/* 案件番号：案件マスタの AW 列（空いている列）。会社名が入った行に自動で「A-001」から振る（保存で確定） */
+/* 案件番号：案件マスタの AW 列（空いている列）。会社名が入った行に自動で 1, 2, 3 … と振る（保存で確定） */
 const ANKEN_NO_COL = 'AW', ANKEN_NO_C = 48;
 function autoAnkenNo() {
   const sh = S.tj && S.tj.js.sheets['案件マスタ']; if (!sh || S.src !== 'html' || S.sample) return 0;
   const tx = a => sh.cells[a] ? String(sh.cells[a].t == null ? '' : sh.cells[a].t).trim() : '';
-  let max = 0; for (let r = 5; r <= 104; r++) { const m = /^A-(\d+)$/.exec(tx(ANKEN_NO_COL + r)); if (m) max = Math.max(max, +m[1]); }
+  let max = 0; for (let r = 5; r <= 104; r++) { const m = /^(\d+)$/.exec(tx(ANKEN_NO_COL + r)); if (m) max = Math.max(max, +m[1]); }
   let n = 0;
-  for (let r = 5; r <= 104; r++) if ((tx('A' + r) || tx('B' + r)) && !tx(ANKEN_NO_COL + r)) { tgSet(ANKEN_NO_COL + r, 'A-' + String(++max).padStart(3, '0'), '案件マスタ'); n++; }
+  for (let r = 5; r <= 104; r++) if ((tx('A' + r) || tx('B' + r)) && !tx(ANKEN_NO_COL + r)) { tgSet(ANKEN_NO_COL + r, String(++max), '案件マスタ'); n++; }
   if (!sh.cells[ANKEN_NO_COL + '4']) sh.cells[ANKEN_NO_COL + '4'] = { t: '案件番号' };
   return n;
 }
@@ -314,7 +314,7 @@ const FORM_VIEW = {
     const more = !!S.amMore; if (!more) { LINK.length = 0; mon.length = 0; }
     const cg = '<colgroup>' + [...IN, ...CALC, ...LINK].map(c => `<col style="width:${c[2]}px">`).join('') + mon.map(() => '<col style="width:46px">').join('') + '</colgroup>';
     const tw = [...IN, ...CALC, ...LINK].reduce((s, c) => s + c[2], 0) + mon.length * 46;
-    let h = `<table class="kg xt tb mf" style="width:${tw + 70}px"><colgroup><col style="width:70px"></colgroup>${cg}<thead><tr><th class="g" rowspan="2" title="自動で付く番号">案件番号</th><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g mfC" colspan="${CALC.length}">計算</th>${more ? '<th class="g" colspan="3">管理表・販売計画とのひも付け</th><th class="g mfM" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th>' : ''}</tr>
+    let h = `<table class="kg xt tb mf" style="width:${tw + 40}px"><colgroup><col style="width:40px"></colgroup>${cg}<thead><tr><th class="g" rowspan="2" title="案件番号（自動で付く）">No</th><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g mfC" colspan="${CALC.length}">計算</th>${more ? '<th class="g" colspan="3">管理表・販売計画とのひも付け</th><th class="g mfM" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th>' : ''}</tr>
       <tr>${hd(IN)}${hd(CALC)}${hd(LINK)}${mon.map(m => `<th style="min-width:44px">${m[1]}</th>`).join('')}</tr></thead><tbody>`;
     for (let r = 5; r <= last; r++) {
       h += '<tr>' + fCell(name, sh, js, ANKEN_NO_COL + r, false, { cls: 'ankNo' }) + IN.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + CALC.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + LINK.map(c => fCell(name, sh, js, c[0] + r, edit)).join('');
@@ -1061,7 +1061,7 @@ function renderAnkenSum() {
   const uniq = f => [...new Set(list.map(f).filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b), 'ja'));
   const isEnd = g => g.ended || g.sold;
   const shown = list.filter(g => (!AS.co || g.co === AS.co) && (!AS.model || g.model === AS.model) && (!AS.spec || (g.spec || '') === AS.spec) && (AS.ended || !isEnd(g)));
-  const SK = { no: g => g.no || '\uffff', co: g => g.co, model: g => g.model, spec: g => g.spec || '', order: g => g.order || 0, hope: g => g.hope ? g.hope.getTime() : 9e15, finish: g => g.finish ? g.finish.getTime() : 9e15, diff: g => g.diff == null ? -9e9 : g.diff };
+  const SK = { no: g => g.no ? +g.no || 9e9 : 9e9, co: g => g.co, model: g => g.model, spec: g => g.spec || '', order: g => g.order || 0, hope: g => g.hope ? g.hope.getTime() : 9e15, finish: g => g.finish ? g.finish.getTime() : 9e15, diff: g => g.diff == null ? -9e9 : g.diff };
   const sk = SK[AS.sort] || SK.no;
   shown.sort((a, b) => { const x = sk(a), y = sk(b); return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'ja')) * AS.dir; });
   const nEnd = list.filter(isEnd).length;
@@ -1076,7 +1076,7 @@ function renderAnkenSum() {
     const pTot = g.prevPlan + sum(g.mPlan) + g.nextPlan, cross = g.prevFy > 0 || g.nextFy > 0;
     const remain = g.order != null ? g.order - g.actTotal : 0;
     const judge = g.order == null ? '' : g.sold ? '<span class="ok">売上済み（生産終了）</span>' : g.ended && remain > 0 ? `<span class="ng">生産終了なのに<br>残 ${fmt(remain)} 台</span>` : g.ended ? '<span class="ok">生産終了</span>' : g.nRows && g.nEnded === g.nRows ? '<span class="ng">管理表に工程がない（工程を足す）</span>' : g.diff < 0 ? `<span class="ng">計画が ${fmt(-g.diff)} 台足りない</span>` : g.diff > 0 ? `<span class="ng">受注より ${fmt(g.diff)} 台多い</span>` : g.late > 0 ? `<span class="ng">希望納期より ${g.late} 日遅れ</span>` : g.hope && g.finish ? '<span class="ok">間に合う</span>' : '<span class="ok">受注どおり</span>';
-    const L = `<td rowspan="${RS}" class="ankNo">${esc(g.no || '')}${g.split ? '<br><small class="sub" title="同じ会社・機種の案件が複数あるので、管理表の完組を納期の早い案件から順に割り当て">分けて表示</small>' : ''}</td><td rowspan="${RS}">${esc(g.co)}</td><td rowspan="${RS}">${esc(g.model)}</td><td rowspan="${RS}">${esc(g.spec || '')}</td><td class="n" rowspan="${RS}">${fmt(g.order)}</td><td rowspan="${RS}">${ds(g.hope)}</td><td rowspan="${RS}">${ds(g.finish)}</td><td rowspan="${RS}">${judge}</td>`;
+    const L = `<td rowspan="${RS}" class="ankNo">${esc(g.no || '')}${g.split ? '<sup class="sub" title="同じ会社・機種の案件が複数あるので、管理表の完組を納期の早い案件から順に割り当て">分</sup>' : ''}</td><td rowspan="${RS}">${esc(g.co)}</td><td rowspan="${RS}">${esc(g.model)}</td><td rowspan="${RS}">${esc(g.spec || '')}</td><td class="n" rowspan="${RS}">${fmt(g.order)}</td><td rowspan="${RS}">${ds(g.hope)}</td><td rowspan="${RS}">${ds(g.finish)}</td><td rowspan="${RS}">${judge}</td>`;
     const dif = `<td class="n ${g.diff === 0 ? 'ok' : 'ng'}" rowspan="${RS}" title="見込み（今日までの実績＋明日からの計画）− 受注">${g.diff == null ? '' : (g.diff > 0 ? '+' : '') + fmt(g.diff)}</td>`;
     const vTot = sum(g.sPlan);
     body += `<tr class="asV">${L}<td><span class="kb kbV" title="営業がこの月に何台ほしいか（2026年度計画の台数。案件マスタの月目標）">販売計画</span></td><td class="n"></td>${g.sPlan.map(x => `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${n0(vTot)}</b></td>${dif}<td class="n"><b>${n0(vTot)}</b></td><td class="n"></td></tr>`;
@@ -1089,7 +1089,7 @@ function renderAnkenSum() {
   });
   const tr = (k, o, first) => `<tr class="tot">${first ? `<td colspan="4" rowspan="${RS}">合計</td><td class="n" rowspan="${RS}">${fmt(T.order)}</td><td rowspan="${RS}"></td><td rowspan="${RS}"></td><td rowspan="${RS}"></td>` : ''}<td><span class="kb ${k === '販売計画' ? 'kbV' : k === '工場の計画' ? 'kbP' : 'kbA'}">${k}</span></td><td class="n">${n0(o.prev)}</td>${o.m.map(x => `<td class="n">${fmt(x)}</td>`).join('')}<td class="n"><b>${fmt(o.tot)}</b></td>${first ? `<td class="n" rowspan="${RS}">${(T.diff > 0 ? '+' : '') + fmt(T.diff)}</td>` : ''}<td class="n"><b>${fmt(sum(o.m))}</b></td><td class="n">${n0(o.next)}</td></tr>`;
   const sh2 = (k, lb, tip) => `<th class="srt" data-ass="${k}"${tip ? ` title="${tip}"` : ''}>${lb}${AS.sort === k ? (AS.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
-  let h = bar + `<table class="kg ms as"><thead><tr>${sh2('no', '案件番号')}${sh2('co', '会社名')}${sh2('model', '機種')}${sh2('spec', '仕様')}${sh2('order', '受注数')}${sh2('hope', '希望納期')}${sh2('finish', '完成見込み')}<th>判定</th><th>区分</th><th>${fy - 1}年度まで</th>${mons.map(m => `<th>${m}月</th>`).join('')}<th title="年度に関係ない累計">合計</th>${sh2('diff', '受注との差', '見込み（今日までの実績＋明日からの計画）− 受注')}<th>${fy}年度</th><th>${fy + 1}年度以降</th></tr></thead><tbody>`;
+  let h = bar + `<table class="kg ms as"><thead><tr>${sh2('no', 'No', '案件番号')}${sh2('co', '会社名')}${sh2('model', '機種')}${sh2('spec', '仕様')}${sh2('order', '受注数')}${sh2('hope', '希望納期')}${sh2('finish', '完成見込み')}<th>判定</th><th>区分</th><th>${fy - 1}年度まで</th>${mons.map(m => `<th>${m}月</th>`).join('')}<th title="年度に関係ない累計">合計</th>${sh2('diff', '受注との差', '見込み（今日までの実績＋明日からの計画）− 受注')}<th>${fy}年度</th><th>${fy + 1}年度以降</th></tr></thead><tbody>`;
   const sTot = SL ? `<tr class="tot"><td><span class="kb kbS">売上</span></td><td class="n">${n0(T.s.prev)}</td>${T.s.m.map((x, i) => `<td class="n">${fmt(x)}${T.s.ma[i] ? `<small>${man(T.s.ma[i])}</small>` : ''}</td>`).join('')}<td class="n"><b>${fmt(T.s.tot)}</b><small>${man(T.s.amt)}</small></td><td class="n"><b>${fmt(sum(T.s.m))}</b><small>${man(sum(T.s.ma))}</small></td><td class="n">${n0(T.s.next)}</td></tr>` : '';
   h += tr('販売計画', T.v, true) + tr('工場の計画', T.p, false) + tr('実績', T.a, false) + sTot + body + '</tbody></table>';
   /* 中長期にあって案件マスタにない案件 */
