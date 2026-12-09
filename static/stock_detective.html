@@ -1376,7 +1376,7 @@ async function loadPeriod(){
   BOOKITEMS = items.filter(i=>String(i.fields.Title||'').startsWith('BOOK|'));
   // 帳簿（BOOK|）・特採単価（TOKU|）・管理外の明細（GAI|）・ファイルのリンク（CONF|）は期間ではないので除く（2026-12-08）
   PERDATA = items.filter(i=>/^(TOKU|GAI|CONF|MEMO)\|/.test(String(i.fields.Title||'')));
-  const open = items.filter(i=>!String(i.fields.Title||'').includes('|')).map(i=>({itemId:i.id, id:i.fields.Title, status:i.fields.Status, start:i.fields.StartAt, end:i.fields.EndAt, note:i.fields.Note||''}))
+  const open = items.filter(i=>!String(i.fields.Title||'').includes('|')).map(i=>({itemId:i.id, id:i.fields.Title, status:i.fields.Status, start:i.fields.StartAt, end:i.fields.EndAt, note:i.fields.Note||'', kind:/^【月次】/.test(i.fields.Note||'')?'月次':'本棚卸'}))
                     .sort((a,b)=>String(b.id).localeCompare(String(a.id)));
   PERIODS = open;
   PERIOD = open.find(p=>p.status==='受付中') || null;
@@ -1515,7 +1515,7 @@ async function initOnce(){
   renderPeriod(); renderQueue(); refreshMine(); flush();
 }
 function renderPeriod(){
-  $('tanaPer').innerHTML = PERIOD ? `<span class="per open">受付中：${esc(PERIOD.id)}</span>` : `<span class="per none">受付中の棚卸期間がありません（管理者が設定）</span>`;
+  $('tanaPer').innerHTML = PERIOD ? `<span class="per open">受付中：${esc(PERIOD.id)}${PERIOD.kind==='月次'?'（月次・登録した品目だけ直す）':''}</span>` : `<span class="per none">受付中の棚卸期間がありません（管理者が設定）</span>`;
   $('tanaSend').disabled = $('tanaZero').disabled = !PERIOD;
 }
 function renderWh(){
@@ -1646,12 +1646,17 @@ function isDummyItem(code){
   const ni=nodeInfo(code); if(ni) return !!ni.dm;
   try{ const im=ITEM_MASTER&&ITEM_MASTER.get(code); return !!(im&&im._kind==='ダミー品'); }catch(_){ return false; }
 }
+function bomKidsOf(code){ const out=[]; try{ const RD=window.top._fujinResultsData; const ch=RD&&RD.BOM_P2C&&RD.BOM_P2C[code]; if(ch&&ch.length){ for(const c of ch){ const k=typeof c==='string'?c:(c.c||c.code||c[0]); if(k&&!isDummyItem(k)) out.push({code:k, name:(nodeInfo(k)||{}).n||''}); } return [...new Map(out.map(o=>[o.code,o])).values()]; } }catch(_){}
+  const v=(typeof itemKids==='function')?itemKids(code):null; if(v&&v.ch) for(const x of v.ch) if(!isDummyItem(x.c)) out.push({code:x.c, name:(nodeInfo(x.c)||{}).n||''}); return out; }
 async function register(qty, type){
   if(!PERIOD){ toast('受付中の棚卸期間がありません', true); return; }
   const selWh=$('tanaWh').value; if(!selWh){ toast('倉庫を選んでください', true); $('tanaWh').focus(); return; }
   if(!CUR){ toast('品目を読み取ってください', true); q.focus(); return; }
   if(!nodeInfo(CUR.code)){ try{ await loadItemMaster(); }catch(_){} }
   if(isDummyItem(CUR.code)){ toast('登録できません：'+CUR.code+' は'+DUMMY_MSG, true); renderItem(); return; }
+  // 月次の簡易棚卸：構成品（子の品目がある品目）を登録するときは、子の品目の在庫も確かめるよう注意を出す（止めはしない。2026-12-09 室長）
+  if(PERIOD.kind==='月次'){ const kids=bomKidsOf(CUR.code); if(kids.length){ const list=kids.slice(0,20).map(k=>`・${k.code} ${k.name||''}`).join('\n')+(kids.length>20?`\n…ほか ${kids.length-20}品目`:'');
+    if(!confirm(`【注意】${CUR.code} は構成品です（子の品目があります）。\n以下のコードの在庫数を確認の上変更を行ってください。\n\n${list}\n\nこのまま登録しますか？`)) return; } }
   const fw = forcedWh(CUR.code, selWh); const wh = fw || selWh;
   if(!isFinite(qty)){ toast('数量を入れてください', true); $('tanaQty').focus(); return; }
   if(qty<0){ const cs=curSum(wh); const after=(cs?cs.total:0)+qty; if(!confirm(`${CUR.code} を ${qty}（減らす訂正）で登録します。登録後の合計は ${after} です。`)) return; if(after<0){ toast('合計がマイナスになるため登録できません', true); return; } type='adjust'; }
@@ -2449,14 +2454,14 @@ function renderAdmin(){
 function renderPer(B){
   const d=new Date(), ym=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
   B.innerHTML = `<div class="note">現場は「受付中」の期間にだけ登録できます。締めると登録できなくなります（登録済みのデータは消えません）。</div>
-   <div class="row"><div><label>期間ID</label><input id="pId" value="${ym}"></div><div><label>メモ</label><input id="pNote" placeholder="例：9月末棚卸" style="width:260px"></div><button class="p" id="pNew">この期間を作成して受付開始</button></div>
-   <table><tr><th>期間ID</th><th>状態</th><th>開始</th><th>終了</th><th>メモ</th><th></th></tr>${PERIODS.map(p=>`<tr><td><b>${esc(p.id)}</b></td><td>${esc(p.status)}</td><td>${p.start?new Date(p.start).toLocaleString('ja-JP'):''}</td><td>${p.end?new Date(p.end).toLocaleString('ja-JP'):''}</td><td>${esc(p.note)}</td><td>${p.status==='受付中'?`<button class="s" data-close="${p.itemId}">締める</button>`:`<button class="s" data-open="${p.itemId}">受付を再開</button>`}</td></tr>`).join('')}</table>`;
+   <div class="row"><div><label>期間ID</label><input id="pId" value="${ym}"></div><div><label>種類</label><select id="pKind"><option value="本棚卸">本棚卸（3月・9月。全品目を数える）</option><option value="月次">月次の簡易棚卸（工場が登録した品目だけ直す）</option></select></div><div><label>メモ</label><input id="pNote" placeholder="例：9月末棚卸" style="width:260px"></div><button class="p" id="pNew">この期間を作成して受付開始</button></div>
+   <table><tr><th>期間ID</th><th>種類</th><th>状態</th><th>開始</th><th>終了</th><th>メモ</th><th></th></tr>${PERIODS.map(p=>`<tr><td><b>${esc(p.id)}</b></td><td>${esc(p.kind||'本棚卸')}</td><td>${p.status==='受付中'?'未確定（受付中）':p.status==='締め'?'確定':esc(p.status)}</td><td>${p.start?new Date(p.start).toLocaleString('ja-JP'):''}</td><td>${p.end?new Date(p.end).toLocaleString('ja-JP'):''}</td><td>${esc(p.note)}</td><td>${p.status==='受付中'?`<button class="s" data-close="${p.itemId}">締める</button>`:`<button class="s" data-open="${p.itemId}">受付を再開</button>`}</td></tr>`).join('')}</table>`;
   $('pNew').onclick = async ()=>{
     const id=$('pId').value.trim(); if(!/^[\w-]{4,20}$/.test(id)) return toast('期間IDは英数字とハイフン（例 2026-09）', true);
     if(PERIODS.some(p=>p.id===id)) return toast('同じ期間IDがあります', true);
     if(PERIOD && !confirm(`受付中の「${PERIOD.id}」を締めて、「${id}」を受付開始します`)) return;
     if(PERIOD) await setPeriodStatus(PERIOD.itemId, '締め', true);
-    const r=await gfetch(`/sites/${TANA.site}/lists/${TANA.periodList}/items`,{method:'POST',body:JSON.stringify({fields:{Title:id, Status:'受付中', StartAt:new Date().toISOString(), Note:$('pNote').value}})});
+    const r=await gfetch(`/sites/${TANA.site}/lists/${TANA.periodList}/items`,{method:'POST',body:JSON.stringify({fields:{Title:id, Status:'受付中', StartAt:new Date().toISOString(), Note:($('pKind').value==='月次'?'【月次】':'')+$('pNote').value}})});
     if(r.status!==201) return toast('作成できません '+r.status, true);
     toast('受付を開始しました：'+id); await loadPeriod(); try{await loadLedger()}catch(e){LEDGER_ERROR=e.message;console.warn('[tana ledger]',e)} renderPeriod(); await refreshMine(); renderItem(); renderAdmin();
   };
@@ -2474,7 +2479,12 @@ function renderPer(B){
     for(let i=0;i<chunks.length;i++){ const r=await gfetch(`/sites/${TANA.site}/lists/${TANA.periodList}/items`,{method:'POST',body:JSON.stringify({fields:{Title:`BOOK|${PERIOD.id}|${ts}|${i}`, Status:'準備中', Note:note.slice(0,250), Data:chunks[i]}})}); if(r.status!==201){ $('bInfo').textContent=''; return toast('帳簿を登録できません '+r.status, true); } }
     toast(`帳簿を登録しました（${lines.length}行）`); await loadPeriod(); renderItem(); renderAdmin();
   };
-  B.querySelectorAll('[data-close]').forEach(b=>b.onclick=async()=>{ if(!confirm('締めます。現場からは登録できなくなります。')) return; await setPeriodStatus(b.dataset.close,'締め'); });
+  // 締め＝確定。FUJIN本体への取込（棚卸明細取込→棚卸更新）が済んだことを確かめてから締める。確かめた人と日時をメモに残す（2026-12-09 室長）
+  B.querySelectorAll('[data-close]').forEach(b=>b.onclick=async()=>{ const p=PERIODS.find(x=>String(x.itemId)===String(b.dataset.close))||{};
+    if(!confirm(`「${p.id||''}」を締めて確定します。\n\n確定の前に確かめてください：\n・アプリの登録を FUJIN 本体に取り込んだ（SMILEフォーム突合・出力 → 棚卸明細取込 → 棚卸更新）\n・取り込んだ後に FUJIN の在庫が合っている\n\nFUJIN への取込が済んでいれば OK を押してください。締めると現場からは登録できなくなり、${p.kind==='月次'?'この月の在庫が「確定」になります':'この棚卸が「確定」になります'}。`)) return;
+    const who=(me()||{}).name||'', at=new Date(); const stamp=`【FUJIN取込確認：${who} ${at.getFullYear()}/${at.getMonth()+1}/${at.getDate()} ${String(at.getHours()).padStart(2,'0')}:${String(at.getMinutes()).padStart(2,'0')}】`;
+    try{ const r=await gfetch(`/sites/${TANA.site}/lists/${TANA.periodList}/items/${b.dataset.close}/fields`,{method:'PATCH',body:JSON.stringify({Note:(p.note||'')+' '+stamp})}); if(!r.ok) return toast('確認の記録ができません '+r.status, true); }catch(e){ return toast(e.message, true); }
+    await setPeriodStatus(b.dataset.close,'締め'); });
   B.querySelectorAll('[data-open]').forEach(b=>b.onclick=async()=>{ if(PERIOD) return toast('ほかに受付中の期間があります。先に締めてください', true); await setPeriodStatus(b.dataset.open,'受付中'); });
 }
 async function setPeriodStatus(itemId, st, quiet){
