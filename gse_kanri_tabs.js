@@ -394,9 +394,13 @@ function tgSelect(p, keep) { TG.a = p; TG.b = null; if (!keep) TG.ranges = []; t
 function tgSheet() { return S.tbName || '案件マスタ'; }
 function tgCanEdit(td) { return td && td.classList.contains('ed') && S.src === 'html' && S.tj && !S.sample; }
 /* マスに値を入れる（Excel の表のマスと同じところに書く。保存は「マスタを保存」） */
+S.tgUndo = []; let tgUndoCur = null;
 function tgSet(a, v, name0) {
   const name = name0 || tgSheet(), sh = S.tj.js.sheets[name], cur = sh.cells[a] ? sh.cells[a].t : '', key = name + '!' + a;
   if (v === cur) return;
+  /* Ctrl+Z 用：同じ操作で変えたマスはまとめて戻す */
+  if (!tgUndoCur) { tgUndoCur = { cells: [], edits: JSON.stringify(S.tbEdits), orig: JSON.stringify(S.tbOrig) }; S.tgUndo.push(tgUndoCur); if (S.tgUndo.length > 50) S.tgUndo.shift(); setTimeout(() => { tgUndoCur = null; }, 0); }
+  tgUndoCur.cells.push({ name, a, cell: sh.cells[a] ? Object.assign({}, sh.cells[a]) : null });
   if (!(key in S.tbOrig)) S.tbOrig[key] = cur;
   if (v === '') delete sh.cells[a]; else { const n = Number(String(v).replace(/,/g, '')); sh.cells[a] = String(v).trim() !== '' && isFinite(n) ? { t: v, v: n } : { t: v }; }
   S.tcalc = null;
@@ -450,6 +454,11 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Delete' || e.key === 'Backspace') {
     e.preventDefault(); const cs = tgCells().filter(tgCanEdit); if (!cs.length) return;
     cs.forEach(td => tgSet(td.dataset.a, '')); const p = TG.a; renderTabs(); tgSelect(p, true); return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
+    e.preventDefault(); const g = S.tgUndo.pop(); if (!g) { flash('戻せる操作がありません'); return; }
+    g.cells.slice().reverse().forEach(x => { const sh = S.tj.js.sheets[x.name]; if (x.cell) sh.cells[x.a] = x.cell; else delete sh.cells[x.a]; });
+    S.tbEdits = JSON.parse(g.edits); S.tbOrig = JSON.parse(g.orig); S.tcalc = null; renderTabs(); updTrial(); flash('ひとつ前に戻しました（Ctrl+Z）'); return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
     const cs = tgCells(); if (!cs.length) return; e.preventDefault();
@@ -765,6 +774,7 @@ function openAsg(ri, j, anchor) {
 }
 function closeAsg() { $('asgPop').hidden = true; document.body.classList.remove('asgOpen', 'asgMini'); S.asgMini = false; document.querySelectorAll('#kgBody td.asgCur').forEach(x => x.classList.remove('asgCur')); }
 function asgToggle(pi, on) {
+  undoTouchAte();
   const K = S.K, a = S.asg, r = K.rows[a.ri], p = K.ate.people[pi], lb = G.parseLabel(G.labelOf(r));
   const has = s => { const l = (s === 1 ? p.t1 : p.t2)[a.aj]; return l && l.xlRow === r.xlRow; };
   const reopen = () => openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`));

@@ -295,6 +295,10 @@ td.lpv{font-style:italic;color:#6b4fa0}.lpMiss{margin:14px 0;padding:10px;border
 #cellTip{position:fixed;z-index:80;pointer-events:none;background:#23268f;color:#fff;font-size:12px;font-weight:700;line-height:1.5;padding:5px 9px;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,.2);white-space:pre-line;max-width:280px}
 .kg td.d .nax{float:left;position:relative;font-size:9px;line-height:1;margin:-1px 0 0 -2px;font-weight:400} .kg td.d .nax i{font-style:normal;opacity:.45;filter:grayscale(1)} .kg td.d .nax s{position:absolute;left:-1px;top:-3px;color:#d0312d;font-size:13px;font-weight:900;text-decoration:none}
 .nax-l{position:relative;font-weight:400;margin-right:3px} .nax-l s{position:absolute;left:0;top:-4px;color:#d0312d;font-weight:900;text-decoration:none}
+#toolbar.pendBar{position:sticky;top:6px;z-index:40;background:#fff3e0;border:2px solid #e67e22;box-shadow:0 6px 18px rgba(230,126,34,.25)}
+  #toolbar.pendBar .trial{background:transparent;padding:4px 6px}
+  #toolbar.pendBar #chgInfo{font-size:15px;font-weight:700;color:#a04000} #toolbar.pendBar #chgInfo b{font-size:20px;color:#c0392b}
+  #toolbar.pendBar #saveBtn{font-size:16px;padding:9px 26px;background:#c0392b;border-color:#c0392b}
 </style>
 </head>
 <body>
@@ -517,7 +521,7 @@ async function smDrive() {
 }
 async function loadAll() {
   if (Object.keys(S.edits).length && !confirm('保存していない入力があります。読み直すと消えます。よろしいですか？')) return;
-  S.sample = false; S.errs = []; S.today = new Date(); S.edits = {}; S.wb = null; S.kjFail = false; S.tjFail = false;
+  S.sample = false; S.errs = []; S.today = new Date(); S.edits = {}; S.wb = null; S.kjFail = false; S.needReload = false; S.tjFail = false;
   $('msg').textContent = '読み込み中…（Excel「GSEトレーラー_生産進捗」と保存ファイル）';
   await loadXlsxLib().catch(() => {});
   await Promise.all([
@@ -569,7 +573,7 @@ function startSample() {
 }
 /* 表示に使うデータを選ぶ：Excel（今）か、HTML の保存ファイル（試行）。当て込みはどちらも Excel から */
 function useData() {
-  S.edits = {}; S.orig = {}; S.ateEdits = {}; S.ateOrig = {}; S.rowEdits = {}; S.sel = null; S.ateSel = null; S.K = null;
+  S.edits = {}; S.orig = {}; S.ateEdits = {}; S.ateOrig = {}; S.rowEdits = {}; S.undo = []; S.sel = null; S.ateSel = null; S.K = null;
   if (S.src === 'html') {
     if (S.kj) { try { S.K = G.fromJson(S.kj.js); if (S.K.offOv) S.K.off = G.applyOffOv(S.K.dates, S.K.off, S.K.offOv); } catch (e) { S.errs.push(e.message); } }
   } else S.K = S.xl;
@@ -594,7 +598,7 @@ async function putKj(js, etag) {
   const h = { Authorization: 'Bearer ' + await token(WSCOPES), 'Content-Type': 'application/json' };
   if (etag) h['If-Match'] = etag; else h['If-None-Match'] = '*';
   const r = await fetch(`https://graph.microsoft.com/v1.0/drives/${d}/root:/${FILE}:/content`, { method: 'PUT', headers: h, body: JSON.stringify(js) });
-  if (r.status === 412 || r.status === 409) throw new Error('ほかの人が先に保存しました。「読み直す」を押してから、もう一度入れてください');
+  if (r.status === 412 || r.status === 409) { S.needReload = true; throw new Error('ほかの人が先に保存しました。「読み直す」を押してから、もう一度入れてください'); }
   if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 403 || r.status === 401 ? '（保存する権限がありません。福田さんに確認）' : ''));
 }
 const OLD_MSG = 'この画面は古い版です。Ctrl+Shift+R（Mac は ⌘+Shift+R）で読み直してから、もう一度してください';
@@ -672,9 +676,9 @@ function updTrial() {
   const n = Object.keys(S.edits).length + Object.keys(S.ateEdits).length + Object.keys(S.rowEdits).length, html = S.src === 'html';
   $('addRowBtn').hidden = true;   // 工程は行の左の ＋ から足す
   let t;
-  $('srcSeg').hidden = !!S.honban;
+  $('srcSeg').style.display = S.honban ? 'none' : '';
   document.querySelector('.subtabs button[data-tab=xltab]').hidden = !!S.honban;
-  if (S.honban) t = `本番：HTML に直接入れて「保存」（保存先 SharedMasters の ${FILE}）。Excel は使いません。`;
+  if (S.honban) t = !S.kj && S.kjFail ? '<b class="err">保存ファイルを読めませんでした（通信の不具合など）。右上の「読み直す」を押してください。</b>' : '';
   else if (!html) t = 'Excel の中身をそのまま表示しています（見るだけ。入力は Excel で）。HTML で入れるときは「HTML で入れる（試行）」に切り替えます。';
   else if (!S.kj && S.kjFail) t = '<b class="err">HTML の保存ファイルを読めませんでした（通信の不具合など）。右上の「読み直す」を押してください。</b>';
   else if (!S.kj) t = 'HTML の保存ファイルがまだありません。「Excel から作成」で始めます。';
@@ -686,10 +690,14 @@ function updTrial() {
   $('trialMsg').innerHTML = t;
   /* 本番は、保存していない入力やエラーがないときは上の帯を出さない（保存は右下の「保存する」） */
   $('toolbar').hidden = !!S.honban && !n && !/class="err"/.test(t);
-  $('chgInfo').textContent = n ? `保存していない入力 ${n} マス` : '';
+  $('chgInfo').innerHTML = n ? (S.honban ? `⚠ まだ保存していない入力が <b>${n}</b> マスあります。「保存」を押すまで、ほかの人には見えません。` : `保存していない入力 ${n} マス`) : '';
+  $('toolbar').classList.toggle('pendBar', !!S.honban && n > 0);
+  /* 本番の「読み直す」は、読めなかったとき・ほかの人が先に保存したときだけ出す（ふだんは開き直せば最新） */
+  $('reloadBtn').style.display = S.honban && !S.kjFail && !S.needReload ? 'none' : '';
+  $('trialMsg').hidden = !t;
   $('saveBtn').hidden = !html || !S.kj; $('saveBtn').disabled = !n || S.saving;
   $('saveBtn').textContent = S.saving ? '保存中…' : '保存';
-  $('undoBtn').hidden = !n;
+  $('undoBtn').hidden = !n; $('undoBtn').textContent = S.honban ? '保存していない入力を全部取り消す' : '入れた分を取り消す';
   const fs = $('floatSave'); fs.classList.toggle('on', html && !!S.kj && n > 0); fs.textContent = S.saving ? '保存中…' : `💾 保存する（未保存 ${n}マス）`;
   $('importBtn').hidden = !html || !S.xl || !!S.honban || (!S.kj && S.kjFail);
   $('importBtn').textContent = S.kj ? 'Excel から同期' : 'Excel から作成';
@@ -875,9 +883,16 @@ function select(li, ci, scroll) {
   const c = cellAt(li, ci);
   if (scroll && c && c.td) scrollIntoViewGrid(c.td);
 }
+/* 左に固定した列の幅・上に固定した見出しの高さ（表示の形で変わるので、そのつど測る） */
+function gridFix() {
+  const w = $('kgWrap'), wr = w.getBoundingClientRect(), head = w.querySelector('thead');
+  let left = 0;
+  w.querySelectorAll('tbody tr:first-child td').forEach(td => { if (getComputedStyle(td).position === 'sticky') left = Math.max(left, td.getBoundingClientRect().right - wr.left); });
+  return { leftFix: left || 754, topFix: head ? head.getBoundingClientRect().bottom - wr.top : 34 };
+}
 function scrollIntoViewGrid(td) {
   const w = $('kgWrap'), r = td.getBoundingClientRect(), wr = w.getBoundingClientRect();
-  const leftFix = 754, topFix = 34;
+  const { leftFix, topFix } = gridFix();
   if (r.left < wr.left + leftFix) w.scrollLeft -= (wr.left + leftFix - r.left);
   else if (r.right > wr.right - 4) w.scrollLeft += r.right - wr.right + 4;
   if (r.top < wr.top + topFix) w.scrollTop -= (wr.top + topFix - r.top);
@@ -893,8 +908,31 @@ function editable(c) {
 }
 function cellText(c) { const r = S.K.rows[c.ri]; return c.k === 'p' ? (r.plan[c.j] == null ? '' : String(r.plan[c.j])) : (r.act[c.j] == null ? '' : String(r.act[c.j])); }
 /* 値を入れる。入れられないときは理由を返す */
+/* ---------- Ctrl+Z：ひとつ前の操作に戻す（同じ操作で変えたマスはまとめて戻す） ---------- */
+S.undo = []; let undoCur = null;
+function undoGroup() {
+  if (!undoCur) {
+    undoCur = { rows: {}, edits: JSON.stringify(S.edits), orig: JSON.stringify(S.orig), rowEdits: JSON.stringify(S.rowEdits || {}), ate: null };
+    S.undo.push(undoCur); if (S.undo.length > 50) S.undo.shift();
+    setTimeout(() => { undoCur = null; }, 0);
+  }
+  return undoCur;
+}
+function undoTouch(ri) { const g = undoGroup(); if (!(ri in g.rows)) { const r = S.K.rows[ri]; g.rows[ri] = { plan: r.plan.slice(), rec: r.rec.slice(), act: r.act.slice() }; } }
+function undoTouchAte() {
+  const g = undoGroup(), ate = S.K && S.K.ate; if (!ate || g.ate) return;
+  g.ate = { people: ate.people.map(p => ({ t1: p.t1.slice(), t2: p.t2.slice() })), edits: JSON.stringify(S.ateEdits), orig: JSON.stringify(S.ateOrig) };
+}
+function undoLast() {
+  const g = S.undo.pop(); if (!g || !S.K) { flash('戻せる操作がありません'); return; }
+  Object.keys(g.rows).forEach(ri => { const r = S.K.rows[+ri], x = g.rows[ri]; if (r) { r.plan = x.plan; r.rec = x.rec; r.act = x.act; } });
+  S.edits = JSON.parse(g.edits); S.orig = JSON.parse(g.orig); S.rowEdits = JSON.parse(g.rowEdits);
+  if (g.ate && S.K.ate) { S.K.ate.people.forEach((p, i) => { const x = g.ate.people[i]; if (x) { p.t1 = x.t1; p.t2 = x.t2; } }); S.ateEdits = JSON.parse(g.ate.edits); S.ateOrig = JSON.parse(g.ate.orig); S.staff = G.staffByRow(ateData()); if (S.asg && !$('asgPop').hidden) openAsg(S.asg.ri, S.asg.j); }
+  renderKanri(); updTrial(); flash('ひとつ前に戻しました（Ctrl+Z）');
+}
 function setCell(c, raw) {
   if (!editable(c)) return c.k === 'p' ? '過ぎた日の計画は変えられません（しま模様のマス）。増減は今日以降の計画に入れてください' : 'まだ来ていない日の実績は入れられません';
+  undoTouch(c.ri);
   if (c.k === 'p' && c.j === S.ti) flash('今日の計画を直しています。原則、計画は変えません（誰がいつ直したかは記録に残ります）');
   const r = S.K.rows[c.ri], key = c.ri + ':' + c.k + ':' + c.j, txt = () => c.k === 'p' ? G.planText(r.plan[c.j], r.rec[c.j]) : cellText(c), before = txt();
   if (c.k === 'p') {
@@ -1065,7 +1103,7 @@ document.addEventListener('mouseup', () => { S.drag = false; });
 document.addEventListener('mousemove', e => { if (S.drag) S.dragPt = { x: e.clientX, y: e.clientY }; });
 function dragScroll() {
   if (!S.drag || !S.dragPt) return;
-  const w = $('kgWrap'), wr = w.getBoundingClientRect(), leftFix = 754, topFix = 34, pt = S.dragPt;
+  const w = $('kgWrap'), wr = w.getBoundingClientRect(), { leftFix, topFix } = gridFix(), pt = S.dragPt;
   const L = wr.left + leftFix, R = wr.right - 14, T = wr.top + topFix, B = wr.bottom - 14;
   let dx = 0, dy = 0;
   if (pt.x < L + 24) dx = -Math.min(40, (L + 24 - pt.x) / 3 + 6); else if (pt.x > R - 24) dx = Math.min(40, (pt.x - (R - 24)) / 3 + 6);
@@ -1084,6 +1122,7 @@ document.addEventListener('click', e => { if (e.target.closest('[data-sumx]')) {
 $('kgBody').addEventListener('dblclick', e => { if (e.target.closest('td.d')) startEdit(null); });
 $('kgWrap').addEventListener('keydown', e => {
   if (S.tab !== 'kanri') return;
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && !S.editing && S.tab === 'kanri') { e.preventDefault(); undoLast(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (S.editing) commitEdit(0, 0); save(); return; }
   if (S.editing) {
     if (e.key === 'Enter') { e.preventDefault(); commitEdit(e.shiftKey ? -1 : 1, 0); }
@@ -1096,7 +1135,8 @@ $('kgWrap').addEventListener('keydown', e => {
   /* Shift か Ctrl を押しながら矢印：選ぶ範囲を広げる（合計が出る） */
   if ((e.shiftKey || e.ctrlKey || e.metaKey) && /^Arrow/.test(e.key)) {
     e.preventDefault(); const b = S.selEnd || S.sel, d = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
-    S.selEnd = { li: Math.max(0, Math.min(S.vis.length - 1, b.li + d[0])), ci: Math.max(0, Math.min(S.cols.length - 1, b.ci + d[1])) }; paintSel(); return;
+    S.selEnd = { li: Math.max(0, Math.min(S.vis.length - 1, b.li + d[0])), ci: Math.max(0, Math.min(S.cols.length - 1, b.ci + d[1])) }; paintSel();
+    const se = S.selEnd; requestAnimationFrame(() => { const ce = cellAt(se.li, se.ci); if (ce && ce.td) scrollIntoViewGrid(ce.td); }); return;
   }
   const mv = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Enter: [e.shiftKey ? -1 : 1, 0], Tab: [0, e.shiftKey ? -1 : 1] }[e.key];
   if (mv) { e.preventDefault(); select(S.sel.li + mv[0], S.sel.ci + mv[1], true); return; }
@@ -1245,7 +1285,7 @@ $('reloadBtn').onclick = () => S.sample ? startSample() : loadAll();
 window.addEventListener('beforeunload', e => { if (Object.keys(S.edits).length || Object.keys(S.ateEdits).length || Object.keys(S.tbEdits).length || Object.keys(S.rowEdits).length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
 <script src="gse_kanri_calc.js?v=20261203e"></script>
-<script src="gse_kanri_tabs.js?v=20261209b"></script>
+<script src="gse_kanri_tabs.js?v=20261209c"></script>
 <script>init();</script>
 <div id="cellTip" hidden></div>
 <script>
