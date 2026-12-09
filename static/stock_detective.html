@@ -2315,11 +2315,16 @@ function repState(r){ const m=ITEM_MASTER&&ITEM_MASTER.get(r.code)||{};
   const k=itemKids(r.code); if(k&&k.ch&&k.ch.length) return '加工品・中間品';
   if(/^001-/.test(r.code)||/鋼材|ﾊﾟｲﾌﾟ材|ﾊﾝﾄﾞﾙ材|丸棒|角P|角ﾊﾟｲﾌﾟ|SGP|STKM|鉄板|ｺｰﾅｰｶｯﾄ/.test(r.name||'')) return '材料';
   return '購入部品'; }
-function repGaiState(g){ const d=String(g.dai||''); if(/鋼材|材料/.test(d)) return '材料'; if(/完成品/.test(d)) return '完成品'; if(/デモ|展示|試作/.test(d+String(g.chu||''))) return 'デモ機・展示・試作'; return '購入部品'; }
+function repGaiState(g){ const d=String(g.dai||''), nm=String(g.nm||'').normalize('NFKC'), all=d+' '+String(g.chu||'')+' '+String(g.cls||'')+' '+nm;
+  // 名前・分類に「デモ機・展示・試作・貸出」があればデモ機、「完成品」があれば完成品（2026-12-10 室長指摘：オートパイロットの完成品が購入部品になっていた）
+  if(/デモ|展示|試作|貸出/.test(all)) return 'デモ機・展示・試作'; if(/完成品/.test(all)) return '完成品'; if(/鋼材|材料/.test(d)) return '材料'; return '購入部品'; }
 function repChuMap(){ const M=new Map(); for(const x of (VAL.ex||[])){ if(x.kind!=='FUJIN'||!x.code) continue; const k=(x.f||'')+'|'+(x.chu||''); const c=repClassify(x.code); if(['共通部品','補修・販売部品','（構成に無い）'].includes(c.d)) continue; let m=M.get(k); if(!m){ m=new Map(); M.set(k,m); } const kk=c.d+'|'+c.c; m.set(kk,(m.get(kk)||0)+1); }
   const out=new Map(); for(const [k,m] of M){ const top=[...m.entries()].sort((a,b)=>b[1]-a[1])[0]; const tot=[...m.values()].reduce((a,b)=>a+b,0); if(top&&top[1]/tot>=0.5){ const [d,c]=top[0].split('|'); out.set(k,{d,c}); } } return out; }
 const REP_WORDS=[[/ﾀﾞﾝﾃﾞｨﾘﾌﾄ|ダンディリフト|低床ﾘﾌﾄ|低床リフト|ｽﾃﾝﾘﾌﾄ/,'ダンディリフト'],[/ﾚﾍﾞﾗｰ|レベラー|ﾊﾟﾚｯﾄ/,'レベラー'],[/ﾃｰﾌﾞﾙﾘﾌﾄ|テーブルリフト/,'テーブルリフト'],[/ｵｰﾄﾘﾌﾄ|オートリフト|電動ﾘﾌﾄ|電動リフト|ｵｰﾄｽｰﾊﾟｰ|ｼﾞｪﾆｰ/,'オートリフト'],[/ﾌﾟﾗｽﾁｯｸ|ﾌﾟﾗﾀﾞﾝﾃﾞｨ/,'ﾌﾟﾗﾀﾞﾝﾃﾞｨ'],[/ﾎﾟｰﾀｰ/,'ﾀﾞﾝﾃﾞｨﾎﾟｰﾀｰ'],[/ﾀﾞﾝﾃﾞｨ|ダンディ/,'ダンディ'],[/福祉|ZHW|FLW/,'福祉'],[/AGV|ｵｰﾄﾊﾟｲﾛｯﾄ|DAP-t|無人車/,'DANDY AUTO PILOT'],[/空港|PC-|ﾊﾞｹﾞｰｼﾞ/,'空港用カート'],[/電動車|RIDE/,'電動車'],[/ﾓﾃﾞｱ|モデア/,'モデア'],[/ﾌﾗｯﾄｶｰﾄ|FCART/,'ﾌﾗｯﾄｶｰﾄ']];
-function repGaiClass(g, chuMap){ const t=(chuMap||new Map()).get((g.f||'')+'|'+(g.chu||''));
+// 名前に「オートパイロット」「DAP-t」などがある管理外は、中分類やほかの言葉（ﾀﾞﾝﾃﾞｨ）より先に DANDY AUTO PILOT にする（2026-12-10 室長指摘：ダンディに入っていた）
+const REP_STRONG=[[/AGV|ｵｰﾄﾊﾟｲﾛｯﾄ|オートパイロット|DAP-t|無人車/,'DANDY AUTO PILOT']];
+function repGaiClass(g, chuMap){ { const t0=String([g.nm,g.cls,g.chu,g.dai].join(' ')).normalize('NFKC'), t1=[g.nm,g.cls,g.chu,g.dai].join(' '); for(const [re,d] of REP_STRONG) if(re.test(t1)||re.test(t0)) return {d, c:'（管理外）'+(g.chu||g.dai||''), s:'（管理外）'+(g.chu||''), how:'管理外：名前の言葉から（優先）'}; }
+  const t=(chuMap||new Map()).get((g.f||'')+'|'+(g.chu||''));
   if(t) return {d:t.d, c:t.c||'（中分類なし）', s:'（管理外）'+(g.chu||''), how:'管理外：同じ中分類のFUJIN品目から'};
   const txt=[g.chu,g.dai,g.nm,g.cls].join(' '); for(const [re,d] of REP_WORDS) if(re.test(txt)) return {d, c:'（管理外）'+(g.chu||g.dai||''), s:'（管理外）'+(g.chu||''), how:'管理外：名前の言葉から'};
   return {d:'（分類できない管理外）', c:'（管理外）'+(g.chu||g.dai||'分類なし'), s:'（管理外）'+(g.chu||''), how:'管理外：決まらない'}; }
@@ -2342,7 +2347,7 @@ function renderRep(B){
   const tot={st:{}, amt:0, lab:0, gai:0}; for(const g of rows){ for(const s of REP_STATES) tot.st[s]=(tot.st[s]||0)+(g.st[s]||0); tot.amt+=g.amt; tot.lab+=g.lab; tot.gai+=g.gai; }
   // 各工場在庫詳細（在庫の部分）
   const facs=['第一','第二','第三','その他（デモ機・B品）','その他（本社・支店）','判定できず'].filter(f=>R.S[f]&&(R.S[f].fa+R.S[f].ga+R.S[f].fl+R.S[f].gl));
-  const det=facs.map(f=>{ const s=R.S[f], d=s.fa+s.ga, l=s.fl+s.gl, k=kj[f]||{}; return `<tr><td><b>${esc(f)}</b></td><td class="n">${y(d)}</td><td class="n">${y(l)}</td><td class="n"><b>${y(d+l)}</b></td><td class="n">${k.d!=null?y(k.d):'—'}</td><td class="n">${k.l!=null?y(k.l):'—'}</td><td class="n">${k.d!=null?y((k.d||0)+(k.l||0)):'—'}</td><td class="n">${k.d!=null?y(d+l-(k.d||0)-(k.l||0)):'—'}</td></tr>`; }).join('');
+  const det=facs.map(f=>{ const s=R.S[f], d=s.fa+s.ga, l=s.fl+s.gl, k=kj[f]||{}; return `<tr><td><b>${esc(f)}</b></td><td class="n">${y(d)}</td><td class="n">${y(l)}</td><td class="n"><b>${y(d+l)}</b></td>${k.d!=null?`<td class="n">${y(k.d)}</td><td class="n">${k.l!=null?y(k.l):'—'}</td><td class="n">${y((k.d||0)+(k.l||0))}</td><td class="n">${y(d+l-(k.d||0)-(k.l||0))}</td>`:`<td colspan="3" style="text-align:center;color:#64748b">工場長の表に無い</td><td class="n">${y(d+l)}</td>`}</tr>`; }).join('');  // 工場長の表に無い工場（デモ機・本社など）は全額を差にする。行の差を足すと合計の差になる（2026-12-10 室長指摘）
   // 共通部品の一覧
   const com=use.filter(o=>o.cl.how==='共通').sort((a,b)=>b.amt-a.amt);
   const FN={'000105':'第一','000107':'第三'};
