@@ -493,3 +493,15 @@ console.log('ok-proc');
   A.deepStrictEqual(ch.stages[2].alloc, [850, 650]);            // スポットはロット1を使い切ってからロット2へ
   A.strictEqual(ch.stages[2].over, null);                       // スポットは袖穴より多くない
   console.log('ok-flow'); }
+
+/* 新品（V27）の流れ：絞りの2つ目のロットから新品。後の工程は旧品から先に流れる（2026/12/10） */
+{ const C = require('../nouki_kaitou_core.js'), A = require('assert');
+  const z = () => new Array(10).fill(0), s0 = z(), s1 = z();
+  s0[0] = 100; s0[5] = 100;               // 絞り：12/1 旧 100、12/6 から新品 100
+  s1[2] = 60; s1[6] = 80; s1[8] = 60;      // 次の工程：60（旧）→ 80（旧40＋新40）→ 60（新）
+  const sp = C.newSplit([{ proc: '絞り(内作)', q: s0 }, { proc: '袖穴', q: s1 }], 5, 0);
+  A.deepStrictEqual(sp[0].newQ, [0, 0, 0, 0, 0, 100, 0, 0, 0, 0]);
+  A.deepStrictEqual(sp[1].newQ, [0, 0, 0, 0, 0, 0, 40, 0, 60, 0]);
+  const js = C.kanriToJson({ dates: [new Date(2026, 11, 1)], rows: [], v27: { DA: '2026-12-01' } }, {});
+  A.deepStrictEqual(C.kanriFromJson(js).v27, { DA: '2026-12-01' });
+  console.log('ok-v27'); }
