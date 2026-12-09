@@ -159,7 +159,7 @@ function renderMs() {
    今は Excel の数式で出していた欄（灰色）は Excel の計算結果を表示（入れられない）。本番までに HTML の計算に置き換える */
 const TAB_SHEETS = ['人員', '案件マスタ', '工程一覧', '中長期販売計画', '〇〇 2026年度'];
 /* 画面での並び（ふだん触るのは 案件マスタ・人員。案件サマリと工程一覧は自動で出る） */
-const TAB_VIEW = [['案件サマリ', '案件サマリ（見るだけ・自動）'], ['案件マスタ', '案件マスタ（営業が入れる）'], ['人員', '人員マスタ（工場が入れる）'], ['〇〇 2026年度', '〇〇 2026年度（営業の販売計画）'], ['中長期販売計画', '中長期販売計画'], ['工程一覧', '工程一覧（見るだけ・自動）']];
+const TAB_VIEW = [['販売計画', '販売計画（案件を月に割り当てる）'], ['案件サマリ', '案件サマリ（見るだけ・自動）'], ['案件マスタ', '案件マスタ（営業が入れる）'], ['人員', '人員マスタ（工場が入れる）'], ['〇〇 2026年度', '〇〇 2026年度（営業の販売計画）'], ['中長期販売計画', '中長期販売計画'], ['工程一覧', '工程一覧（見るだけ・自動）']];
 const TFILE = 'gse_tabs.json';
 function sheetSnap(ws) {
   if (!ws || !ws['!ref']) return null;
@@ -229,7 +229,7 @@ function stickyHeads(root) {
 }
 function renderTabs0() {
   const box = $('tbBody'), js = curTabs(), name = S.tbName || '案件マスタ';
-  $('tbFy').hidden = name !== '案件サマリ';
+  $('tbFy').hidden = name !== '案件サマリ' && name !== '販売計画';
   $('tbLegend').hidden = name === '案件サマリ' || name === '工程一覧';
   $('tbTitle').textContent = (TAB_VIEW.find(n => n[0] === name) || [0, name])[1];
   if (name === '案件サマリ') { renderAnkenSum(); return; }
@@ -237,6 +237,7 @@ function renderTabs0() {
   $('tbSync').hidden = S.src !== 'html' || !S.wb || S.sample || (!S.tj && S.tjFail);
   $('tbSync').textContent = S.tj ? 'Excel から同期' : 'Excel から作成';
   $('tbSave').hidden = !edit; $('tbSave').disabled = !Object.keys(S.tbEdits).length;
+  if (name === '販売計画') { $('tbSync').hidden = true; renderSalesPlan(edit); return; }
   $('tbInfo').textContent = S.src !== 'html' ? 'Excel の中身を表示しています（見るだけ）。' : !S.tj ? '「Excel から作成」で始めます（保存先 SharedMasters の gse_tabs.json）。' : `保存先 SharedMasters の ${TFILE}${S.tj.at ? '（最後の保存 ' + new Date(S.tj.at).toLocaleString('ja-JP') + '）' : ''}。灰色の欄は Excel の計算結果（ここでは変えられない）。`;
   /* 工程一覧は管理表から作る（Excel では管理表の行を並べた一覧。HTML では今の管理表から出す） */
   if (name === '工程一覧' && S.src === 'html' && S.K) {
@@ -291,20 +292,23 @@ function fCell(name, sh, js, a, edit, o) {
 }
 function fLastRow(sh, col, from) { let n = from - 1; Object.keys(sh.cells).forEach(a => { const p = XLSX.utils.decode_cell(a); if (XLSX.utils.encode_col(p.c) === col && p.r + 1 >= from && sh.cells[a].t !== '') n = Math.max(n, p.r + 1); }); return n; }
 /* 案件番号：案件マスタの AW 列（空いている列）。会社名が入った行に自動で 1, 2, 3 … と振る（保存で確定） */
-const ANKEN_NO_COL = 'AW', ANKEN_NO_C = 48;
+const ANKEN_NO_COL = 'AW', ANKEN_NO_C = 48, ANKEN_ST_COL = 'AX';   // AX：ステータス（受注／未受注）
+document.addEventListener('click', e => { const td = e.target.closest && e.target.closest('td[data-stt]'); if (!td) return; const a = td.dataset.stt, cur = td.textContent.trim(); tgSet(a, cur === '受注' ? '未受注' : '受注', '案件マスタ'); renderTabs(); updTrial(); });
 function autoAnkenNo() {
   const sh = S.tj && S.tj.js.sheets['案件マスタ']; if (!sh || S.src !== 'html' || S.sample) return 0;
   const tx = a => sh.cells[a] ? String(sh.cells[a].t == null ? '' : sh.cells[a].t).trim() : '';
   let max = 0; for (let r = 5; r <= 104; r++) { const m = /^(\d+)$/.exec(tx(ANKEN_NO_COL + r)); if (m) max = Math.max(max, +m[1]); }
   let n = 0;
   for (let r = 5; r <= 104; r++) if ((tx('A' + r) || tx('B' + r)) && !tx(ANKEN_NO_COL + r)) { tgSet(ANKEN_NO_COL + r, String(++max), '案件マスタ'); n++; }
+  /* ステータスが空の案件は「受注」（12/9 時点で入っている案件はすべて受注） */
+  for (let r = 5; r <= 104; r++) if ((tx('A' + r) || tx('B' + r)) && !tx(ANKEN_ST_COL + r)) { tgSet(ANKEN_ST_COL + r, '受注', '案件マスタ'); n++; }
   if (!sh.cells[ANKEN_NO_COL + '4']) sh.cells[ANKEN_NO_COL + '4'] = { t: '案件番号' };
   return n;
 }
 const FORM_VIEW = {
   '案件マスタ'(sh, js, edit, name) {
     const R = XLSX.utils.decode_range(sh.ref), last = Math.min(fLastRow(sh, 'A', 5) + 5, R.e.r + 1);
-    if (edit && autoAnkenNo()) setTimeout(() => { updTrial(); flash('新しい案件に案件番号を付けました（「マスタを保存」で確定）'); }, 0);
+    if (edit && autoAnkenNo()) setTimeout(() => { updTrial(); flash('案件番号・ステータスを付けました（「マスタを保存」で確定）'); }, 0);
     const NO = [[ANKEN_NO_COL, '案件番号', 70]];
     const IN = [['A', '会社名', 110], ['B', '機種・商品', 110], ['C', '仕様', 70], ['D', '受注数', 60, 1], ['E', '希望納期', 90], ['F', '備考', 140]];
     const CALC = [['H', '完成数', 60, 1], ['I', '受注残', 60, 1], ['J', '判定', 190]];
@@ -319,10 +323,11 @@ const FORM_VIEW = {
     const more = !!S.amMore; if (!more) { LINK.length = 0; mon.length = 0; }
     const cg = '<colgroup>' + [...IN, ...CALC, ...LINK].map(c => `<col style="width:${c[2]}px">`).join('') + mon.map(() => '<col style="width:46px">').join('') + '</colgroup>';
     const tw = [...IN, ...CALC, ...LINK].reduce((s, c) => s + c[2], 0) + mon.length * 46;
-    let h = `<table class="kg xt tb mf" style="width:${tw + 40}px"><colgroup><col style="width:40px"></colgroup>${cg}<thead><tr><th class="g" rowspan="2" title="案件番号（自動で付く）">No</th><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g mfC" colspan="${CALC.length}">計算</th>${more ? '<th class="g" colspan="3">管理表・販売計画とのひも付け</th><th class="g mfM" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th>' : ''}</tr>
+    let h = `<table class="kg xt tb mf" style="width:${tw + 110}px"><colgroup><col style="width:40px"><col style="width:70px"></colgroup>${cg}<thead><tr><th class="g" rowspan="2" title="案件番号（自動で付く）">No</th><th class="g" rowspan="2" title="押すと 受注／未受注 を切り替え">ステータス</th><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g mfC" colspan="${CALC.length}">計算</th>${more ? '<th class="g" colspan="3">管理表・販売計画とのひも付け</th><th class="g mfM" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th>' : ''}</tr>
       <tr>${hd(IN)}${hd(CALC)}${hd(LINK)}${mon.map(m => `<th style="min-width:44px">${m[1]}</th>`).join('')}</tr></thead><tbody>`;
     for (let r = 5; r <= last; r++) {
-      h += '<tr>' + fCell(name, sh, js, ANKEN_NO_COL + r, false, { cls: 'ankNo' }) + IN.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + CALC.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + LINK.map(c => fCell(name, sh, js, c[0] + r, edit)).join('');
+      const stv = sh.cells[ANKEN_ST_COL + r] ? String(sh.cells[ANKEN_ST_COL + r].t) : '', stChg = S.tbEdits[name + '!' + ANKEN_ST_COL + r] ? ' chgd' : '';
+      h += '<tr>' + fCell(name, sh, js, ANKEN_NO_COL + r, false, { cls: 'ankNo' }) + `<td class="stc${stChg}${stv === '未受注' ? ' mi' : stv ? ' ju' : ''}"${edit && (sh.cells['A' + r] || sh.cells['B' + r]) ? ` data-stt="${ANKEN_ST_COL + r}" title="押すと 受注／未受注 を切り替え"` : ''}>${esc(stv)}</td>` + IN.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + CALC.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + LINK.map(c => fCell(name, sh, js, c[0] + r, edit)).join('');
       h += mon.map(m => { const man = sh.cells[m[0] + r]; return fCell(name, sh, js, m[0] + r, edit, { num: 1, show: m[2] + r, cls: man && man.t !== '' ? 'man' : 'auto', tip: man && man.t !== '' ? '手で入れた月目標（空にすると販売計画の台数）' : '販売計画の台数（選んで打つと手入力）' }); }).join('') + '</tr>';
     }
     return `<div class="mfBar"><label><input type="checkbox" id="amMore"${more ? ' checked' : ''}> 管理表・販売計画とのひも付けと月目標も出す</label><span class="sub">ふだんは隠しています（計算に使う欄）</span></div>` + h + '</tbody></table><div class="sub" style="padding:8px 4px">下の空いている行に入れると、案件が増えます。「💾 マスタを保存」で確定。</div>';
@@ -646,7 +651,7 @@ function ankenFromTabs() {
     const hv = v(r, 4), hope = parseHope(hv), hcell = S.tj.js.sheets['案件マスタ'].cells['E' + (r + 1)], hopeTxt = hcell ? String(hcell.t == null ? '' : hcell.t) : '';
     /* 仕様に「標準/終了」のように「/終了」と書いた案件は生産終了（仕様は「/」の前だけで管理表とつなぐ） */
     const sp0 = String(v(r, 2) ?? '').trim(), spm = /^(.*?)\s*[\/／]?\s*終了(.*)$/.exec(sp0);
-    list.push({ co, model, spec: spm ? spm[1].trim() : sp0, ended: !!spm, endNote: spm ? spm[2].trim() : '', order: typeof v(r, 3) === 'number' ? v(r, 3) : null, target, no: (x => x ? String(x.t == null ? '' : x.t).trim() : '')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_NO_COL + (r + 1)]), hope, hopeTxt, mrow: r + 1 });
+    list.push({ co, model, spec: spm ? spm[1].trim() : sp0, ended: !!spm, endNote: spm ? spm[2].trim() : '', order: typeof v(r, 3) === 'number' ? v(r, 3) : null, target, no: (x => x ? String(x.t == null ? '' : x.t).trim() : '')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_NO_COL + (r + 1)]), hope, hopeTxt, mrow: r + 1, status: (x => x && String(x.t).trim() === '未受注' ? '未受注' : '受注')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_ST_COL + (r + 1)]) });
   }
   return list;
 }
@@ -671,7 +676,7 @@ function applyHonban(K) {
     K.rows.forEach(r => { const a = m[key(r.co, r.model, r.spec)]; if (a) { r.order = a.order; r.target = a.target; } });
     /* 仕様が「終了」だけの案件は、管理表の同じ会社・機種の行の仕様でつなぐ */
     list.forEach(a => { if (a.ended && !a.spec) { const x = K.rows.find(y => y.co === a.co && y.model === a.model); if (x) a.spec = x.spec || ''; } });
-    K.anken = list.map(a => ({ co: a.co, model: a.model, spec: a.spec, order: a.order, target: a.target, no: a.no, hope: a.hope, hopeTxt: a.hopeTxt, ended: a.ended || undefined, mrow: a.mrow }));
+    K.anken = list.map(a => ({ co: a.co, model: a.model, spec: a.spec, order: a.order, target: a.target, no: a.no, hope: a.hope, hopeTxt: a.hopeTxt, ended: a.ended || undefined, mrow: a.mrow, status: a.status }));
   }
   const ppl = peopleFromTabs();
   if (ppl && K.ate) {
@@ -1043,18 +1048,76 @@ function addToMaster(co, model) {
 }
 document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-lpadd]'); if (!b) return; const [co, model] = JSON.parse(b.dataset.lpadd); addToMaster(co, model); });
 document.addEventListener('change', e => { const f = e.target.closest && e.target.closest('[data-asf]'); if (!f || !S.as) return; const k = f.dataset.asf; S.as[k] = k === 'ended' || k === 'allocAll' ? f.checked : f.value; renderAnkenSum(); });
-/* 販売計画の割り当て：入れた台数を案件マスタの月の欄へ（未保存。「マスタを保存」で確定） */
-document.addEventListener('change', e => {
-  const f = e.target.closest && e.target.closest('input[data-alc]'); if (!f) return;
-  const v = f.value.trim(); if (v !== '' && !(+v >= 0)) { flash('0 以上の数を入れてください'); return; }
-  const wr = f.closest('.alWrap'), sx = wr ? wr.scrollLeft : 0, ws = document.querySelector('#tbBody') && document.querySelector('#tbBody').parentElement, sy = ws ? ws.scrollTop : 0;
-  tgSet(f.dataset.alc, v, '案件マスタ'); S.tcalc = null; applyHonban(S.K); renderAnkenSum(); updTrial();
-  const w2 = document.querySelector('.alWrap'); if (w2) w2.scrollLeft = sx; if (ws) ws.scrollTop = sy;
-  const nx = document.querySelector(`input[data-alc="${f.dataset.alc}"]`); if (nx) { const tr = nx.closest('tr'), td = nx.closest('td'), ci = [...tr.cells].indexOf(td), nr = tr.nextElementSibling; const ni = nr && nr.cells[ci] && nr.cells[ci].querySelector('input'); (ni || nx).focus(); }
-});
-document.addEventListener('toggle', e => { if (e.target.matches && e.target.matches('details[data-alopen]') && S.as) S.as.allocOpen = e.target.open; }, true);
 document.addEventListener('click', e => { const m = e.target.closest && e.target.closest('[data-asm]'); if (!m || !S.as) return; const i = +m.dataset.asm; S.as.month = S.as.month === i ? null : i; renderAnkenSum(); });
 document.addEventListener('click', e => { const h = e.target.closest && e.target.closest('th[data-ass]'); if (!h || !S.as) return; const k = h.dataset.ass; if (S.as.sort === k) S.as.dir = -S.as.dir; else { S.as.sort = k; S.as.dir = 1; } renderAnkenSum(); });
+/* ---------- 販売計画：案件マスタの案件を、月に何台つくるか割り当てる ----------
+   左＝月（4月〜3月）、右＝まだ割り当てが残っている案件。右の案件を左の月へドラッグ → 何台入れるか選ぶ。
+   入れた台数は案件マスタの月の手入力欄（Y〜AJ）。過ぎた月は実績（割り当て済みとみなす）。残り＝受注数 − 実績 − 今月からの割り当て */
+const SP_COLS = ['Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI', 'AJ'];
+function renderSalesPlan(edit) {
+  const K = S.K, box = $('tbBody'); if (!K || !S.tj) { box.innerHTML = '<div class="sub">案件マスタがまだありません</div>'; return; }
+  const t = S.today, fy0 = t.getMonth() >= 3 ? t.getFullYear() : t.getFullYear() - 1;
+  if (!$('tbFy').options.length) $('tbFy').innerHTML = [fy0 - 1, fy0, fy0 + 1].map(y => `<option value="${y}"${y === fy0 ? ' selected' : ''}>${y}年度（${y}/4〜${y + 1}/3）</option>`).join('');
+  const fy = +$('tbFy').value, nowYm = String(t.getFullYear()) + String(t.getMonth() + 1).padStart(2, '0');
+  const ymOf = i => String(fy + (i >= 9 ? 1 : 0)) + String(((3 + i) % 12) + 1).padStart(2, '0'), mons = []; for (let i = 0; i < 12; i++) mons.push(((3 + i) % 12) + 1);
+  const n0 = x => x ? fmt(x) : '', past = i => ymOf(i) < nowYm, sameFy = fy === fy0;
+  const list = G.ankenSummary(K, fy, S.today, hopeOf).filter(g => g.mrow && g.order != null && !g.ended);
+  list.forEach(g => { g.fut = g.sPlan.reduce((s, x, i) => s + (past(i) ? 0 : x), 0); g.remain = g.order - g.actTotal - g.fut; });
+  const lab = g => `${g.no ? 'No.' + esc(g.no) + ' ' : ''}${esc(g.co)} ${esc(g.model)}${g.spec && g.spec !== '標準' ? ' ' + esc(g.spec) : ''}`;
+  S.spList = list;
+  /* 左：月のカレンダー（割り当てがある案件の行） */
+  const rows = list.filter(g => g.fut > 0 || g.sPlan.some((x, i) => x && past(i)));
+  const tot = mons.map((_, i) => rows.reduce((s, g) => s + (past(i) ? g.mAct[i] : g.sPlan[i]), 0));
+  const cell = (g, i) => past(i) ? `<td class="n spPast" title="過ぎた月は実績（割り当て済み）">${n0(g.mAct[i])}</td>`
+    : `<td class="n spC${g.sPlan[i] ? ' on' : ''}" data-spm="${i}" data-spg="${list.indexOf(g)}"${edit ? ' title="押すと台数を直す（0 で取り消し）。右の案件をここへドラッグでも入る"' : ''}>${n0(g.sPlan[i])}</td>`;
+  let left = `<table class="kg spT"><thead><tr><th class="spL">案件</th><th>受注</th>${mons.map((m, i) => `<th class="${past(i) ? 'spPast' : 'spDrop'}" data-spm="${i}">${m}月${past(i) ? '<br><small>実績</small>' : ''}</th>`).join('')}<th>残り</th></tr>
+    <tr class="tot"><td class="spL"><b>月の合計</b></td><td></td>${tot.map((x, i) => `<td class="n${past(i) ? ' spPast' : ' spDrop'}" data-spm="${i}"><b>${n0(x)}</b></td>`).join('')}<td></td></tr></thead><tbody>`;
+  left += rows.map(g => `<tr><td class="spL" title="${esc(g.co + ' ' + g.model + ' ' + (g.spec || ''))}">${lab(g)}</td><td class="n">${fmt(g.order)}</td>${mons.map((_, i) => cell(g, i)).join('')}<td class="n ${g.remain > 0 ? 'ng' : g.remain < 0 ? 'ng' : 'ok'}"><b>${fmt(g.remain)}</b></td></tr>`).join('')
+    || `<tr><td colspan="${mons.length + 3}" class="sub" style="padding:18px">右の案件を、ここの月の列へドラッグして入れてください</td></tr>`;
+  left += '</tbody></table>';
+  /* 右：割り当てが残っている案件 */
+  const rest = list.filter(g => g.remain > 0).sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9) || a.mIdx - b.mIdx);
+  const right = `<div class="spSide"><div class="spSideH">まだ割り当てがある案件 <b>${rest.length}</b> 件<br><small>月の列へドラッグ → 台数を選ぶ</small></div>
+    ${rest.map(g => `<div class="spCard${g.status === '未受注' ? ' mi' : ''}"${edit ? ` draggable="true" data-spd="${list.indexOf(g)}"` : ''}><div><b>${lab(g)}</b>${g.status === '未受注' ? ' <span class="stc mi">未受注</span>' : ''}</div><div class="sub">受注 ${fmt(g.order)}・実績 ${fmt(g.actTotal)}・<b class="ng">残り ${fmt(g.remain)}</b>${g.hopeTxt ? '・希望 ' + esc(g.hopeTxt) : ''}</div></div>`).join('') || '<div class="sub" style="padding:12px">全部割り当て済みです</div>'}</div>`;
+  box.innerHTML = `<div class="spWrap"><div class="spLeft">${left}</div>${right}</div>`;
+  $('tbInfo').innerHTML = `${sameFy ? '' : '<b class="ng">今年度以外を表示しています。</b>'}右の案件を左の月の列（見出しか空いているマス）へドラッグ → 何台入れるか選ぶ。数か月に分けて入れられます。左の数字を押すと直せます（0 で取り消し）。過ぎた月は実績（割り当て済み）。入れたら「💾 マスタを保存」。案件サマリの「販売計画」はここの台数。`;
+  stickyHeads(box);
+}
+/* 台数を聞く小さな窓 */
+function spAsk(g, i, cur) {
+  const d = $('spDlg') || (() => { const x = document.createElement('div'); x.id = 'spDlg'; x.className = 'dlgBg'; document.body.appendChild(x); return x; })();
+  const m = ((3 + i) % 12) + 1, room = g.remain + (cur || 0);
+  d.innerHTML = `<div class="dlg"><h3>${m}月に入れる台数</h3><div><b>${g.no ? 'No.' + esc(g.no) + ' ' : ''}${esc(g.co)} ${esc(g.model)} ${esc(g.spec || '')}</b></div>
+    <div class="sub">受注 ${fmt(g.order)} 台・実績 ${fmt(g.actTotal)} 台・ほかの月に ${fmt(g.fut - (cur || 0))} 台 → 入れられるのは <b>${fmt(Math.max(0, room))}</b> 台</div>
+    <label style="margin-top:8px">${m}月の台数<input id="spQty" type="number" min="0" step="1" value="${cur || Math.max(0, room)}"></label>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">${cur ? '<button class="btn ghost" data-spok="0">取り消す</button>' : ''}<button class="btn ghost" data-spok="cancel">やめる</button><button class="btn" data-spok="ok">入れる</button></div></div>`;
+  d.hidden = false; S.spAsk = { g, i }; const q = $('spQty'); q.focus(); q.select();
+  q.onkeydown = e => { if (e.key === 'Enter') d.querySelector('[data-spok="ok"]').click(); if (e.key === 'Escape') d.hidden = true; };
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('#spDlg [data-spok]'); if (!b) return;
+  const d = $('spDlg'), a = S.spAsk; d.hidden = true; if (!a || b.dataset.spok === 'cancel') return;
+  const v = b.dataset.spok === '0' ? 0 : Math.round(+$('spQty').value); if (!(v >= 0)) { flash('0 以上の数を入れてください'); return; }
+  const room = a.g.remain + (a.g.sPlan[a.i] || 0); if (v > room && !confirm(`受注数を ${fmt(v - room)} 台こえます。入れますか？`)) return;
+  tgSet(SP_COLS[a.i] + a.g.mrow, v ? String(v) : '', '案件マスタ'); S.tcalc = null; applyHonban(S.K); renderTabs(); updTrial();
+});
+document.addEventListener('click', e => {
+  const c = e.target.closest && e.target.closest('#tbBody td.spC[data-spg]'); if (!c || S.tbName !== '販売計画' || !(S.src === 'html' && !S.sample)) return;
+  const g = S.spList[+c.dataset.spg], i = +c.dataset.spm; spAsk(g, i, g.sPlan[i] || 0);
+});
+document.addEventListener('dragstart', e => { const c = e.target.closest && e.target.closest('[data-spd]'); if (!c) return; S.spDrag = +c.dataset.spd; e.dataTransfer.setData('text/plain', 'sp'); e.dataTransfer.effectAllowed = 'copy'; c.classList.add('dragging'); });
+document.addEventListener('dragend', e => { const c = e.target.closest && e.target.closest('[data-spd]'); if (c) c.classList.remove('dragging'); document.querySelectorAll('.spHover').forEach(x => x.classList.remove('spHover')); });
+document.addEventListener('dragover', e => {
+  if (S.spDrag == null) return; const c = e.target.closest && e.target.closest('#tbBody [data-spm]'); if (!c) return;
+  if (c.classList.contains('spPast')) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+  const i = c.dataset.spm; document.querySelectorAll('.spHover').forEach(x => { if (x.dataset.spm !== i) x.classList.remove('spHover'); }); document.querySelectorAll(`#tbBody [data-spm="${i}"]`).forEach(x => x.classList.add('spHover'));
+});
+document.addEventListener('drop', e => {
+  if (S.spDrag == null) return; const c = e.target.closest && e.target.closest('#tbBody [data-spm]'); const gi = S.spDrag; S.spDrag = null;
+  document.querySelectorAll('.spHover').forEach(x => x.classList.remove('spHover'));
+  if (!c || c.classList.contains('spPast')) return; e.preventDefault();
+  const g = S.spList[gi], i = +c.dataset.spm; spAsk(g, i, g.sPlan[i] || 0);
+});
 function renderAnkenSum() {
   const K = S.K || S.xl, box = $('tbBody'); if (!K) { box.innerHTML = ''; return; }
   const t = S.today, fy0 = t.getMonth() >= 3 ? t.getFullYear() : t.getFullYear() - 1;
@@ -1110,58 +1173,39 @@ function renderAnkenSum() {
     const add = sum(g.lpm); if (add) { g.mAct = g.mAct.map((x, i) => x + g.lpm[i]); g.actTotal += add; }
   });
   /* 絞り込み・並べ替え */
-  const AS = S.as || (S.as = { co: '', model: '', spec: '', ended: true, sort: 'no', dir: 1, month: null });
+  const AS = S.as || (S.as = { co: '', model: '', spec: '', st: '', ended: true, sort: 'no', dir: 1, month: null });
   const uniq = f => [...new Set(list.map(f).filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b), 'ja'));
   const isEnd = g => g.ended || g.sold;
-  const shown = list.filter(g => (!AS.co || g.co === AS.co) && (!AS.model || g.model === AS.model) && (!AS.spec || (g.spec || '') === AS.spec) && (AS.ended || !isEnd(g)) && (AS.month == null || g.mAct[AS.month] > 0 || g.mPlan[AS.month] > 0 || g.sPlan[AS.month] > 0));
-  const SK = { no: g => g.no ? +g.no || 9e9 : 1e10 + (g.mIdx || 0), co: g => g.co, model: g => g.model, spec: g => g.spec || '', order: g => g.order || 0, hope: g => g.hope ? g.hope.getTime() : 9e15, finish: g => g.finish ? g.finish.getTime() : 9e15, diff: g => g.diff == null ? -9e9 : g.diff };
+  const shown = list.filter(g => (!AS.co || g.co === AS.co) && (!AS.model || g.model === AS.model) && (!AS.spec || (g.spec || '') === AS.spec) && (!AS.st || g.status === AS.st) && (AS.ended || !isEnd(g)) && (AS.month == null || g.mAct[AS.month] > 0 || g.mPlan[AS.month] > 0 || g.sPlan[AS.month] > 0));
+  const SK = { st: g => g.status, no: g => g.no ? +g.no || 9e9 : 1e10 + (g.mIdx || 0), co: g => g.co, model: g => g.model, spec: g => g.spec || '', order: g => g.order || 0, hope: g => g.hope ? g.hope.getTime() : 9e15, finish: g => g.finish ? g.finish.getTime() : 9e15, diff: g => g.diff == null ? -9e9 : g.diff };
   const sk = SK[AS.sort] || SK.no;
   shown.sort((a, b) => { const x = sk(a), y = sk(b); return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'ja')) * AS.dir; });
   const nEnd = list.filter(isEnd).length;
   const sel = (id, lb, arr, cur) => `<label>${lb} <select data-asf="${id}"><option value="">すべて</option>${arr.map(x => `<option${x === cur ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>`;
-  const bar = `<div class="asBar">${sel('co', '会社名', uniq(g => g.co), AS.co)}${sel('model', '機種', uniq(g => g.model), AS.model)}${sel('spec', '仕様', uniq(g => g.spec), AS.spec)}<label><input type="checkbox" data-asf="ended"${AS.ended ? ' checked' : ''}> 生産終了も出す（${nEnd}件）</label>${AS.month != null ? `<button class="btn ghost" data-asm="${AS.month}">${mons[AS.month]}月に計画・実績がある案件だけ ✕</button>` : ''}<span class="sub">見出しで並べ替え。月を押すとその月に計画・実績がある案件だけ</span></div>`;
+  const bar = `<div class="asBar">${sel('co', '会社名', uniq(g => g.co), AS.co)}${sel('model', '機種', uniq(g => g.model), AS.model)}${sel('spec', '仕様', uniq(g => g.spec), AS.spec)}${sel('st', 'ステータス', ['受注', '未受注'], AS.st)}<label><input type="checkbox" data-asf="ended"${AS.ended ? ' checked' : ''}> 生産終了も出す（${nEnd}件）</label>${AS.month != null ? `<button class="btn ghost" data-asm="${AS.month}">${mons[AS.month]}月に計画・実績がある案件だけ ✕</button>` : ''}<span class="sub">見出しで並べ替え。月を押すとその月に計画・実績がある案件だけ</span></div>`;
   let body = '';
   shown.forEach(g => {
     const lpm = g.lpm;
     const pTot = g.prevPlan + sum(g.mPlan) + g.nextPlan, cross = g.prevFy > 0 || g.nextFy > 0;
     const remain = g.order != null ? g.order - g.actTotal : 0;
     const judge = g.order == null ? '' : g.sold ? '<span class="ok">売上済み（生産終了）</span>' : g.ended && remain > 0 ? `<span class="ng">生産終了なのに<br>残 ${fmt(remain)} 台</span>` : g.ended ? '<span class="ok">生産終了</span>' : g.nRows && g.nEnded === g.nRows ? '<span class="ng">管理表に工程がない（工程を足す）</span>' : g.diff < 0 ? `<span class="ng">計画が ${fmt(-g.diff)} 台足りない</span>` : g.diff > 0 ? `<span class="ng">受注より ${fmt(g.diff)} 台多い</span>` : g.late > 0 ? `<span class="ng">希望納期より ${g.late} 日遅れ</span>` : g.hope && g.finish ? '<span class="ok">間に合う</span>' : '<span class="ok">受注どおり</span>';
-    const L = `<td rowspan="${RS}" class="ankNo">${esc(g.no || '')}${g.split ? '<sup class="sub" title="同じ会社・機種の案件が複数あるので、管理表の完組を案件 No の若い順に受注数まで割り当て（管理表の行に No を付ければその案件に入る）">分</sup>' : ''}</td><td rowspan="${RS}">${esc(g.co)}</td><td rowspan="${RS}">${esc(g.model)}</td><td rowspan="${RS}">${esc(g.spec || '')}</td><td class="n" rowspan="${RS}">${fmt(g.order)}</td><td rowspan="${RS}">${esc(g.hopeTxt) || ds(g.hope)}</td><td rowspan="${RS}">${ds(g.finish)}</td><td rowspan="${RS}">${judge}</td>`;
+    const L = `<td rowspan="${RS}" class="ankNo">${esc(g.no || '')}${g.split ? '<sup class="sub" title="同じ会社・機種の案件が複数あるので、管理表の完組を案件 No の若い順に受注数まで割り当て（管理表の行に No を付ければその案件に入る）">分</sup>' : ''}</td><td rowspan="${RS}" class="stc ${g.status === '未受注' ? 'mi' : 'ju'}">${esc(g.status)}</td><td rowspan="${RS}">${esc(g.co)}</td><td rowspan="${RS}">${esc(g.model)}</td><td rowspan="${RS}">${esc(g.spec || '')}</td><td class="n" rowspan="${RS}">${fmt(g.order)}</td><td rowspan="${RS}">${esc(g.hopeTxt) || ds(g.hope)}</td><td rowspan="${RS}">${ds(g.finish)}</td><td rowspan="${RS}">${judge}</td>`;
     const dif = `<td class="n ${g.diff === 0 ? 'ok' : 'ng'}" rowspan="${RS}" title="見込み（今日までの実績＋明日からの計画）− 受注">${g.diff == null ? '' : (g.diff > 0 ? '+' : '') + fmt(g.diff)}</td>`;
     const vTot = sum(g.sPlan);
-    body += `<tr class="asV">${L}<td><span class="kb kbV" title="営業がこの月に何台ほしいか（上の「販売計画の割り当て」で入れた台数）">販売計画</span></td><td class="n"></td>${g.sPlan.map(x => `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${n0(vTot)}</b></td>${dif}<td class="n"><b>${n0(vTot)}</b></td><td class="n"></td></tr>`;
-    body += `<tr class="asP"><td><span class="kb kbP" title="管理表の完組の計画（工場の生産計画）">工場の計画</span></td><td class="n">${n0(g.prevPlan)}</td>${g.mPlan.map((x, i) => { const sv = g.sPlan[i], lack = sv > 0 && x < sv && ymOf(i) >= nowYm; return `<td class="n${lack ? ' lack' : ''}"${lack ? ` title="販売計画 ${fmt(sv)} 台に ${fmt(sv - x)} 台足りない"` : ''}>${n0(x)}</td>`; }).join('')}<td class="n"><b>${fmt(pTot)}</b></td><td class="n"><b>${n0(sum(g.mPlan))}</b>${cross ? '<br><small class="sub">年度またぎ</small>' : ''}</td><td class="n">${n0(g.nextPlan)}</td></tr>`;
+    body += `<tr class="asV">${L}<td><span class="kb kbV" title="営業がこの月に何台ほしいか（「販売計画」で入れた台数）">販売計画</span></td><td class="n"></td>${g.sPlan.map(x => `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${n0(vTot)}</b></td>${dif}<td class="n"><b>${n0(vTot)}</b></td><td class="n"></td></tr>`;
+    body += `<tr class="asP"><td><span class="kb kbP" title="管理表の完組の計画（工場の生産計画）">工場計画</span></td><td class="n">${n0(g.prevPlan)}</td>${g.mPlan.map((x, i) => { const sv = g.sPlan[i], lack = sv > 0 && x < sv && ymOf(i) >= nowYm; return `<td class="n${lack ? ' lack' : ''}"${lack ? ` title="販売計画 ${fmt(sv)} 台に ${fmt(sv - x)} 台足りない"` : ''}>${n0(x)}</td>`; }).join('')}<td class="n"><b>${fmt(pTot)}</b></td><td class="n"><b>${n0(sum(g.mPlan))}</b>${cross ? '<br><small class="sub">年度またぎ</small>' : ''}</td><td class="n">${n0(g.nextPlan)}</td></tr>`;
     body += `<tr class="asA"><td><span class="kb kbA">実績</span></td><td class="n">${n0(g.prevAct)}</td>${g.mAct.map((x, i) => lpm[i] ? `<td class="n lpv" title="管理表に実績がないので、中長期販売計画（${esc(LP.title)}）の台数">${n0(x)}</td>` : `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${fmt(g.actTotal)}</b></td><td class="n"><b>${n0(sum(g.mAct))}</b></td><td class="n">${n0(g.nextAct)}</td></tr>` + (SL ? salesRow(g) : '');
     T.order += g.order || 0; T.diff += g.diff || 0;
     T.v.tot += vTot; g.sPlan.forEach((x, i) => { T.v.m[i] += x; });
     T.p.prev += g.prevPlan; T.p.next += g.nextPlan; T.p.tot += pTot; g.mPlan.forEach((x, i) => { T.p.m[i] += x; });
     T.a.prev += g.prevAct; T.a.next += g.nextAct; T.a.tot += g.actTotal; g.mAct.forEach((x, i) => { T.a.m[i] += x; });
   });
-  const tr = (k, o, first) => `<tr class="tot">${first ? `<td colspan="4" rowspan="${RS}">合計</td><td class="n" rowspan="${RS}">${fmt(T.order)}</td><td rowspan="${RS}"></td><td rowspan="${RS}"></td><td rowspan="${RS}"></td>` : ''}<td><span class="kb ${k === '販売計画' ? 'kbV' : k === '工場の計画' ? 'kbP' : 'kbA'}">${k}</span></td><td class="n">${n0(o.prev)}</td>${o.m.map(x => `<td class="n">${fmt(x)}</td>`).join('')}<td class="n"><b>${fmt(o.tot)}</b></td>${first ? `<td class="n" rowspan="${RS}">${(T.diff > 0 ? '+' : '') + fmt(T.diff)}</td>` : ''}<td class="n"><b>${fmt(sum(o.m))}</b></td><td class="n">${n0(o.next)}</td></tr>`;
+  const tr = (k, o, first) => `<tr class="tot">${first ? `<td colspan="5" rowspan="${RS}">合計</td><td class="n" rowspan="${RS}">${fmt(T.order)}</td><td rowspan="${RS}"></td><td rowspan="${RS}"></td><td rowspan="${RS}"></td>` : ''}<td><span class="kb ${k === '販売計画' ? 'kbV' : k === '工場計画' ? 'kbP' : 'kbA'}">${k}</span></td><td class="n">${n0(o.prev)}</td>${o.m.map(x => `<td class="n">${fmt(x)}</td>`).join('')}<td class="n"><b>${fmt(o.tot)}</b></td>${first ? `<td class="n" rowspan="${RS}">${(T.diff > 0 ? '+' : '') + fmt(T.diff)}</td>` : ''}<td class="n"><b>${fmt(sum(o.m))}</b></td><td class="n">${n0(o.next)}</td></tr>`;
   const sh2 = (k, lb, tip) => `<th class="srt" data-ass="${k}"${tip ? ` title="${tip}"` : ''}>${lb}${AS.sort === k ? (AS.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
-  /* ---------- 販売計画の割り当て：案件マスタの案件を、月ごとに何台にするか入れる（左＝月、右＝案件）。残りが 0 になった案件は消える ---------- */
-  const canAl = S.src === 'html' && !S.sample && !!S.tj;
-  const alRows = list.filter(g => !isEnd(g) && g.mrow && g.order != null).map(g => {
-    const fut = g.sPlan.reduce((s, x, i) => s + (ymOf(i) >= nowYm ? x : 0), 0);
-    return { g, fut, remain: g.order - g.actTotal - fut };
-  }).filter(x => AS.allocAll || x.remain > 0 || x.fut > 0).sort((a, b) => (+a.g.no || 9e9) - (+b.g.no || 9e9) || (a.g.mIdx - b.g.mIdx));
-  const nRemain = list.filter(g => !isEnd(g) && g.mrow && g.order != null && g.order - g.actTotal - g.sPlan.reduce((s, x, i) => s + (ymOf(i) >= nowYm ? x : 0), 0) > 0).length;
-  const alSum = mons.map((_, i) => alRows.reduce((s, x) => s + (ymOf(i) >= nowYm ? x.g.sPlan[i] : x.g.mAct[i]), 0));
-  const alCell = (x, i) => {
-    if (ymOf(i) < nowYm) return `<td class="n alPast" title="過ぎた月は実績（割り当て済みとみなす）">${n0(x.g.mAct[i])}</td>`;
-    const col = ['Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI', 'AJ'][i], v = x.g.sPlan[i] || '';
-    return canAl ? `<td class="alIn"><input type="number" min="0" step="1" data-alc="${col}${x.g.mrow}" value="${v}"></td>` : `<td class="n">${n0(v)}</td>`;
-  };
-  const al = `<details class="alloc"${AS.allocOpen !== false ? ' open' : ''} data-alopen><summary><b>販売計画の割り当て</b>　案件マスタの案件を、月ごとに何台にするか入れる（受注 100 台のうち 12 月 20 台、など）。<span class="ng">まだ残りがある案件 ${nRemain} 件</span></summary>
-    <div class="alBar"><label><input type="checkbox" data-asf="allocAll"${AS.allocAll ? ' checked' : ''}> 割り当て終わった案件も出す</label><span class="sub">過ぎた月は実績（割り当て済み）。入れたら「💾 マスタを保存」。残り＝受注数 − 実績 − 今月からの割り当て。</span></div>
-    <div class="alWrap"><table class="kg alc"><thead><tr>${mons.map((m, i) => `<th class="${ymOf(i) < nowYm ? 'alPast' : ''}">${m}月</th>`).join('')}<th class="alSep">No</th><th>会社名</th><th>機種</th><th>仕様</th><th>希望納期</th><th>受注数</th><th>実績</th><th>残り</th></tr>
-    <tr class="tot">${alSum.map(s => `<td class="n"><b>${n0(s)}</b></td>`).join('')}<td class="alSep" colspan="8"><b>月の合計</b></td></tr></thead><tbody>
-    ${alRows.map(x => `<tr>${mons.map((_, i) => alCell(x, i)).join('')}<td class="alSep ankNo">${esc(x.g.no || '')}</td><td>${esc(x.g.co)}</td><td>${esc(x.g.model)}</td><td>${esc(x.g.spec || '')}</td><td>${esc(x.g.hopeTxt) || ds(x.g.hope)}</td><td class="n">${fmt(x.g.order)}</td><td class="n">${n0(x.g.actTotal)}</td><td class="n ${x.remain > 0 ? 'ng' : x.remain < 0 ? 'ng' : 'ok'}"><b>${fmt(x.remain)}</b></td></tr>`).join('') || `<tr><td colspan="${12 + 8}" class="sub">残りがある案件はありません</td></tr>`}
-    </tbody></table></div></details>`;
-  let h = al + bar + `<table class="kg ms as"><thead><tr>${sh2('no', 'No', '案件番号')}${sh2('co', '会社名')}${sh2('model', '機種')}${sh2('spec', '仕様')}${sh2('order', '受注数')}${sh2('hope', '希望納期')}${sh2('finish', '完成見込み')}<th>判定</th><th>区分</th><th>${fy - 1}年度まで</th>${mons.map((m, i) => `<th class="mth${AS.month === i ? ' on' : ''}" data-asm="${i}" title="押すと、この月に計画・実績がある案件だけ（もう一度で全部）">${m}月</th>`).join('')}<th title="年度に関係ない累計">合計</th>${sh2('diff', '受注との差', '見込み（今日までの実績＋明日からの計画）− 受注')}<th>${fy}年度</th><th>${fy + 1}年度以降</th></tr></thead><tbody>`;
+  let h = bar + `<table class="kg ms as"><thead><tr>${sh2('no', 'No', '案件番号')}${sh2('st', 'ステータス')}${sh2('co', '会社名')}${sh2('model', '機種')}${sh2('spec', '仕様')}${sh2('order', '受注数')}${sh2('hope', '希望納期')}${sh2('finish', '完成見込み')}<th>判定</th><th>区分</th><th>${fy - 1}年度まで</th>${mons.map((m, i) => `<th class="mth${AS.month === i ? ' on' : ''}" data-asm="${i}" title="押すと、この月に計画・実績がある案件だけ（もう一度で全部）">${m}月</th>`).join('')}<th title="年度に関係ない累計">合計</th>${sh2('diff', '受注との差', '見込み（今日までの実績＋明日からの計画）− 受注')}<th>${fy}年度</th><th>${fy + 1}年度以降</th></tr></thead><tbody>`;
   const sTot = SL ? `<tr class="tot"><td><span class="kb kbS">売上</span></td><td class="n">${n0(T.s.prev)}</td>${T.s.m.map((x, i) => `<td class="n">${fmt(x)}${T.s.ma[i] ? `<small>${man(T.s.ma[i])}</small>` : ''}</td>`).join('')}<td class="n"><b>${fmt(T.s.tot)}</b><small>${man(T.s.amt)}</small></td><td class="n"><b>${fmt(sum(T.s.m))}</b><small>${man(sum(T.s.ma))}</small></td><td class="n">${n0(T.s.next)}</td></tr>` : '';
   /* 合計の行は見出しと一緒に上に固定（下に動かしても見える） */
-  h = h.replace(/<\/tr><\/thead><tbody>$/, '</tr>' + tr('販売計画', T.v, true) + tr('工場の計画', T.p, false) + tr('実績', T.a, false) + sTot + '</thead><tbody>') + body + '</tbody></table>';
+  h = h.replace(/<\/tr><\/thead><tbody>$/, '</tr>' + tr('販売計画', T.v, true) + tr('工場計画', T.p, false) + tr('実績', T.a, false) + sTot + '</thead><tbody>') + body + '</tbody></table>';
   /* 中長期にあって案件マスタにない案件 */
   if (LP) {
     const mk = masterKeys(), miss = Object.keys(LP.by).filter(k => !mk.has(k)).map(k => LP.by[k]);
@@ -1170,5 +1214,5 @@ function renderAnkenSum() {
   box.innerHTML = h;
   /* 見出しと合計の行を上に固定（行ごとに高さを測って重ねる） */
   stickyHeads(box);
-  $('tbInfo').innerHTML = (S.sales ? '<b>売上</b>＝SMILE の売上明細（参考）。売上が受注数まで立っている案件は「売上済み（生産終了）」。「売上」の札でひも付けを直せる。<br>' : '<button class="btn ghost" id="salesBtn">💴 売上（SMILE）も出す</button> <span class="sub">売上が受注数まで立っている案件を生産終了にします（読むのに少し時間がかかります）</span><br>') + '完組の台数。<b>販売計画</b>＝上の「販売計画の割り当て」で入れた台数、<b>工場の計画・実績</b>＝管理表の完組。<span style="color:#c0392b">赤</span>＝販売計画に足りない月、<i>斜体</i>＝中長期で補った実績。';
+  $('tbInfo').innerHTML = (S.sales ? '<b>売上</b>＝SMILE の売上明細（参考）。売上が受注数まで立っている案件は「売上済み（生産終了）」。「売上」の札でひも付けを直せる。<br>' : '<button class="btn ghost" id="salesBtn">💴 売上（SMILE）も出す</button> <span class="sub">売上が受注数まで立っている案件を生産終了にします（読むのに少し時間がかかります）</span><br>') + '完組の台数。<b>販売計画</b>＝「販売計画」で入れた台数、<b>工場計画・実績</b>＝管理表の完組。<span style="color:#c0392b">赤</span>＝販売計画に足りない月、<i>斜体</i>＝中長期で補った実績。';
 }
