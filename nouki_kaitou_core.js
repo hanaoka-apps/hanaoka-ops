@@ -306,7 +306,7 @@
     var iso = kanri.dates.map(isoDay);
     var pick = function (arr) { var o = {}; (arr || []).forEach(function (v, i) { if (v != null) o[iso[i]] = v; }); return o; };
     return {
-      kind: 'frame_kanri', version: 1, savedAt: meta && meta.savedAt || null, savedBy: meta && meta.savedBy || null,
+      kind: 'frame_kanri', version: 1, procVer: 2, savedAt: meta && meta.savedAt || null, savedBy: meta && meta.savedBy || null,
       from: iso[0], to: iso[iso.length - 1],
       rows: kanri.rows.map(function (r) { return { item: r.item, proc: r.proc, note: r.note || '', plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act) }; }),
       caps: (meta && meta.caps) || kanri.caps || {},          // 工程ごとの 1 日の能力（例 { スポット: 100 }）
@@ -324,7 +324,7 @@
     var rows = (js.rows || []).map(function (r) {
       if (items.indexOf(r.item) < 0) items.push(r.item);
       if (LIFT_MODELS[r.item] === 'lev' && r.proc === 'テーブル・入荷') r = Object.assign({}, r, { proc: 'テーブル・ロボット溶接' });   // 12/3 の名前の直し
-      var rn = PROC_RENAME[r.item] && PROC_RENAME[r.item][r.proc]; if (rn) r = Object.assign({}, r, { proc: rn });                    // 12/9 の名前の直し
+      var rn = !(js.procVer >= 2) && PROC_RENAME[r.item] && PROC_RENAME[r.item][r.proc]; if (rn) r = Object.assign({}, r, { proc: rn });   // 12/9 の名前の直し（前の形のファイルだけ）
       return { item: r.item, proc: r.proc, note: r.note || '', plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
     });
     rows = mergeShared(rows, dates.length);
@@ -341,6 +341,9 @@
       if (!spec) { out.push(r); return; }
       if (placed[r.item]) return;
       placed[r.item] = 1;
+      /* 絞りは入荷・内作を画面で切り替える（2026/12/10）。今の行の名前に合わせる */
+      var sh = rows.filter(function (x) { return x.item === r.item && isShibori(x.proc); })[0];
+      if (sh) spec = spec.map(function (pr) { return isShibori(pr) ? sh.proc : pr; });
       var mine = rows.filter(function (x) { return x.item === r.item && (spec.indexOf(x.proc) >= 0 || !empty(x)); });
       spec.forEach(function (pr) {
         if (!mine.some(function (x) { return x.proc === pr; })) mine.push({ item: r.item, proc: pr, note: '', plan: new Array(n).fill(null), rec: new Array(n).fill(null), act: new Array(n).fill(null) });
@@ -623,7 +626,7 @@
     /* 途中まで同じ部品を作る機種は、そこまでを1行にまとめる（2026/12/3 花岡専務）。
        DL と DMトレー：絞り・袖穴が同じ（スポットから分かれる）／SL と SMトレー：絞り・袖穴・裾切りが同じ（スポットから分かれる） */
     'DX・DMトレー': ['絞り(入荷)', '袖穴'],
-    'SL・SMトレー': ['絞り', '袖穴', '裾切り']
+    'SL・SMトレー': ['絞り(入荷)', '袖穴', '裾切り']
   };
   /* 並び：共通の行 → そのあとは工程ごとに機種を交互（DX→DMトレー、SL→SMトレー、DG8→DG6）。
      2026/12/3 に機種ごとにしたが、工程ごとに戻す（2026/12/4 花岡専務） */
@@ -696,7 +699,11 @@
      routeText = 品目手順マスタ.csv（品目ｺｰﾄﾞ,品目名,手順№,優先№,工程ｺｰﾄﾞ,工程名,内外区分,内外区分名 …） */
   /* 絞りは「入荷（外作）」と「内作」に分ける（2026/12/9 花岡専務）。前の名前で保存した行は、読み込むときに付け替える（次に保存すると新しい名前になる）
      DG：フレーム絞り → 絞り(入荷)／DA：絞り(入荷) → 絞り(内作)／SA：絞り → 絞り(内作) */
-  var PROC_RENAME = { DG: { 'フレーム絞り': '絞り(入荷)' }, DA: { '絞り(入荷)': '絞り(内作)' }, SA: { '絞り': '絞り(内作)' } };
+  var PROC_RENAME = { DG: { 'フレーム絞り': '絞り(入荷)' }, DA: { '絞り(入荷)': '絞り(内作)' }, SA: { '絞り': '絞り(内作)' },
+                      'SL・SMトレー': { '絞り': '絞り(入荷)' }, SL: { '絞り': '絞り(入荷)' }, 'SMトレー': { '絞り': '絞り(入荷)' } };   // トレーは外作（12/9）
+  var SHIBORI = ['絞り(入荷)', '絞り(内作)'];
+  function isShibori(p) { return SHIBORI.indexOf(p) >= 0; }
+  function otherShibori(p) { return p === SHIBORI[0] ? SHIBORI[1] : SHIBORI[0]; }
   var PROC_WORD = { '全周ゴム': /全周ゴム/, '鍍金出し': /メッキ|鍍金/, '鍍金戻り': /メッキ|鍍金/, 'スポット': /スポット/,
                     '袖穴': /フレーム袖[孔穴]/, '絞り': /フレーム(プレス|絞り)/, '絞り(入荷)': /フレーム(プレス|絞り)/, '絞り(内作)': /フレーム(プレス|絞り)/, 'フレーム絞り': /フレーム(プレス|絞り)/,
                     '梁絞り': /ハリ(プレス|絞り)/, '梁袖穴': /ハリ袖[孔穴]/, '裾切り': /裾切/ };
@@ -717,7 +724,7 @@
     DX: { 'スポット': '21062001002', '鍍金出し': '21062001002', '鍍金戻り': '21062001001', '全周ゴム': '21062001000' },
     'DMトレー': { 'スポット': '21062002002', '鍍金出し': '21062002002', '鍍金戻り': '21062002001', '全周ゴム': '21062002000' },
     SA: { '絞り(内作)': '21124001002-A', '絞り': '21124001002-A', '袖穴': '21124001002', 'スポット': '21124001001', '全周ゴム': '21124001000' },
-    'SL・SMトレー': { '絞り': '21124401001-A', '袖穴': '21124401001', '裾切り': '21125001000-1' },
+    'SL・SMトレー': { '絞り(入荷)': '21124401001-A', '絞り': '21124401001-A', '袖穴': '21124401001', '裾切り': '21125001000-1' },
     SL: { 'スポット': '21125001000' },
     'SMトレー': { 'スポット': '21114502000' }
   };
@@ -784,6 +791,10 @@
   /* 計画表の品目名（DX など）と工程名から { code, item, no, proc, io } を返す。無ければ null */
   function procInfoOf(info, item, proc) {
     if (!info) return null;
+    if (isShibori(proc)) { var a = procInfoOf1(info, item, proc); return a || procInfoOf1(info, item, otherShibori(proc)); }   // 絞りは入荷・内作どちらでも同じ品目
+    return procInfoOf1(info, item, proc);
+  }
+  function procInfoOf1(info, item, proc) {
     if (info._map && info._map[item] && info._map[item][proc]) return info._map[item][proc];
     var fn = PROC_ITEM_OF[item] || item; Object.keys(FRAME_ITEM_OF).forEach(function (k) { if (FRAME_ITEM_OF[k] === item) fn = k; });
     return (info[fn] && info[fn][proc]) || null;
@@ -1160,5 +1171,5 @@
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
            kanriCalc: kanriCalc, actState: actState, holidaysFromEvents: holidaysFromEvents, parsePlanCell: parsePlanCell, planText: planText, kanriToJson: kanriToJson, kanriFromJson: kanriFromJson,
            parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
-           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, isPrep: isPrep, isToku: isToku, useDays: useDays, TOKU_DAYS: TOKU_DAYS, PREP_BIZ: PREP_BIZ, PREP_DAYS: PREP_DAYS, LIFT_MODELS: LIFT_MODELS, factoryOf: factoryOf, FRAME_ITEM_OF: FRAME_ITEM_OF, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf, PROC_MAP: PROC_MAP };
+           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, isShibori: isShibori, otherShibori: otherShibori, isPrep: isPrep, isToku: isToku, useDays: useDays, TOKU_DAYS: TOKU_DAYS, PREP_BIZ: PREP_BIZ, PREP_DAYS: PREP_DAYS, LIFT_MODELS: LIFT_MODELS, factoryOf: factoryOf, FRAME_ITEM_OF: FRAME_ITEM_OF, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf, PROC_MAP: PROC_MAP };
 });

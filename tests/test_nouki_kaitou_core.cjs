@@ -324,7 +324,7 @@ console.log('ok2');
   const K = C.kanriFromJson(js), by = it => K.rows.filter(r => r.item === it).map(r => r.proc).join('>');
   assert.equal(by('SL'), 'スポット');
   assert.equal(by('SMトレー'), 'スポット');
-  assert.equal(by('SL・SMトレー'), '絞り>袖穴>裾切り');
+  assert.equal(by('SL・SMトレー'), '絞り(入荷)>袖穴>裾切り');
   assert.equal(K.rows.find(r => r.item === 'SL・SMトレー' && r.proc === '裾切り').plan[1], 5);   // SL の裾切りの計画はまとめた行へ
   assert.ok(K.rows.findIndex(r => r.item === 'SL・SMトレー') < K.rows.findIndex(r => r.item === 'SL'));
   assert.equal(by('DMトレー'), '全周ゴム');
