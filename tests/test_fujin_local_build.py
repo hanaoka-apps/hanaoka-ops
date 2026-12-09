@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -137,6 +137,18 @@ class CheckTests(unittest.TestCase):
         self.assertNotIn("value_analysis.json", names)
         watch = load("watch_shared_masters")
         self.assertEqual(watch.NOT_WATCHED, LOCAL.NOT_WATCHED)
+
+
+class JobDefinitionTests(unittest.TestCase):
+    def test_rpa_jobs_define_fujin_build(self):
+        defs = json.loads((ROOT / "scripts" / "rpa_jobs.json").read_text(encoding="utf-8"))
+        self.assertEqual(defs["jobs"]["fujin_build"]["after"], "fujin_build")
+        self.assertEqual(defs["jobs"]["sales_master"]["followUp"], "fujin_build")
+        self.assertEqual(defs["jobs"]["fujin_source"]["followUp"], "fujin_build")
+        times = sorted(s["time"] for s in defs["schedules"] if s["job"] == "fujin_build")
+        self.assertEqual(times, ["03:30", "16:30"])
+        for key in ("from", "to"):
+            datetime.strptime(defs["fujinWatch"][key], "%H:%M")
 
 
 if __name__ == "__main__":

@@ -45,6 +45,7 @@
 | 夜間の出力の確認 | `scripts/check_nightly_outputs.py` | 後処理 `check_nightly_outputs`（ジョブ `nightly_check`、毎日 0:40）。SMILE の業務予定が 0:00 に出すはずの CSV（得意先マスタ・仕入先マスタ・受注明細出力・出荷明細出力・納品先マスタ）が今日の分かを更新時刻で確かめ、古ければ `ALERT_TEAMS_WEBHOOK_URL`（Teams「自動処理アラート」）へ知らせる。中身は読まない。ログは `%USERPROFILE%\nightly_check.log` |
 | 定時の再作成 | `scripts/rpa_jobs.json` の `schedules` | 常駐スクリプトが毎日 **1:00** に `facts_only` を自分で依頼する（SMILEの業務予定「マスタ出力」が毎日 **0:00** に出力したCSVから作り直す）。PCが止まっていて時刻を過ぎても、その日のうちに起動すれば依頼する。依頼済みの記録は `%LOCALAPPDATA%\hanaoka-rpa\schedule_state.json` |
 | （GitHub Actions） | 2026-11-20 に削除 | 以前は `.github/workflows/regenerate-facts.yml`（手動の非常用）があった。この専用機の定時の再作成で足り、2026-10 から使われていなかったため消した。急ぎで作り直すときは、HUB の「更新をリクエスト」か `facts_only` の依頼で行う |
+| FUJIN 日次ビルド（データ作り） | `scripts/fujin_local_build.py` → `scripts/build_fujin_data.py` | ジョブ `fujin_build`（後処理 `fujin_build`）。2026-12 に GitHub Actions から移した。この複製の origin/main を作業フォルダ `%LOCALAPPDATA%\hanaoka-rpa\fujin_build\src` に書き出し、同期フォルダの CSV から FUJIN の JSON（item_history・yama_data・value_analysis・plan_ledger・seiban_* など）を作って同期フォルダへ置く（約3分）。シークレット・GitHub のトークンは使わない。依頼されるのは①定時 03:30・16:30 ②`sales_master`・`fujin_source` のあと（`followUp`）③入力の差し替え（`fujinWatch`。6:00〜22:00 に15分ごとに確かめ、前回から60分たっていれば）。記録は同じフォルダの `state.json`・`logs\`（14日）。失敗は `ALERT_TEAMS_WEBHOOK_URL` へ知らせる。画面（HTML）の公開は今までどおり Actions（下の「FUJIN 日次ビルドの切り替え」） |
 | 旧方式の合図ファイル | `SharedMasters/_regenerate_request.json` | 移行用。置かれたら常駐スクリプトが `sales_master` の依頼として受け付け、ジョブ完了後に消す |
 
 ## ジョブを追加する
@@ -105,7 +106,7 @@
 ### 1. 準備
 - [ ] M365アカウントでOneDriveにサインインし、`SharedMasters` を同期する
 - [ ] 同期先パスが `rpa_queue_worker.ps1` 先頭の `$SharedMastersPath` と一致するか確認（違えば**スクリプト側を書き換える**）
-- [ ] Python 3.11 目安 + `pip install requests`
+- [ ] Python 3.11 目安 + `pip install requests openpyxl tzdata`（openpyxl・tzdata は FUJIN 日次ビルドに要る。Windows の Python は tzdata が無いと日本時間を扱えない）
 - [ ] Power Automate Desktop が使えること、SMILEにこのPCからログインできること
 - [ ] Git（`winget install Git.Git`）でこのリポジトリをクローンする。OneDrive上に置く場合は、そのフォルダを「このデバイス上に常に保持する」にする
 
@@ -121,7 +122,7 @@
   - → `得意先マスタ.csv`（UTF-8・カンマ・タイトル有り）と `TOVAS得意先別請求明細書情報.csv`
   - `得意先マスタ.csv` はSMILE標準の定時処理「マスタ出力(毎日1時)」でも毎日1:05に出力されている（同じファイルを上書き）
 - `fujin_source` のフロー `Smile_生産仕入明細出力`（HUB「生産・仕入」の「🔄 更新をリクエスト」用）は、`Smile_日報用マスタ出力` の複製で、`受入明細出力.csv` と `製造実績明細出力.csv` を出す画面名にしたもの
-  - 出力したCSVは、FUJIN の日次ビルド（GitHub Actions）が次に動いたときに反映される。ビルドを起動する後処理（`after`）は無い（専用機にGitHubのトークンを置かないため）
+  - 出力したあと、続けて FUJIN の日次ビルド（`fujin_build`）を依頼する（`followUp`）
   - 詳細：`連絡_fujin_source_フロー作成.md`
 - CSVの列構成は `scripts/regenerate_facts.py` が前提にしているので、**列名・順序を変えない**
 - ほかのCSV（`daily_reports.csv`、`web_tracking_*` など）はSMILE出力ではないので触らない
@@ -147,6 +148,24 @@
 - [ ] `regenerate_facts.py` が成功し、`dashboard_facts.json` が更新される
 - [ ] 画面に「✅ 再集計が完了し、最新データを表示しています（データ更新: …）」と出る
 - [ ] 失敗時は `_rpa_queue/failed/` に移り、画面とログにエラーが出る
+
+## FUJIN 日次ビルドの切り替え（専用機 ⇔ GitHub Actions）
+
+ふだんは、FUJIN のデータ作りをこの専用機がする（`fujin_build`）。GitHub Actions の「FUJIN 日次ビルド」は、画面（HTML）を変えたときに公開するだけ。
+どちらでデータを作るかは、GitHub のリポジトリの変数 **`FUJIN_DATA_BUILD`** で決める。
+
+| 変数 | データ作り | Actions の動き |
+|---|---|---|
+| `rpa`（ふだん） | この専用機 | push のときに画面を公開するだけ。定時・差し替え検知は動かない。データを SharePoint に置かない |
+| 無い（予備） | GitHub Actions | 今までどおり。毎日 03:30・16:30 と差し替え検知でデータも作り、SharePoint に置く |
+
+- 変数の場所：GitHub の hanaoka-ops →「Settings」→「Secrets and variables」→「Actions」→「Variables」タブ
+- **専用機が壊れた・長く止まるとき**：変数 `FUJIN_DATA_BUILD` を消す（福田さん）。次の 03:30／16:30 か差し替え検知から Actions が作る。すぐ作りたいときは「Actions」→「FUJIN 日次ビルド」→「Run workflow」
+- **専用機が戻ったら**：変数を `rpa` に戻す。専用機は止まっている間も入力の差し替えを見ているので、戻せば次の確かめで作り直す
+- 専用機が止まっている間に変数を戻し忘れても、専用機と Actions が同じファイルを作るだけ（中身は同じ）。ただ OneDrive が「衝突したファイル」を作ることがあるので、どちらか一方にする
+- 手動の実行（Run workflow）は、変数が `rpa` でもデータを SharePoint に置く（月次確定値の反映・確定月の指定に使う）。専用機がビルドしていないとき（毎時の 0〜10分ごろを避ける）に押す。置いた value_analysis.json は、次の専用機のビルドがそのまま引き継ぐ
+- 工場別売上の確定配賦（Actions の Secret `VALUE_ANALYSIS_CONFIRMED_SALES_B64`）は専用機には無い。確定した月は value_analysis.json の中で固定されている（日次の売上で上書きされない）ので、ふだんは要らない。新しい月の確定配賦を足したときは、手動の実行を1回する。専用機でも毎回使いたいときは、同じ中身を `%LOCALAPPDATA%\hanaoka-rpa\fujin_build\protected\confirmed_sales.b64` に置く（同期しないフォルダ）
+- 試しに動かすとき：`python scripts/fujin_local_build.py --repo <この複製> --shared <SharedMasters> --work <試し用のフォルダ> --dry-run`（同期フォルダには置かず、作業フォルダの `dry_run_out` に出す）
 
 ## 作業ルール（このリポジトリ共通）
 - 変更は**必ず最新のmainから新しいブランチを切って**行い、pushしてPRにする。**mainへ直接マージしない**
