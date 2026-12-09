@@ -843,7 +843,7 @@
       var caps = items.map(function (it) { return it.a.order != null ? +it.a.order : Infinity; });
       var aP = alloc(caps, 0, k.P), aA = alloc(caps, k.before, k.A), aV = alloc(caps, k.before, k.V);
       items.forEach(function (it, i) {
-        var a = it.a, g = { co: a.co, model: a.model, spec: a.spec, no: a.no || '', order: a.order != null ? a.order : k.rowOrder, before: aA.b[i], prevFy: aV.b[i], months: z12(), nextFy: 0, total: 0, finish: null, hope: it.hope || null,
+        var a = it.a, g = { co: a.co, model: a.model, spec: a.spec, no: a.no || '', mIdx: it.idx, hopeTxt: a.hopeTxt || '', order: a.order != null ? a.order : k.rowOrder, before: aA.b[i], prevFy: aV.b[i], months: z12(), nextFy: 0, total: 0, finish: null, hope: it.hope || null,
           mPlan: z12(), mAct: z12(), prevPlan: 0, nextPlan: 0, prevAct: aA.b[i], nextAct: 0, actTotal: aA.b[i],
           target: a.target && Object.keys(a.target).length ? a.target : (items.length === 1 ? k.rowTarget : null), nRows: k.nRows, nEnded: k.nEnded, split: items.length > 1 };
         var cum = aV.b[i];
