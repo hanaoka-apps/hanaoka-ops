@@ -141,6 +141,14 @@
           <button class="btn" data-kintai="工場">鴻巣工場を取得</button>
         </div>
         <div id="kintaiMsg" class="note" style="margin-top:4px;"></div>
+        <!-- 勤怠の取り直し：WEB・FAX専用機に勤怠システムからの出力し直しを頼む（いつのデータかは全員に、ボタンは総務部の2名だけに出す） -->
+        <div id="refetchBox" class="hide" style="margin-top:2px;">
+          <div class="row" style="justify-content:center;gap:8px;">
+            <span id="refetchDataAt" class="note" style="margin:0;"></span>
+            <button class="btn ghost hide" id="refetchBtn">🔄 勤怠を取り直す</button>
+          </div>
+          <div id="refetchMsg" class="note" style="margin:2px 0 0;"></div>
+        </div>
       </div>
       <p class="note" style="margin:0 0 8px;">手元の勤怠CSV（本社事業場・鴻巣工場のどちらでも。事業場は自動で判定します）をここにドラッグ、または <button class="btn ghost" id="pickBtn">ファイルを選ぶ</button></p>
       <div style="margin:10px auto 10px;max-width:760px;text-align:left;font-size:13px;line-height:1.8;background:color-mix(in srgb, var(--accent) 7%, var(--panel));border:1px solid var(--border);border-radius:8px;padding:10px 14px;">
@@ -306,6 +314,7 @@
 
 <script src="payroll_graph.js?v=20261004"></script>
 <script src="payroll_overtime_core.js?v=2026092902"></script>
+<script src="rpa_queue.js?v=5"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -599,6 +608,164 @@ async function fetchKintai(site) {
 }
 document.querySelectorAll('[data-kintai]').forEach(b => b.onclick = () => fetchKintai(b.dataset.kintai));
 $('kintaiYm').onchange = renderKintaiInfo;
+
+// ---------------- 勤怠の取り直し（WEB・FAX専用機に頼む） ----------------
+// SharedMasters の _webfax_queue/pending/ に依頼ファイルを置くと、WEB・FAX専用機が5分おきに見て、
+// 勤怠システムから本社・工場の前月度・当月度を出力し直し、上の「勤怠」フォルダに置く（仕事の名前は kintai）。
+// 専用機は「押した時刻より新しいデータがほしい」と受け取り、直前の取得に含めたり、間隔があくまで待たせたりする。
+// 断るのは、1日の上限・失敗が続いて止めているとき・名簿にない人だけ（専用機も自分の名簿で確かめる）。
+// 画面は依頼を置き、依頼の状態と heartbeat.json の「いつのデータか」を出すだけ。勤怠のデータそのものは読まない。
+// 依頼中の記録（依頼ファイル名と時刻だけ）は localStorage に残し、開き直しても続きを確認できるようにする。
+const REFETCH_USERS = [   // ボタンを出す人（総務部の2名と福田さん）。専用機の名簿と福田さんがそろえる
+  'm.usui@hanaokacorp.onmicrosoft.com',
+  'm.abe@hanaokacorp.onmicrosoft.com',
+  't.fukuda@hanaokacorp.onmicrosoft.com',
+];
+const REFETCH_JOB = 'kintai';
+const REFETCH_BTN_LABEL = '🔄 勤怠を取り直す';
+const REFETCH_PENDING_KEY = 'kintaiRefetchPending';
+const REFETCH_TIMEOUT_MS = 2 * 60 * 60 * 1000;   // 待たせる時間も見込んで2時間
+const MASTERS_DRIVE_ID = 'b!JT-BVyiLrECv-h59BtVoApKOQutjbKlGoUT2oig6LyO5ej8pUQ4QQIYH904CzeZ8';  // SharedMasters（HUB の SP.mastersDriveId と同じ）
+let _refetchStop = null, _refetchHb = null, _refetchHbTimer = null;
+
+function canRefetch() {
+  const email = String((_account && _account.username) || '').toLowerCase();
+  return REFETCH_USERS.some(e => e.toLowerCase() === email);
+}
+function initRefetchQueue() {
+  RpaQueue.init({ getToken: payrollGetToken, driveId: MASTERS_DRIVE_ID, root: '_webfax_queue', workerName: 'WEB・FAX専用機' });
+}
+const hhmm = s => { const t = new Date(s); return isNaN(t) ? '' : t.getHours() + ':' + pad2(t.getMinutes()); };
+/** 「今日 7:30」「昨日 17:30」「12/7 7:30」 */
+function dayTime(s) {
+  const t = new Date(s);
+  if (isNaN(t)) return '';
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const d = new Date(t); d.setHours(0, 0, 0, 0);
+  const diff = Math.round((d0 - d) / 86400000);
+  return (diff === 0 ? '今日' : diff === 1 ? '昨日' : (t.getMonth() + 1) + '/' + t.getDate()) + ' ' + hhmm(s);
+}
+function refetchJob() { return (_refetchHb && _refetchHb.jobs && _refetchHb.jobs[REFETCH_JOB]) || null; }
+function setRefetchMsg(html) { $('refetchMsg').innerHTML = html || ''; }
+
+/** heartbeat.json を読み直して「いつのデータか」とボタンの状態を出す */
+async function loadRefetchHeartbeat() {
+  initRefetchQueue();
+  const h = await RpaQueue.health();
+  if (h) _refetchHb = h;
+  renderRefetch();
+}
+function renderRefetch() {
+  const box = $('refetchBox'), btn = $('refetchBtn');
+  const j = refetchJob(), h = _refetchHb;
+  if (!j && !canRefetch()) { box.classList.add('hide'); return; }   // 専用機の情報が読めない人には何も出さない
+  box.classList.remove('hide');
+  let info = j && j.dataAt ? `勤怠のデータ：${esc(dayTime(j.dataAt))} 取得` : '勤怠のデータ：取得の記録なし';
+  if (j && j.running) info += '（今、取得中）';
+  else if (j && j.lastOk === false && j.lastRunAt) info += `　<span class="err">前回の取得（${esc(dayTime(j.lastRunAt))}）は失敗しました</span>`;
+  if (h && h.ok === false) info += '　<span class="err">⚠️ WEB・FAX専用機が応答していません</span>';
+  $('refetchDataAt').innerHTML = info;
+
+  btn.classList.toggle('hide', !canRefetch());
+  if (!canRefetch()) return;
+  if (_refetchStop) { btn.disabled = true; btn.textContent = '⏳ 取り直し中…'; return; }   // 自分の依頼の結果が出るまで押せない
+  btn.textContent = REFETCH_BTN_LABEL;
+  btn.disabled = false;
+  btn.title = '';
+  if (j && j.blocked) {
+    btn.disabled = true;
+    setRefetchMsg('<span class="err">取得が続けて失敗しています。福田さんに連絡してください。</span>');
+  } else if (j && Number(j.manualLeftToday) === 0) {
+    btn.disabled = true;
+    setRefetchMsg('今日の手動の取り直しは上限に達しました。');
+  } else if (!$('refetchMsg').dataset.keep) {
+    setRefetchMsg('');
+  }
+  if (j && j.manualLeftToday != null && !btn.disabled) btn.title = `今日はあと${j.manualLeftToday}回取り直せます`;
+}
+
+async function requestRefetch() {
+  const btn = $('refetchBtn');
+  const j = refetchJob();
+  const wait = j && j.nextManualAt && Date.parse(j.nextManualAt) > Date.now() ? hhmm(j.nextManualAt) : '';
+  if (!confirm('勤怠システムから、本社・工場の勤怠（前月度・当月度）を取り直します。' +
+    (wait ? `\n前回の取得から間もないため、${wait} ごろに取ります。` : '\n取得には数分かかります。') + '\nよろしいですか？')) return;
+  const requestedAt = new Date().toISOString();
+  let req;
+  try {
+    btn.disabled = true; btn.textContent = '送信中…';
+    initRefetchQueue();
+    req = await RpaQueue.request(REFETCH_JOB, { app: '時間外労働の定期確認', requestedBy: (_account && _account.username) || '' });
+  } catch (e) {
+    console.error('[勤怠の取り直し] 依頼に失敗', e);
+    setRefetchMsg('<span class="err">依頼を置けませんでした（' + esc(e.message) + '）。時間をおいてもう一度押してください。</span>');
+    btn.disabled = false; btn.textContent = REFETCH_BTN_LABEL;
+    return;
+  }
+  if (typeof UsageLog !== 'undefined') UsageLog.log('勤怠の取り直し');
+  startRefetchWatch({ name: req.name, requestedAt, wait });
+}
+
+function startRefetchWatch(p) {
+  if (_refetchStop) _refetchStop();
+  try { localStorage.setItem(REFETCH_PENDING_KEY, JSON.stringify(p)); } catch (_) {}
+  $('refetchMsg').dataset.keep = '1';
+  initRefetchQueue();
+  _refetchStop = () => {};   // watch が返るまでの間もボタンを押せないように
+  renderRefetch();
+  const stop = RpaQueue.watch(p.name, s => {
+    const warn = RpaQueue.workerWarning(s);
+    if (s.state === 'pending') {
+      let t;
+      if (s.scheduledAt) t = `${esc(hhmm(s.scheduledAt))} ごろに取ります。`;
+      else if (p.wait) t = `受付待ち（専用機は5分おきに見ます）。前回の取得から間もないため、${esc(p.wait)} ごろに取ります。`;
+      else t = '受付待ち（専用機は5分おきに見ます）。';
+      if (s.note) t += '　' + esc(s.note);
+      setRefetchMsg(t + (warn ? '<br><span class="err">' + esc(warn) + '</span>' : ''));
+    } else if (s.state === 'running' || s.state === 'unknown') {
+      setRefetchMsg('取得中です（勤怠は数分かかります）。' + (warn ? '<br><span class="err">' + esc(warn) + '</span>' : ''));
+    } else if (s.state === 'done') {
+      finishRefetch('<span class="ok">✅ 完了しました。総務部のフォルダのファイルが新しくなりました。</span>' + (s.note ? '　' + esc(s.note) : ''), true);
+    } else if (s.state === 'failed') {
+      finishRefetch('<span class="err">失敗：' + esc(s.error || '原因が分かりません') + '</span>');
+    } else {
+      finishRefetch('<span class="err">2時間たっても終わりません。WEB・FAX専用機が動いているか、福田さんに確認してください。</span>');
+    }
+  }, { timeoutMs: Math.max(60 * 1000, REFETCH_TIMEOUT_MS - (Date.now() - Date.parse(p.requestedAt))) });
+  _refetchStop = stop;
+}
+
+async function finishRefetch(html, done) {
+  if (_refetchStop) _refetchStop();
+  _refetchStop = null;
+  try { localStorage.removeItem(REFETCH_PENDING_KEY); } catch (_) {}
+  delete $('refetchMsg').dataset.keep;
+  await loadRefetchHeartbeat().catch(() => {});
+  setRefetchMsg(html);
+  $('refetchMsg').dataset.keep = '1';   // 結果の文言は、次に押すまで残す
+  renderRefetch();
+  if (done) {
+    // 新しくなったファイルの更新時刻を出し直す（選んでいる月はそのまま）
+    try { _kintaiFiles = await listKintai(); renderKintaiInfo(); } catch (_) {}
+  }
+}
+
+/** ページを開き直したときに、結果待ちの依頼があれば確認を続ける */
+function resumeRefetchWatch() {
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem(REFETCH_PENDING_KEY) || 'null'); } catch (_) {}
+  if (!p || !p.name || !p.requestedAt) return;
+  if (!(Date.now() - Date.parse(p.requestedAt) < REFETCH_TIMEOUT_MS)) { try { localStorage.removeItem(REFETCH_PENDING_KEY); } catch (_) {} return; }
+  startRefetchWatch(p);
+}
+
+async function initRefetch() {
+  $('refetchBtn').onclick = () => { delete $('refetchMsg').dataset.keep; requestRefetch(); };
+  try { await loadRefetchHeartbeat(); } catch (e) { console.warn('[勤怠の取り直し] 専用機の状態を読めません', e); }
+  if (canRefetch()) resumeRefetchWatch();
+  // 専用機は5分おきに heartbeat を書く。開いたままでも「いつのデータか」が古くならないように読み直す
+  if (!_refetchHbTimer) _refetchHbTimer = setInterval(() => { loadRefetchHeartbeat().catch(() => {}); }, 5 * 60 * 1000);
+}
 
 // ---------------- CSV読み込み・計算 ----------------
 function decode(buf) {
@@ -1306,6 +1473,7 @@ async function enter() {
   S.isPayroll = await payrollHasAccess();
   document.querySelectorAll('.payroll-only').forEach(el => el.classList.toggle('hide', !S.isPayroll));
   initKintai();
+  initRefetch();
   try { await loadMaster(); } catch (e) { $('masterWarn').classList.remove('hide'); $('masterWarn').textContent = 'マスタの読み込みに失敗しました（総務のサイトへのアクセス権を確認してください）：' + e.message; S.master = mergeMaster(null); renderMasterForm(); }
   try {
     const b = await loadBasis();
