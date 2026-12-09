@@ -312,6 +312,7 @@
       caps: (meta && meta.caps) || kanri.caps || {},          // 工程ごとの 1 日の能力（例 { スポット: 100 }）
       counts: (meta && meta.counts) || kanri.counts || {},    // 工場が夜に数えた実棚（例 { DA: { '2026-12-02': 90 } }）
       countCalc: (meta && meta.countCalc) || kanri.countCalc || {},   // 実棚を入れたときの計算上の在庫（あとから違いを見るため）
+      v27: (meta && meta.v27) || kanri.v27 || {},             // 新品（V27）を作り始める日（最初の工程）。例 { DA: '2027-01-12' }
       log: (meta && meta.log) || []
     };
   }
@@ -330,7 +331,7 @@
     rows = mergeShared(rows, dates.length);
     Object.keys(SHARED).forEach(function (sh) { if (items.indexOf(sh) < 0 && rows.some(function (r) { return r.item === sh; })) items.push(sh); });
     rows = interleaveShared(alignProcs(rows, dates.length));
-    return { dates: dates, rows: rows, items: items, caps: js.caps || {}, counts: js.counts || {}, countCalc: js.countCalc || {} };
+    return { dates: dates, rows: rows, items: items, caps: js.caps || {}, counts: js.counts || {}, countCalc: js.countCalc || {}, v27: js.v27 || {} };
   }
   /* PROCS_OF の機種：入力が1つもない余分な工程の行は外し、足りない工程の行は空で足して、FUJINの並びにする。入力のある余分な行は残す（消さない） */
   function alignProcs(rows, n) {
@@ -367,6 +368,100 @@
   }
 
   /* ---------- フレームの計算（Excel の値をそのまま使う） ---------- */
+  /* 流れのチェック（ロット）。2026/12/10 花岡専務：フレームはロット（例 DA 850枚・900枚）で 絞り→袖穴→スポット→鍍金出し→鍍金戻り→全周ゴム と流れる。
+     途中で 900 が 800 や 950 になったらミスなので、すぐ分かるようにする。
+     input: { dates, hol, today, rows: [{ item, proc, q:[日ごとの数（過ぎた日は実績、今日から先は実績があれば実績・無ければ計画）] }] }
+     ・ロット＝最初の工程の数を、3出勤日以上あいたところで区切ったもの
+     ・後の工程は、先に来たロットから順に数を当てる（ロットが混ざっても数えられる）
+     ・前の工程に1つも数が無い日までの数は「前の分」（表より前のロットの残り）
+     ・前の工程から来た数より多く作っている日があれば知らせる（over）。ロットの合計より多い分は extra */
+  function flowChain(dates, hol, stages, T) {
+    var N = dates.length, GAP = 3;
+    var s0 = stages[0], lots = [], cur = null, zeros = 0;
+    for (var i = 0; i < N; i++) {
+      var v = s0.q[i] || 0;
+      if (v > 0) {
+        if (!cur || zeros >= GAP) { cur = { from: i, to: i, size: 0 }; lots.push(cur); }
+        cur.to = i; cur.size += v; zeros = 0;
+      } else if (cur && !isOff(hol, dates[i])) zeros++;
+    }
+    var out = [{ proc: s0.proc, item: s0.item, pre: 0, alloc: lots.map(function (l) { return l.size; }), extra: 0, total: lots.reduce(function (a, l) { return a + l.size; }, 0), over: null }];
+    var q0 = s0.q, carryS = 0;                           // 絞り（最初の工程）からの持ち越しの合計
+    for (var k = 1; k < stages.length; k++) {
+      var up = stages[k - 1].q, me = stages[k].q, started = false, pre = 0, cu = 0, cm = 0, over = null, alloc = lots.map(function () { return 0; }), extra = 0, li = 0, carry = 0, c0 = 0, overS = null;
+      for (i = 0; i < N; i++) {
+        /* 今日の時点で、前の工程より多く作っている分（表より前のロットの残りなど。実績なので正しいとみなす）は持ち越しとして認める。
+           知らせるのは今日から先の計画の食い違いだけ（過ぎた日の実績は数え直さない） */
+        if (i === T && started) { if (cm > cu) carry = cm - cu; }
+        cu += up[i] || 0; c0 += q0[i] || 0;
+        if (!started && (up[i] || 0) > 0) started = true;
+        var v2 = me[i] || 0;
+        if (!started) { pre += v2; continue; }
+        cm += v2;
+        /* 流れは最初の工程（絞り）から始まるので、絞りから来る数より多い計画は「この工程が多すぎる」（2026/12/10 花岡専務） */
+        var upS = c0 + carryS + (i >= T ? carry : 0);
+        if (i >= T && cm > upS) { if (!overS) overS = { day: i, n: cm - upS, first: i, firstN: cm - upS }; else if (cm - upS > overS.n) { overS.day = i; overS.n = cm - upS; } }
+        var upTo = cu + carry;                           // 前の工程の「前の分」も後の工程には来る。今日までの持ち越しは足す
+        if (i >= T && cm > upTo) { if (!over) over = { day: i, n: cm - upTo, first: i, firstN: cm - upTo }; else if (cm - upTo > over.n) { over.day = i; over.n = cm - upTo; } }
+        var r = v2;
+        while (r > 0 && li < lots.length) { var room = lots[li].size - alloc[li], t = Math.min(room, r); alloc[li] += t; r -= t; if (alloc[li] >= lots[li].size) li++; }
+        extra += r;
+      }
+      stages[k]._pre = pre; carryS += carry;
+      if (overS) overS.limit = c0 + carryS;             // 絞りから来る数（表の期間の合計）
+      out.push({ proc: stages[k].proc, item: stages[k].item, pre: pre, carry: carry, overS: overS, alloc: alloc, extra: extra, total: cm, over: over });
+    }
+    return { lots: lots.map(function (l) { return { from: dates[l.from], to: dates[l.to], size: l.size }; }), stages: out };
+  }
+  /* 新品（V27）の流れ：最初の工程の start 日から先に作った分を新品とし、後の工程は先に来た分から順に（旧品が先に流れる）数える。
+     数え方は flowChain と同じ（前の工程に数が無いうちに作った分・今日の持ち越しは旧品）。工程ごとに、その日に作る数のうち新品の数を返す */
+  function newSplit(stages, start, T) {
+    var N = stages[0].q.length, res = [], B = 0, q0 = stages[0].q, n0 = [];
+    for (var i = 0; i < N; i++) { var v = q0[i] || 0; if (i < start) B += v; n0.push(i >= start ? v : 0); }
+    res.push({ proc: stages[0].proc, newQ: n0, B: B });
+    for (var k = 1; k < stages.length; k++) {
+      var up = stages[k - 1].q, me = stages[k].q, started = false, pre = 0, cu = 0, cm = 0, carry = 0;
+      for (i = 0; i < N; i++) {                          // flowChain と同じ数え方で、前の分と持ち越しを出す
+        if (i === T && started) { if (cm > cu) carry = cm - cu; }
+        cu += up[i] || 0; if (!started && (up[i] || 0) > 0) started = true;
+        if (!started) pre += me[i] || 0; else cm += me[i] || 0;
+      }
+      B = pre + B + carry;                               // この工程で、ここまでが旧品（表の始めからの数）
+      var tot = 0, nq = [];
+      for (i = 0; i < N; i++) { var q = me[i] || 0, a = tot + q; nq.push(Math.max(0, a - Math.max(tot, B))); tot = a; }
+      res.push({ proc: stages[k].proc, newQ: nq, B: B });
+    }
+    return res;
+  }
+  function flowCheck(input) {
+    var dates = input.dates, hol = input.hol, rows = input.rows, groups = {}, order = [], T = input.today ? todayIndex(dates, input.today) : 0;
+    rows.forEach(function (r) {
+      if (/^梁/.test(r.proc)) return;                          // ハリ（持ち手の部品）は別の流れ
+      var g = itemGroup(r.item); if (!groups[g]) { groups[g] = []; order.push(g); } groups[g].push(r);
+    });
+    var res = [];
+    order.forEach(function (g) {
+      var rs = groups[g], items = []; rs.forEach(function (r) { if (items.indexOf(r.item) < 0) items.push(r.item); });
+      var st = function (list) { return list.map(function (r) { return { item: r.item, proc: r.proc, q: r.q, _pre: 0 }; }); };
+      var chains = [];
+      if (LIFT_MODELS[g]) {                                    // リフト・レベラー：部品ごとに流れ、最後に完組
+        var parts = {}, pk = [];
+        rs.forEach(function (r) { var m = /^(テーブル|シザー|下部フレーム)・/.exec(r.proc); if (!m) return; if (!parts[m[1]]) { parts[m[1]] = []; pk.push(m[1]); } parts[m[1]].push(r); });
+        pk.forEach(function (p) { if (parts[p].length) chains.push(Object.assign({ label: g + ' ' + p }, flowChain(dates, hol, st(parts[p]), T))); });
+      } else {
+        var parent = rs.filter(function (r) { return r.item === g; }), kids = items.filter(function (it) { return it !== g; });
+        if (parent.length && kids.length) {                    // 途中で分かれる（DG→DG8・DG6、DX・DMトレー→DX・DMトレー）
+          var firstKid = kids.map(function (it) { return rs.filter(function (r) { return r.item === it; })[0]; }).filter(Boolean);
+          var sum = { item: kids.join('＋'), proc: firstKid.length ? firstKid[0].proc : '', q: dates.map(function (_, i) { return firstKid.reduce(function (a, r) { return a + (r.q[i] || 0); }, 0); }) };
+          chains.push(Object.assign({ label: g }, flowChain(dates, hol, st(parent.concat([sum])), T)));
+          kids.forEach(function (it) { var l = rs.filter(function (r) { return r.item === it; }); if (l.length > 1) chains.push(Object.assign({ label: it }, flowChain(dates, hol, st(l), T))); });
+        } else if (rs.length > 1) chains.push(Object.assign({ label: g }, flowChain(dates, hol, st(rs), T)));
+      }
+      chains = chains.filter(function (c) { return c.lots.length || c.stages.some(function (x) { return x.over; }); });
+      if (chains.length) res.push({ group: g, chains: chains });
+    });
+    return res;
+  }
   function todayIndex(dates, today) {
     var t = day0(today).getTime();
     for (var i = 0; i < dates.length; i++) if (dates[i].getTime() >= t) return i;
@@ -1171,5 +1266,5 @@
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
            kanriCalc: kanriCalc, actState: actState, holidaysFromEvents: holidaysFromEvents, parsePlanCell: parsePlanCell, planText: planText, kanriToJson: kanriToJson, kanriFromJson: kanriFromJson,
            parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
-           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, isShibori: isShibori, otherShibori: otherShibori, isPrep: isPrep, isToku: isToku, useDays: useDays, TOKU_DAYS: TOKU_DAYS, PREP_BIZ: PREP_BIZ, PREP_DAYS: PREP_DAYS, LIFT_MODELS: LIFT_MODELS, factoryOf: factoryOf, FRAME_ITEM_OF: FRAME_ITEM_OF, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf, PROC_MAP: PROC_MAP };
+           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, flowCheck: flowCheck, newSplit: newSplit, isShibori: isShibori, otherShibori: otherShibori, isPrep: isPrep, isToku: isToku, useDays: useDays, TOKU_DAYS: TOKU_DAYS, PREP_BIZ: PREP_BIZ, PREP_DAYS: PREP_DAYS, LIFT_MODELS: LIFT_MODELS, factoryOf: factoryOf, FRAME_ITEM_OF: FRAME_ITEM_OF, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf, PROC_MAP: PROC_MAP };
 });

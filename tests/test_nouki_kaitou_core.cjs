@@ -476,3 +476,42 @@ console.log('ok-proc');
   A3.equal(sumS, 3);   // 移動2 ＋ 売上3のうち持ち分2を除いた1
   A3.equal(sumO, 2);
   console.log('ok-move'); }
+
+/* 流れのチェック（ロット）：900 が途中で 950 になったら知らせる、ロットが混ざっても数える（2026/12/10） */
+{ const C = require('../nouki_kaitou_core.js'), A = require('assert');
+  const d = []; for (let i = 0; i < 30; i++) d.push(new Date(2026, 11, 1 + i));
+  const z = () => new Array(30).fill(0);
+  const s0 = z(), s1 = z(), s2 = z();
+  s0[0] = 400; s0[1] = 450;               // ロット1 850（12/1・12/2）
+  s0[14] = 450; s0[15] = 450;             // ロット2 900（12/15・12/16）。間は3出勤日以上あく
+  s1[3] = 850; s1[16] = 950;              // 袖穴：ロット2で 50 多い
+  s2[5] = 500; s2[17] = 1000;             // スポット：ロットをまたいで作る（混ざる）
+  const r = C.flowCheck({ dates: d, hol: {}, rows: [{ item: 'DA', proc: '絞り(内作)', q: s0 }, { item: 'DA', proc: '袖穴', q: s1 }, { item: 'DA', proc: 'スポット', q: s2 }] });
+  const ch = r[0].chains[0];
+  A.deepStrictEqual(ch.lots.map(l => l.size), [850, 900]);
+  A.strictEqual(ch.stages[1].over.n, 50);                       // 袖穴が絞りより50多い
+  A.deepStrictEqual(ch.stages[2].alloc, [850, 650]);            // スポットはロット1を使い切ってからロット2へ
+  A.strictEqual(ch.stages[2].over, null);                       // スポットは袖穴より多くない
+  console.log('ok-flow'); }
+
+/* 新品（V27）の流れ：絞りの2つ目のロットから新品。後の工程は旧品から先に流れる（2026/12/10） */
+{ const C = require('../nouki_kaitou_core.js'), A = require('assert');
+  const z = () => new Array(10).fill(0), s0 = z(), s1 = z();
+  s0[0] = 100; s0[5] = 100;               // 絞り：12/1 旧 100、12/6 から新品 100
+  s1[2] = 60; s1[6] = 80; s1[8] = 60;      // 次の工程：60（旧）→ 80（旧40＋新40）→ 60（新）
+  const sp = C.newSplit([{ proc: '絞り(内作)', q: s0 }, { proc: '袖穴', q: s1 }], 5, 0);
+  A.deepStrictEqual(sp[0].newQ, [0, 0, 0, 0, 0, 100, 0, 0, 0, 0]);
+  A.deepStrictEqual(sp[1].newQ, [0, 0, 0, 0, 0, 0, 40, 0, 60, 0]);
+  const js = C.kanriToJson({ dates: [new Date(2026, 11, 1)], rows: [], v27: { DA: '2026-12-01' } }, {});
+  A.deepStrictEqual(C.kanriFromJson(js).v27, { DA: '2026-12-01' });
+  console.log('ok-v27'); }
+
+/* 絞りから来る数より多い工程は「多すぎる」（overS）。DA：メッキ戻りの計画が絞りの合計より多い（2026/12/10） */
+{ const C = require('../nouki_kaitou_core.js'), A = require('assert');
+  const d = []; for (let i = 0; i < 12; i++) d.push(new Date(2026, 11, 1 + i));
+  const z = () => new Array(12).fill(0), s0 = z(), s1 = z(), s2 = z();
+  s0[0] = 100; s1[2] = 100; s2[5] = 60; s2[8] = 70;     // 絞り 100・メッキ出し 100・メッキ戻り 130
+  const ch = C.flowCheck({ dates: d, hol: {}, rows: [{ item: 'DA', proc: '絞り(内作)', q: s0 }, { item: 'DA', proc: '鍍金出し', q: s1 }, { item: 'DA', proc: '鍍金戻り', q: s2 }] })[0].chains[0];
+  A.strictEqual(ch.stages[1].overS, null);
+  A.strictEqual(ch.stages[2].overS.n, 30);
+  console.log('ok-overS'); }
