@@ -476,3 +476,20 @@ console.log('ok-proc');
   A3.equal(sumS, 3);   // 移動2 ＋ 売上3のうち持ち分2を除いた1
   A3.equal(sumO, 2);
   console.log('ok-move'); }
+
+/* 流れのチェック（ロット）：900 が途中で 950 になったら知らせる、ロットが混ざっても数える（2026/12/10） */
+{ const C = require('../nouki_kaitou_core.js'), A = require('assert');
+  const d = []; for (let i = 0; i < 30; i++) d.push(new Date(2026, 11, 1 + i));
+  const z = () => new Array(30).fill(0);
+  const s0 = z(), s1 = z(), s2 = z();
+  s0[0] = 400; s0[1] = 450;               // ロット1 850（12/1・12/2）
+  s0[14] = 450; s0[15] = 450;             // ロット2 900（12/15・12/16）。間は3出勤日以上あく
+  s1[3] = 850; s1[16] = 950;              // 袖穴：ロット2で 50 多い
+  s2[5] = 500; s2[17] = 1000;             // スポット：ロットをまたいで作る（混ざる）
+  const r = C.flowCheck({ dates: d, hol: {}, rows: [{ item: 'DA', proc: '絞り(内作)', q: s0 }, { item: 'DA', proc: '袖穴', q: s1 }, { item: 'DA', proc: 'スポット', q: s2 }] });
+  const ch = r[0].chains[0];
+  A.deepStrictEqual(ch.lots.map(l => l.size), [850, 900]);
+  A.strictEqual(ch.stages[1].over.n, 50);                       // 袖穴が絞りより50多い
+  A.deepStrictEqual(ch.stages[2].alloc, [850, 650]);            // スポットはロット1を使い切ってからロット2へ
+  A.strictEqual(ch.stages[2].over, null);                       // スポットは袖穴より多くない
+  console.log('ok-flow'); }
