@@ -48,6 +48,10 @@
   .kg.fac3 .f2{min-width:150px;max-width:150px} .kg.fac3 .f3{left:226px} .kg.fac3 .f4{left:264px} .kg.fac3 .f5{left:324px} .kg.fac3 .f6{left:384px}
   .pt{display:inline-flex;align-items:center;justify-content:center;min-width:44px;border-radius:5px;padding:1px 6px;margin-right:6px;font-size:11px;font-weight:800;vertical-align:1px;letter-spacing:.02em}
   .pt svg{width:22px;height:15px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+  details.flow{display:block} details.flow summary{cursor:pointer;list-style:none;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  details.flow summary::-webkit-details-marker{display:none}
+  .fl-c{margin:8px 0 12px} table.fl td,table.fl th{text-align:right;padding:3px 8px} table.fl .l{text-align:left}
+  .fl-ok{color:#1f7a45;font-weight:700} .fl-mid{color:var(--text)} tr.fl-ng td{background:#fff1f1}
   .nk{display:inline-block;border-radius:999px;padding:0 8px;font-size:11px;font-weight:800;border:1px solid transparent;vertical-align:1px;line-height:18px}
   button.nk{cursor:pointer;font-family:inherit} button.nk:hover{filter:brightness(.95)}
   .nk-out{background:var(--surface-2,#eef1f7);color:var(--sub);border-color:var(--line,#d8dde8)} .nk-in{background:var(--navy);color:#fff}
@@ -312,7 +316,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261210a"></script>
+<script src="nouki_kaitou_core.js?v=20261210b"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -973,7 +977,7 @@ function renderPlan() {
   else {
     const fr = S.FR.frameOrder ? S.FR.frameOrder.filter(f => inFac(f) && (!S.grp || NC.frameInGroup(f, S.grp))) : [];
     const chk = S.view !== 'work' && fr.length && S.FR.autoOrders ? factoryCheckHtml(fr) : '';
-    $('planCheck').innerHTML = tab === 'plan' && chk ? salesCheckHtml(fr) + chk : '';
+    $('planCheck').innerHTML = (tab === 'plan' && chk ? salesCheckHtml(fr) + chk : '') + (tab === 'plan' && S.view !== 'work' ? flowCheckHtml() : '');
     $('planBody').innerHTML = (S.view === 'month' ? monthHtml(K) : S.view === 'load' ? loadHtml(K) : S.view === 'work' ? workHtml(K) : gridHtml(K));
     updChg(); syncRange();
   }
@@ -1240,6 +1244,37 @@ function monthHtml(K) {
   const head = `<tr><th class="l">品目</th><th class="l">工程</th><th>${t.getMonth() + 1}月着地</th>` + ms.map((m, i) => `<th class="${i % 2 ? 'band' : ''}">${m.m}月計画</th><th class="${i % 2 ? 'band' : ''}">${m.m}月実績</th>`).join('') + '</tr>';
   return `<div class="card"><div class="hd"><b>月別の計画・実績</b><span class="sub">当月着地＝今月の昨日までの実績＋今日からの計画。0 は空欄</span></div>
     <div class="scroll" style="margin-top:8px"><table class="mt"><thead>${head}</thead><tbody>${body}</tbody></table></div></div>`;
+}
+/* 流れのチェック（ロット）。最初の工程（絞りなど）を3出勤日以上あいたところでロットに区切り、後の工程へ流れているかを見る（2026/12/10 花岡専務）。
+   過ぎた日は実績、今日から先は実績があれば実績・無ければ計画。後の工程が前の工程より多い日があれば赤。選んでいる工場・品目だけ */
+function flowCheckHtml() {
+  const K = S.FR.kanri, T = NC.todayIndex(K.dates, S.today), rows = [];
+  K.rows.forEach((r, ri) => {
+    if (!inGrp(r.item)) return;
+    const { p, a } = krow(ri);
+    rows.push({ item: r.item, proc: r.proc, q: K.dates.map((_, i) => i < T ? (a[i] || 0) : (a[i] != null ? a[i] : (p[i] || 0))) });
+  });
+  const res = NC.flowCheck({ dates: K.dates, hol: S.FR.hol, rows, today: S.today });
+  const issues = [];
+  res.forEach(g => g.chains.forEach(c => c.stages.forEach(st => { if (st.over) issues.push({ c, st }); })));
+  const lab = st => st.proc;
+  const tags = issues.map(x => `<span class="tag ng" title="${esc(x.c.label)} の ${esc(lab(x.st))} が、${mdS(K.dates[x.st.over.day])} までに前の工程から来た数より ${fmt(x.st.over.n)}枚 多い。どこかの数の入れ間違いかも"><b>${esc(x.c.label)}</b> ${esc(lab(x.st))} ${mdS(K.dates[x.st.over.day])} <b>${fmt(x.st.over.n)}枚多い</b></span>`).join('');
+  const tbl = c => {
+    if (!c.lots.length) return '';
+    const last = c.stages[c.stages.length - 1], old = new Date(S.today.getFullYear(), S.today.getMonth(), S.today.getDate() - 30);
+    const show = c.lots.map((l, i) => i).filter(i => (last.alloc[i] || 0) < c.lots[i].size || c.lots[i].to >= old);   // 流れ終わった古いロットは出さない
+    c = Object.assign({}, c, { lots: show.map(i => c.lots[i]), stages: c.stages.map(st => Object.assign({}, st, { alloc: show.map(i => st.alloc[i]) })) });
+    const head = `<tr><th class="l">工程</th><th title="表より前のロットの残り（前の工程にまだ数が無いうちに作った分）">前の分</th>${c.lots.map((l, i) => `<th>ロット${i + 1}<br><small>${mdS(l.from)}〜${mdS(l.to)}・${fmt(l.size)}枚</small></th>`).join('')}<th>ロットより多い</th></tr>`;
+    const body = c.stages.map((st, k) => `<tr${st.over ? ' class="fl-ng"' : ''}><td class="l">${esc(st.item !== c.label && k ? st.item + ' ' : '')}${esc(lab(st))}${st.over ? ` <b class="neg">⚠ ${mdS(K.dates[st.over.day])} ${fmt(st.over.n)}枚多い</b>` : ''}</td><td>${st.pre ? fmt(st.pre) : ''}</td>${st.alloc.map((v, i) => {
+      const sz = c.lots[i].size, done = v >= sz;
+      return `<td class="${done ? 'fl-ok' : v ? 'fl-mid' : ''}">${v ? (done ? `✓ ${fmt(v)}` : `${fmt(v)}<small>／${fmt(sz)}</small>`) : ''}</td>`; }).join('')}<td class="${st.extra ? 'neg' : ''}">${st.extra ? '+' + fmt(st.extra) : ''}</td></tr>`).join('');
+    return `<div class="fl-c"><b>${esc(c.label)}</b><table class="mt fl">${head}${body}</table></div>`;
+  };
+  const any = res.some(g => g.chains.some(c => c.lots.length));
+  if (!any) return '';
+  return `<details class="chk flow${issues.length ? '' : ' ok'}"${issues.length ? ' open' : ''}><summary><span class="chk-h">流れのチェック（ロット）</span>${issues.length ? tags : '<span class="tag okt">✓ 前の工程より多く作っている所はありません</span>'}<span class="chk-n">押すとロットごとの流れ（どの工程まで何枚来たか）が出ます</span></summary>
+    <div class="sub" style="margin:6px 0">最初の工程を3出勤日以上あいた所でロットに区切り、後の工程は先のロットから順に数えます（ロットが混ざってもよい）。✓＝そのロットの数がそろった。過ぎた日は実績、今日から先は計画。</div>
+    ${res.map(g => g.chains.map(tbl).join('')).join('')}</details>`;
 }
 /* 確認すること：フレームごとに、今の計画のままで注残を出せるか */
 function shortInfo(frames) {
