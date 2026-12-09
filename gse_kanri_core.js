@@ -432,7 +432,7 @@
       rows: K.rows.map(function (r) {
         return { xlRow: r.xlRow, co: r.co, model: r.model, han: r.han, proc: r.proc, cls: r.cls, state: r.state,
                  order: r.order, before: r.before, spec: r.spec, inout: r.inout, staff: r.staff, memo: r.memo || '', target: r.target || null,
-                 plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act), added: r.added || undefined };
+                 plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act), added: r.added || undefined, ankenNo: r.ankenNo || undefined };
       }),
       xlAt: meta && meta.xlAt || null, edited: meta && meta.edited || {}, ate: ateToJson(K.ate),
       log: meta && meta.log || []
@@ -449,7 +449,7 @@
       return { xlRow: r.xlRow, co: r.co || '', model: r.model || '', han: r.han || '', proc: r.proc || '', cls: r.cls || '',
                state: r.state || '', order: r.order == null ? null : +r.order, before: r.before == null ? null : +r.before,
                spec: r.spec || '', inout: r.inout || '', staff: r.staff || '', memo: r.memo || '', target: r.target || null,
-               plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act), added: !!r.added };
+               plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act), added: !!r.added, ankenNo: r.ankenNo || '' };
     });
     return { dates: dates, off: iso.map(function (k) { return !!offSet[k]; }), rows: rows, offOv: js.offOv || null, rowOrd: js.rowOrd || null, salesMap: js.salesMap || null, month: js.month || null, anken: js.anken || null, ate: ateFromJson(js.ate) };
   }
@@ -807,7 +807,7 @@
     K.dates.forEach(function (d, j) { if (d.getTime() === t0) ti = j; });
     var getK = function (co, model, spec) {
       var key = targetKey(co, model, spec);
-      if (!keys[key]) { keys[key] = { key: key, co: co, model: model, spec: spec, items: [], before: 0, P: new Array(n).fill(0), A: new Array(n).fill(0), V: new Array(n).fill(0), nRows: 0, nEnded: 0, rowTarget: null, rowOrder: null }; korder.push(key); }
+      if (!keys[key]) { keys[key] = { key: key, co: co, model: model, spec: spec, items: [], before: 0, P: new Array(n).fill(0), A: new Array(n).fill(0), V: new Array(n).fill(0), nRows: 0, nEnded: 0, rowTarget: null, rowOrder: null, link: {} }; korder.push(key); }
       return keys[key];
     };
     (K.anken || []).forEach(function (a, i) { getK(a.co, a.model, a.spec).items.push({ a: a, idx: i }); });
@@ -817,11 +817,14 @@
       k.nRows++; if (/終了/.test(String(r.state || ''))) k.nEnded++;
       if (!k.rowTarget && r.target && Object.keys(r.target).length) k.rowTarget = r.target;
       if (k.rowOrder == null) k.rowOrder = r.order;
-      k.before += r.before || 0;
+      /* 案件番号が付いた行は、その案件にそのまま入れる。付いていない行は、あとで納期の早い案件から順に割り当てる */
+      var tg = k;
+      if (r.ankenNo) { tg = k.link[r.ankenNo] || (k.link[r.ankenNo] = { before: 0, P: new Array(n).fill(0), A: new Array(n).fill(0), V: new Array(n).fill(0), nRows: 0, nEnded: 0 }); tg.nRows++; if (/終了/.test(String(r.state || ''))) tg.nEnded++; }
+      tg.before += r.before || 0;
       var edge = ti >= 0 && r.act[ti] != null ? ti : bi;
       for (var j = 0; j < n; j++) {
         var pv = r.plan[j] || 0, av = j <= edge ? (r.act[j] || 0) : 0;
-        k.P[j] += pv; k.A[j] += av; k.V[j] += j <= edge ? (r.act[j] || 0) : pv;
+        tg.P[j] += pv; tg.A[j] += av; tg.V[j] += j <= edge ? (r.act[j] || 0) : pv;
       }
     });
     var miOf = function (j) { var d = K.dates[j]; return (d.getFullYear() - fy) * 12 + d.getMonth() - 3; };
@@ -839,13 +842,19 @@
       var k = keys[key], items = k.items.slice();
       if (!items.length) items = [{ a: { co: k.co, model: k.model, spec: k.spec, order: k.rowOrder }, idx: 1e9 }];
       items.forEach(function (it) { it.hope = it.a.hope || (hope ? hope({ co: it.a.co, model: it.a.model, spec: it.a.spec, no: it.a.no }) : null); });
-      if (items.length > 1) items.sort(function (x, y) { var hx = x.hope ? x.hope.getTime() : Infinity, hy = y.hope ? y.hope.getTime() : Infinity; return hx - hy || x.idx - y.idx; });
-      var caps = items.map(function (it) { return it.a.order != null ? +it.a.order : Infinity; });
+      /* 順番は案件 No（なければ案件マスタの上から）。案件マスタは受けた順に並んでいる前提（納期は書き方がまちまちなので使わない） */
+      if (items.length > 1) items.sort(function (x, y) { var nx = +x.a.no || Infinity, ny = +y.a.no || Infinity; return (nx - ny) || (x.idx - y.idx); });
+      var sumv = function (a) { var s = 0; for (var q = 0; q < a.length; q++) s += a[q]; return s; };
+      var lk = items.map(function (it) { return it.a.no && k.link[it.a.no] || null; });
+      /* 番号で直接つながった分を受注数から引いた残りを、番号なしの行の割り当ての枠にする */
+      var caps = items.map(function (it, i) { var o = it.a.order != null ? +it.a.order : Infinity; return lk[i] ? Math.max(0, o - lk[i].before - sumv(lk[i].V)) : o; });
       var aP = alloc(caps, 0, k.P), aA = alloc(caps, k.before, k.A), aV = alloc(caps, k.before, k.V);
+      var lkN = { r: 0, e: 0 }; Object.keys(k.link).forEach(function (no) { lkN.r += k.link[no].nRows; lkN.e += k.link[no].nEnded; });
+      lk.forEach(function (L, i) { if (!L) return; for (var q = 0; q < n; q++) { aP.out[i][q] += L.P[q]; aA.out[i][q] += L.A[q]; aV.out[i][q] += L.V[q]; } aA.b[i] += L.before; aV.b[i] += L.before; });
       items.forEach(function (it, i) {
         var a = it.a, g = { co: a.co, model: a.model, spec: a.spec, no: a.no || '', mIdx: it.idx, hopeTxt: a.hopeTxt || '', order: a.order != null ? a.order : k.rowOrder, before: aA.b[i], prevFy: aV.b[i], months: z12(), nextFy: 0, total: 0, finish: null, hope: it.hope || null,
           mPlan: z12(), mAct: z12(), prevPlan: 0, nextPlan: 0, prevAct: aA.b[i], nextAct: 0, actTotal: aA.b[i],
-          target: a.target && Object.keys(a.target).length ? a.target : (items.length === 1 ? k.rowTarget : null), nRows: k.nRows, nEnded: k.nEnded, split: items.length > 1 };
+          target: a.target && Object.keys(a.target).length ? a.target : (items.length === 1 ? k.rowTarget : null), nRows: lk[i] ? lk[i].nRows : k.nRows - lkN.r, nEnded: lk[i] ? lk[i].nEnded : k.nEnded - lkN.e, split: items.length > 1, linked: !!lk[i] };
         var cum = aV.b[i];
         for (var j = 0; j < n; j++) {
           var mi = miOf(j), pv = aP.out[i][j], av = aA.out[i][j], v = aV.out[i][j];
@@ -858,7 +867,7 @@
         g.diff = g.order == null ? null : g.total - g.order;
         g.sPlan = z12(); for (var q = 0; q < 12; q++) { var yy = fy + (q >= 9 ? 1 : 0), mm = ((3 + q) % 12) + 1; g.sPlan[q] = g.target ? (g.target[ymKey(yy, mm)] || 0) : 0; }
         /* 同じ機種の案件が複数のとき、実績が 1 台も割り当たらない案件（次の受注など）は終了扱いにしない */
-        g.ended = g.nRows > 0 && g.nEnded === g.nRows && (!g.split || g.actTotal > 0);
+        g.ended = g.nRows > 0 && g.nEnded === g.nRows && (!g.split || g.linked || g.actTotal > 0);
         if (g.hope && g.finish) g.late = Math.round((g.finish - g.hope) / 864e5);
         res.push(g);
       });

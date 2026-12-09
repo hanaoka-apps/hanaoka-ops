@@ -876,6 +876,8 @@ function markHits() {
 }
 
 /* ---------- 管理表の行を足す・直す（Excel をやめたあとも、機種・工程を足して「終了」にできる） ---------- */
+/* 案件の見出し：No.5 JAL ／ DLE2 ／ 標準（54 台・27/09） */
+function ankLabel(a) { return `${a.no ? 'No.' + esc(a.no) + '　' : ''}${esc(a.co)} ／ ${esc(a.model)} ／ ${esc(a.spec || '')}${a.order != null ? `（${fmt(a.order)} 台${a.hopeTxt ? '・' + esc(a.hopeTxt) : ''}）` : ''}`; }
 function openRowEdit(ri) {
   const K = S.K, r = ri == null ? null : K.rows[ri], box = $('rowDlg');
   if (S.src !== 'html' || !S.kj) { flash('行を直すときは「HTML で入れる」に切り替えます'); return; }
@@ -884,8 +886,9 @@ function openRowEdit(ri) {
   K.rows.forEach(x => { if (!ank.some(a => a.co === x.co && a.model === x.model && a.spec === x.spec)) ank.push({ co: x.co, model: x.model, spec: x.spec, order: x.order }); });
   const v = r || {}, opt = (arr, cur) => arr.map(x => `<option${x === cur ? ' selected' : ''}>${esc(x)}</option>`).join('');
   box.innerHTML = `<div class="dlg"><h3>${r ? '行を直す' : '工程を足す'}</h3>
-    ${r ? '' : `<label>案件（案件マスタ）<select id="rdAnken">${ank.map((a, i) => `<option value="${i}">${esc(a.co)} ／ ${esc(a.model)} ／ ${esc(a.spec || '')}</option>`).join('')}</select></label>`}
-    ${r ? `<label>会社名<input id="rdCo" value="${esc(v.co)}"></label><label>機種<input id="rdModel" value="${esc(v.model)}"></label><label>仕様<input id="rdSpec" value="${esc(v.spec)}"></label>` : ''}
+    ${r ? '' : `<label>案件（案件マスタ）<select id="rdAnken">${ank.map((a, i) => `<option value="${i}">${ankLabel(a)}</option>`).join('')}</select></label>`}
+    ${r ? `<label>会社名<input id="rdCo" value="${esc(v.co)}"></label><label>機種<input id="rdModel" value="${esc(v.model)}"></label><label>仕様<input id="rdSpec" value="${esc(v.spec)}"></label>
+      <label>案件 No（どの受注の計画か）<select id="rdNo"><option value="">（番号なし：No の若い案件から自動で割り当て）</option>${ank.filter(a => a.no && a.co === v.co && a.model === v.model && (a.spec || '') === (v.spec || '')).map(a => `<option value="${esc(a.no)}"${a.no === v.ankenNo ? ' selected' : ''}>${ankLabel(a)}</option>`).join('')}</select></label>` : ''}
     ${r ? '' : `<label${S.insAt != null ? ' hidden' : ''}>入れる場所<select id="rdPos"></select></label>`}
     <label>班<select id="rdHan">${opt(G.HAN_ORDER, v.han || G.HAN_ORDER[0])}</select></label>
     <label>工程<input id="rdProc" value="${esc(v.proc || '')}" placeholder="例：刻み、総組"></label>
@@ -899,7 +902,7 @@ function openRowEdit(ri) {
     /* 行の左の ＋ から開いたとき：その行の案件・その行の上を選んでおく */
     const at = S.insAt, below = S.insBelow; S.insAt = null; S.insBelow = false;
     if (at != null) {
-      const x = K.rows[at], ai = ank.findIndex(a => a.co === x.co && a.model === x.model && (a.spec || '') === (x.spec || ''));
+      const x = K.rows[at], ai0 = x.ankenNo ? ank.findIndex(a => a.no === x.ankenNo) : -1, ai = ai0 >= 0 ? ai0 : ank.findIndex(a => a.co === x.co && a.model === x.model && (a.spec || '') === (x.spec || ''));
       const ai2 = ai >= 0 ? ai : ank.findIndex(a => a.co === x.co && a.model === x.model);
       if (ai2 >= 0) $('rdAnken').value = String(ai2);
       fill();
@@ -929,10 +932,10 @@ document.addEventListener('click', e => {
       const a = S.rdAnk[+g('rdAnken')], n = K.dates.length;
       const maxX = Math.max(5, ...K.rows.map(x => x.xlRow));
       r = { xlRow: maxX + 2, co: a.co, model: a.model, spec: a.spec, order: a.order, before: null, staff: '', memo: '', cls: '', target: (K.rows.find(x => x.co === a.co && x.model === a.model) || {}).target || null,
-            plan: Array(n).fill(null), rec: Array(n).fill(null), act: Array(n).fill(null), added: true };
+            plan: Array(n).fill(null), rec: Array(n).fill(null), act: Array(n).fill(null), added: true, ankenNo: a.no || '' };
       var grp = rdGroup(a), pos = g('rdPos');
       K.rows.push(r);
-    } else { r = K.rows[S.rdRi]; var oldKey = G.rowKey(r), oldMk = G.modelKey(r); r.co = g('rdCo'); r.model = g('rdModel'); r.spec = g('rdSpec'); }
+    } else { r = K.rows[S.rdRi]; var oldKey = G.rowKey(r), oldMk = G.modelKey(r); r.co = g('rdCo'); r.model = g('rdModel'); r.spec = g('rdSpec'); r.ankenNo = g('rdNo'); }
     r.han = g('rdHan'); r.cls = r.han.replace(/班$/, ''); r.proc = g('rdProc'); r.state = g('rdState') === '終了' ? '終了' : '進行中'; r.inout = g('rdInout');
     if (S.rdRi == null && grp.length) {
       /* 選んだ場所に入れる（その機種の並びを HTML で覚える） */
@@ -1030,6 +1033,7 @@ function addToMaster(co, model) {
 }
 document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-lpadd]'); if (!b) return; const [co, model] = JSON.parse(b.dataset.lpadd); addToMaster(co, model); });
 document.addEventListener('change', e => { const f = e.target.closest && e.target.closest('[data-asf]'); if (!f || !S.as) return; const k = f.dataset.asf; S.as[k] = k === 'ended' ? f.checked : f.value; renderAnkenSum(); });
+document.addEventListener('click', e => { const m = e.target.closest && e.target.closest('[data-asm]'); if (!m || !S.as) return; const i = +m.dataset.asm; S.as.month = S.as.month === i ? null : i; renderAnkenSum(); });
 document.addEventListener('click', e => { const h = e.target.closest && e.target.closest('th[data-ass]'); if (!h || !S.as) return; const k = h.dataset.ass; if (S.as.sort === k) S.as.dir = -S.as.dir; else { S.as.sort = k; S.as.dir = 1; } renderAnkenSum(); });
 function renderAnkenSum() {
   const K = S.K || S.xl, box = $('tbBody'); if (!K) { box.innerHTML = ''; return; }
@@ -1045,7 +1049,7 @@ function renderAnkenSum() {
   const SL = S.sales, RS = SL ? 4 : 3, man = x => x ? (Math.round(x / 1e4)).toLocaleString() + '万' : '';
   const ymOf = i => String(fy + (i >= 9 ? 1 : 0)) + String(((3 + i) % 12) + 1).padStart(2, '0');
   const salesRow = g => {
-    const so = G.salesOf(SL, g.co, g.model, (K.salesMap || {})[G.targetKey(g.co, g.model, g.spec)]);
+    const so = g.so || G.salesOf(SL, g.co, g.model, (K.salesMap || {})[G.targetKey(g.co, g.model, g.spec)]);
     const m = mons.map((_, i) => so.ym[ymOf(i)] || { q: 0, a: 0 });
     let prev = 0, next = 0, tot = 0, amt = 0, pa = 0;
     Object.keys(so.ym).forEach(ym => { const v = so.ym[ym]; tot += v.q; amt += v.a; if (ym < ymOf(0)) { prev += v.q; pa += v.a; } else if (ym > ymOf(11)) next += v.q; });
@@ -1056,12 +1060,23 @@ function renderAnkenSum() {
   };
   /* 売上（SMILE）が受注数まで立っている案件は生産終了とみなす（同じ機種の案件が複数なら納期の早い順に） */
   if (SL) {
-    const left = {};
-    list.forEach(g => {
-      const k = G.targetKey(g.co, g.model, g.spec);
-      if (!(k in left)) { const so = G.salesOf(SL, g.co, g.model, (K.salesMap || {})[k]); left[k] = Object.values(so.ym).reduce((s, v) => s + v.q, 0); }
-      const take = Math.min(left[k], g.order || 0); left[k] -= take;
-      g.sold = !!g.order && take >= g.order;
+    /* 同じ会社・機種の売上は 1 つなので、古い月から順に、納期の早い案件の受注数まで割り当てる（2 つの案件に同じ売上を出さない） */
+    /* 得意先と品目コードが同じ案件（例：JAL EEP と JAL EEP フルメッキ）は、同じ売上の行を見ているので 1 つにまとめて割り当てる */
+    const byKey = {}, soOf = {};
+    list.forEach(g => { const k = G.targetKey(g.co, g.model, g.spec), so = G.salesOf(SL, g.co, g.model, (K.salesMap || {})[k]), sk = so.cust + '|' + so.code; soOf[sk] = so; (byKey[sk] = byKey[sk] || []).push(g); });
+    Object.keys(byKey).forEach(k => {
+      const gs = byKey[k], so = soOf[k];
+      gs.forEach(g => { g.so = { cust: so.cust, hits: so.hits, code: so.code, ym: {} }; });
+      let i = 0, room = gs[0].order != null ? gs[0].order : Infinity;
+      Object.keys(so.ym).sort().forEach(ym => {
+        let q = so.ym[ym].q, a = so.ym[ym].a; const unit = q ? a / q : 0;
+        while (q > 1e-9) {
+          if (i < gs.length - 1 && room <= 1e-9) { i++; room = gs[i].order != null ? gs[i].order : Infinity; continue; }
+          const take = i === gs.length - 1 ? q : Math.min(q, room);
+          const o = gs[i].so.ym[ym] || (gs[i].so.ym[ym] = { q: 0, a: 0 }); o.q += take; o.a += unit ? take * unit : a; q -= take; room -= take;
+        }
+      });
+      gs.forEach(g => { const tot = Object.values(g.so.ym).reduce((s, v) => s + v.q, 0); g.sold = !!g.order && tot >= g.order; });
     });
   }
   /* 管理表に完組の実績がない過ぎた月は、中長期（工場回答）の台数で埋める（斜体）。同じ機種の案件が複数なら最初の案件だけ。受注数を超えない */
@@ -1074,23 +1089,23 @@ function renderAnkenSum() {
     const add = sum(g.lpm); if (add) { g.mAct = g.mAct.map((x, i) => x + g.lpm[i]); g.actTotal += add; }
   });
   /* 絞り込み・並べ替え */
-  const AS = S.as || (S.as = { co: '', model: '', spec: '', ended: false, sort: 'no', dir: 1 });
+  const AS = S.as || (S.as = { co: '', model: '', spec: '', ended: true, sort: 'no', dir: 1, month: null });
   const uniq = f => [...new Set(list.map(f).filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b), 'ja'));
   const isEnd = g => g.ended || g.sold;
-  const shown = list.filter(g => (!AS.co || g.co === AS.co) && (!AS.model || g.model === AS.model) && (!AS.spec || (g.spec || '') === AS.spec) && (AS.ended || !isEnd(g)));
+  const shown = list.filter(g => (!AS.co || g.co === AS.co) && (!AS.model || g.model === AS.model) && (!AS.spec || (g.spec || '') === AS.spec) && (AS.ended || !isEnd(g)) && (AS.month == null || g.mAct[AS.month] > 0 || g.mPlan[AS.month] > 0 || g.sPlan[AS.month] > 0));
   const SK = { no: g => g.no ? +g.no || 9e9 : 1e10 + (g.mIdx || 0), co: g => g.co, model: g => g.model, spec: g => g.spec || '', order: g => g.order || 0, hope: g => g.hope ? g.hope.getTime() : 9e15, finish: g => g.finish ? g.finish.getTime() : 9e15, diff: g => g.diff == null ? -9e9 : g.diff };
   const sk = SK[AS.sort] || SK.no;
   shown.sort((a, b) => { const x = sk(a), y = sk(b); return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'ja')) * AS.dir; });
   const nEnd = list.filter(isEnd).length;
   const sel = (id, lb, arr, cur) => `<label>${lb} <select data-asf="${id}"><option value="">すべて</option>${arr.map(x => `<option${x === cur ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>`;
-  const bar = `<div class="asBar">${sel('co', '会社名', uniq(g => g.co), AS.co)}${sel('model', '機種', uniq(g => g.model), AS.model)}${sel('spec', '仕様', uniq(g => g.spec), AS.spec)}<label><input type="checkbox" data-asf="ended"${AS.ended ? ' checked' : ''}> 生産終了も出す（${nEnd}件）</label><span class="sub">見出しを押すと並べ替え</span></div>`;
+  const bar = `<div class="asBar">${sel('co', '会社名', uniq(g => g.co), AS.co)}${sel('model', '機種', uniq(g => g.model), AS.model)}${sel('spec', '仕様', uniq(g => g.spec), AS.spec)}<label><input type="checkbox" data-asf="ended"${AS.ended ? ' checked' : ''}> 生産終了も出す（${nEnd}件）</label>${AS.month != null ? `<button class="btn ghost" data-asm="${AS.month}">${mons[AS.month]}月に計画・実績がある案件だけ ✕</button>` : ''}<span class="sub">見出しで並べ替え。月を押すとその月に計画・実績がある案件だけ</span></div>`;
   let body = '';
   shown.forEach(g => {
     const lpm = g.lpm;
     const pTot = g.prevPlan + sum(g.mPlan) + g.nextPlan, cross = g.prevFy > 0 || g.nextFy > 0;
     const remain = g.order != null ? g.order - g.actTotal : 0;
     const judge = g.order == null ? '' : g.sold ? '<span class="ok">売上済み（生産終了）</span>' : g.ended && remain > 0 ? `<span class="ng">生産終了なのに<br>残 ${fmt(remain)} 台</span>` : g.ended ? '<span class="ok">生産終了</span>' : g.nRows && g.nEnded === g.nRows ? '<span class="ng">管理表に工程がない（工程を足す）</span>' : g.diff < 0 ? `<span class="ng">計画が ${fmt(-g.diff)} 台足りない</span>` : g.diff > 0 ? `<span class="ng">受注より ${fmt(g.diff)} 台多い</span>` : g.late > 0 ? `<span class="ng">希望納期より ${g.late} 日遅れ</span>` : g.hope && g.finish ? '<span class="ok">間に合う</span>' : '<span class="ok">受注どおり</span>';
-    const L = `<td rowspan="${RS}" class="ankNo">${esc(g.no || '')}${g.split ? '<sup class="sub" title="同じ会社・機種の案件が複数あるので、管理表の完組を納期の早い案件から順に割り当て">分</sup>' : ''}</td><td rowspan="${RS}">${esc(g.co)}</td><td rowspan="${RS}">${esc(g.model)}</td><td rowspan="${RS}">${esc(g.spec || '')}</td><td class="n" rowspan="${RS}">${fmt(g.order)}</td><td rowspan="${RS}">${esc(g.hopeTxt) || ds(g.hope)}</td><td rowspan="${RS}">${ds(g.finish)}</td><td rowspan="${RS}">${judge}</td>`;
+    const L = `<td rowspan="${RS}" class="ankNo">${esc(g.no || '')}${g.split ? '<sup class="sub" title="同じ会社・機種の案件が複数あるので、管理表の完組を案件 No の若い順に受注数まで割り当て（管理表の行に No を付ければその案件に入る）">分</sup>' : ''}</td><td rowspan="${RS}">${esc(g.co)}</td><td rowspan="${RS}">${esc(g.model)}</td><td rowspan="${RS}">${esc(g.spec || '')}</td><td class="n" rowspan="${RS}">${fmt(g.order)}</td><td rowspan="${RS}">${esc(g.hopeTxt) || ds(g.hope)}</td><td rowspan="${RS}">${ds(g.finish)}</td><td rowspan="${RS}">${judge}</td>`;
     const dif = `<td class="n ${g.diff === 0 ? 'ok' : 'ng'}" rowspan="${RS}" title="見込み（今日までの実績＋明日からの計画）− 受注">${g.diff == null ? '' : (g.diff > 0 ? '+' : '') + fmt(g.diff)}</td>`;
     const vTot = sum(g.sPlan);
     body += `<tr class="asV">${L}<td><span class="kb kbV" title="営業がこの月に何台ほしいか（2026年度計画の台数。案件マスタの月目標）">販売計画</span></td><td class="n"></td>${g.sPlan.map(x => `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${n0(vTot)}</b></td>${dif}<td class="n"><b>${n0(vTot)}</b></td><td class="n"></td></tr>`;
@@ -1103,7 +1118,7 @@ function renderAnkenSum() {
   });
   const tr = (k, o, first) => `<tr class="tot">${first ? `<td colspan="4" rowspan="${RS}">合計</td><td class="n" rowspan="${RS}">${fmt(T.order)}</td><td rowspan="${RS}"></td><td rowspan="${RS}"></td><td rowspan="${RS}"></td>` : ''}<td><span class="kb ${k === '販売計画' ? 'kbV' : k === '工場の計画' ? 'kbP' : 'kbA'}">${k}</span></td><td class="n">${n0(o.prev)}</td>${o.m.map(x => `<td class="n">${fmt(x)}</td>`).join('')}<td class="n"><b>${fmt(o.tot)}</b></td>${first ? `<td class="n" rowspan="${RS}">${(T.diff > 0 ? '+' : '') + fmt(T.diff)}</td>` : ''}<td class="n"><b>${fmt(sum(o.m))}</b></td><td class="n">${n0(o.next)}</td></tr>`;
   const sh2 = (k, lb, tip) => `<th class="srt" data-ass="${k}"${tip ? ` title="${tip}"` : ''}>${lb}${AS.sort === k ? (AS.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
-  let h = bar + `<table class="kg ms as"><thead><tr>${sh2('no', 'No', '案件番号')}${sh2('co', '会社名')}${sh2('model', '機種')}${sh2('spec', '仕様')}${sh2('order', '受注数')}${sh2('hope', '希望納期')}${sh2('finish', '完成見込み')}<th>判定</th><th>区分</th><th>${fy - 1}年度まで</th>${mons.map(m => `<th>${m}月</th>`).join('')}<th title="年度に関係ない累計">合計</th>${sh2('diff', '受注との差', '見込み（今日までの実績＋明日からの計画）− 受注')}<th>${fy}年度</th><th>${fy + 1}年度以降</th></tr></thead><tbody>`;
+  let h = bar + `<table class="kg ms as"><thead><tr>${sh2('no', 'No', '案件番号')}${sh2('co', '会社名')}${sh2('model', '機種')}${sh2('spec', '仕様')}${sh2('order', '受注数')}${sh2('hope', '希望納期')}${sh2('finish', '完成見込み')}<th>判定</th><th>区分</th><th>${fy - 1}年度まで</th>${mons.map((m, i) => `<th class="mth${AS.month === i ? ' on' : ''}" data-asm="${i}" title="押すと、この月に計画・実績がある案件だけ（もう一度で全部）">${m}月</th>`).join('')}<th title="年度に関係ない累計">合計</th>${sh2('diff', '受注との差', '見込み（今日までの実績＋明日からの計画）− 受注')}<th>${fy}年度</th><th>${fy + 1}年度以降</th></tr></thead><tbody>`;
   const sTot = SL ? `<tr class="tot"><td><span class="kb kbS">売上</span></td><td class="n">${n0(T.s.prev)}</td>${T.s.m.map((x, i) => `<td class="n">${fmt(x)}${T.s.ma[i] ? `<small>${man(T.s.ma[i])}</small>` : ''}</td>`).join('')}<td class="n"><b>${fmt(T.s.tot)}</b><small>${man(T.s.amt)}</small></td><td class="n"><b>${fmt(sum(T.s.m))}</b><small>${man(sum(T.s.ma))}</small></td><td class="n">${n0(T.s.next)}</td></tr>` : '';
   /* 合計の行は見出しと一緒に上に固定（下に動かしても見える） */
   h = h.replace(/<\/tr><\/thead><tbody>$/, '</tr>' + tr('販売計画', T.v, true) + tr('工場の計画', T.p, false) + tr('実績', T.a, false) + sTot + '</thead><tbody>') + body + '</tbody></table>';
@@ -1113,5 +1128,7 @@ function renderAnkenSum() {
     if (miss.length) h += `<div class="lpMiss"><b>中長期販売計画にあって、案件マスタにない案件</b>（${esc(LP.title)}）<table class="kg ms"><thead><tr><th>会社名</th><th>機種</th><th>中長期の台数</th><th>月</th><th></th></tr></thead><tbody>${miss.map(o => `<tr><td>${esc(o.co)}</td><td>${esc(o.model)}</td><td class="n">${fmt(o.tot)}</td><td>${Object.keys(o.ym).sort().map(ym => `${+ym.slice(4)}月 ${o.ym[ym]}`).join('、')}</td><td><button class="btn ghost" data-lpadd="${esc(JSON.stringify([o.co, o.model]))}">＋ 案件マスタに足す</button></td></tr>`).join('')}</tbody></table></div>`;
   }
   box.innerHTML = h;
+  /* 見出しと合計の行を上に固定（行ごとに高さを測って重ねる） */
+  { const th = box.querySelector('table.as thead'); if (th) { let top = 0; [...th.rows].forEach(tr => { [...tr.cells].forEach(c => { c.style.position = 'sticky'; c.style.top = top + 'px'; c.style.zIndex = 6; }); top += tr.getBoundingClientRect().height; }); } }
   $('tbInfo').innerHTML = (S.sales ? '<b>売上</b>＝SMILE の売上明細（参考）。売上が受注数まで立っている案件は「売上済み（生産終了）」。「売上」の札でひも付けを直せる。<br>' : '<button class="btn ghost" id="salesBtn">💴 売上（SMILE）も出す</button> <span class="sub">売上が受注数まで立っている案件を生産終了にします（読むのに少し時間がかかります）</span><br>') + '完組の台数。<b>販売計画</b>＝2026年度計画、<b>工場の計画・実績</b>＝管理表の完組。<span style="color:#c0392b">赤</span>＝販売計画に足りない月、<i>斜体</i>＝中長期で補った実績。';
 }
