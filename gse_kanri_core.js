@@ -853,7 +853,7 @@
       var lkN = { r: 0, e: 0 }; Object.keys(k.link).forEach(function (no) { lkN.r += k.link[no].nRows; lkN.e += k.link[no].nEnded; });
       lk.forEach(function (L, i) { if (!L) return; for (var q = 0; q < n; q++) { aP.out[i][q] += L.P[q]; aA.out[i][q] += L.A[q]; aV.out[i][q] += L.V[q]; } aA.b[i] += L.before; aV.b[i] += L.before; });
       items.forEach(function (it, i) {
-        var a = it.a, g = { co: a.co, model: a.model, spec: a.spec, no: a.no || '', mIdx: it.idx, hopeTxt: a.hopeTxt || '', order: a.order != null ? a.order : k.rowOrder, before: aA.b[i], prevFy: aV.b[i], months: z12(), nextFy: 0, total: 0, finish: null, hope: it.hope || null,
+        var a = it.a, g = { co: a.co, model: a.model, spec: a.spec, no: a.no || '', mIdx: it.idx, mrow: a.mrow || null, hopeTxt: a.hopeTxt || '', order: a.order != null ? a.order : k.rowOrder, before: aA.b[i], prevFy: aV.b[i], months: z12(), nextFy: 0, total: 0, finish: null, hope: it.hope || null,
           mPlan: z12(), mAct: z12(), prevPlan: 0, nextPlan: 0, prevAct: aA.b[i], nextAct: 0, actTotal: aA.b[i],
           target: a.target && Object.keys(a.target).length ? a.target : (items.length === 1 ? k.rowTarget : null), nRows: lk[i] ? lk[i].nRows : k.nRows - lkN.r, nEnded: lk[i] ? lk[i].nEnded : k.nEnded - lkN.e, split: items.length > 1, linked: !!lk[i] };
         var cum = aV.b[i];
