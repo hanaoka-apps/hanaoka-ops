@@ -735,9 +735,18 @@ function sortHead(cols) {
 }
 function orderTable(p) {
   const rows = sortList(p.orders, OCOLS).map(o => { const j = jdOf(o), late = o.ship && o.ship < day0(S.today); return `<tr><td>${esc(o.no)}</td><td>${md(j.od)}</td><td>${esc(o.cust)}</td><td>${esc(o.model)}</td>
-      <td class="n">${fmt(o.qty)}</td><td class="n">${fmt(o.per)}</td><td class="n">${fmt(o.need != null ? o.need : o.qty * o.per)}</td><td>${md(j.due)}</td><td${late ? ' class="act"' : ''}>${md(o.ship)}${late ? '（期限切れ）' : ''}</td><td>${esc(o.note || '')}</td></tr>`; }).join('');
+      <td class="n">${fmt(o.qty)}</td><td class="n">${fmt(o.per)}</td><td class="n">${fmt(o.need != null ? o.need : o.qty * o.per)}</td><td>${md(j.due)}</td><td${late ? ' class="act"' : ''}>${md(o.ship)}${late ? '（期限切れ）' : ''}</td><td>${esc([o.note || '', o.use ? `フレームは ${md(o.use)} から使う（出荷より前）` : ''].filter(Boolean).join('　'))}</td></tr>`; }).join('');
   const st = S.jdState ? `<div class="sub">受注入力日・納期：SMILE の受注明細を${esc(S.jdState)}</div>` : '';
   return `${st}<div class="scroll"><table><thead><tr>${sortHead(OCOLS)}</tr></thead><tbody>${rows || '<tr><td colspan="10" class="sub">注残はありません</td></tr>'}</tbody></table></div>`;
+}
+/* 引き当てでその注残のフレームを使う日（buildAlloc と同じ決め方）。特注（/T）・AB・GB・AST は出荷より前の日。
+   使う日が過ぎていて出荷はまだなら今日。日が無ければ今日。表より前なら表の最初の日（2026/12/9 花岡専務：DG8 12/9 6枚NG なのに一覧は2枚だった） */
+function useDayIso(o) {
+  const t0 = day0(S.today).getTime(), d = o.use || o.ship, ds = S.FR.dates;
+  if (o.use && o.use.getTime() < t0 && !(o.ship && o.ship.getTime() < t0)) return iso(S.today);
+  if (!d) return iso(S.today);
+  if (ds.length && d.getTime() < ds[0].getTime()) return iso(ds[0]);
+  return iso(d);
 }
 function showOrders(p, keepSort) {
   if (!keepSort && S.sheetPart !== p) S.sort = { key: 'ship', dir: 1 };
@@ -1585,8 +1594,9 @@ $('allocBody').addEventListener('change', onCount);
 $('planBody').addEventListener('change', onCount);
 $('allocBody').onclick = e => {
   const c = e.target.closest('[data-od]'), f = e.target.closest('[data-fo]');
-  if (c) { const [fn, d] = c.dataset.od.split('|'); const list = S.FR.orders.filter(o => o.frame === fn && iso(o.ship) === d);
-    showOrders({ label: `${fn}・${d.slice(5).replace('-', '/')} 出荷予定${d < iso(S.today) ? '（期限切れ）' : ''}`, orders: list }); }
+  if (c) { const [fn, d] = c.dataset.od.split('|'); const list = S.FR.orders.filter(o => o.frame === fn && useDayIso(o) === d);
+    const early = list.filter(o => o.use && iso(o.ship) !== d);
+    showOrders({ label: `${fn}・${d.slice(5).replace('-', '/')} にフレームを使う注残${d < iso(S.today) ? '（期限切れ）' : ''}${early.length ? `（うち ${early.length}件は出荷より前に使う特注・AB・GB・AST）` : ''}`, orders: list }); }
   if (f) { const fn = f.dataset.fo; showOrders({ label: 'フレーム ' + fn, orders: S.FR.orders.filter(o => o.frame === fn) }); }
   const mk = e.target.closest('[data-mk]');
   if (mk) showMake(mk.dataset.mk);
