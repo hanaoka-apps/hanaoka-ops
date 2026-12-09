@@ -742,8 +742,9 @@ function openAsg(ri, j, anchor) {
   S.asg = { ri, j, aj };
   const past = K.dates[j].getTime() < G.day0(S.today).getTime();
   const isMe = l => l && l.xlRow === r.xlRow;
-  let ppl = ate.people.map((p, pi) => ({ p, pi, own: G.norm(p.han) === G.norm(r.han), on: isMe(p.t1[aj]) || isMe(p.t2[aj]) }))
-    .sort((a, b) => (b.own - a.own) || (G.hanRank(a.p.han) - G.hanRank(b.p.han)));
+  /* 並び：この班 → ほかの班。その中は 担当中（☑）→ 空いている人 → ほかの仕事が入っている人 */
+  let ppl = ate.people.map((p, pi) => ({ p, pi, own: G.norm(p.han) === G.norm(r.han), on: isMe(p.t1[aj]) || isMe(p.t2[aj]), free: !p.t1[aj] && !p.t2[aj] }))
+    .sort((a, b) => (b.own - a.own) || (b.on - a.on) || (b.free - a.free) || (G.hanRank(a.p.han) - G.hanRank(b.p.han)));
   const nowP = ppl.filter(x => x.on).map(x => x.p.name);
   if (S.asgOnly) ppl = ppl.filter(x => x.on);
   let last = null;
@@ -755,8 +756,8 @@ function openAsg(ri, j, anchor) {
     ${S.asgMsg ? `<div class="asgMsg">${esc(S.asgMsg)}</div>` : ''}
     <div class="pkList">${ppl.map(x => {
       const p = x.p, other = [p.t1[aj], p.t2[aj]].filter(l => l && !isMe(l));
-      let sep = ''; if (last !== x.own) { sep = `<div class="pkSep">${x.own ? 'この班' : 'ほかの班（応援）'}</div>`; last = x.own; }
-      return sep + `<label class="asgP${x.on ? ' on' : ''}"><input type="checkbox" data-asgp="${x.pi}"${x.on ? ' checked' : ''}${past ? ' disabled' : ''}><b>${esc(p.name)}</b>${x.own ? '' : `<span class="jh">${esc(String(p.han).replace(/班$/, ''))}</span>`}${other.map(jobChip).join('')}</label>`;
+      let sep = ''; if (last !== x.own) { const nf = ppl.filter(y => y.own === x.own && y.free).length; sep = `<div class="pkSep">${x.own ? 'この班' : 'ほかの班（応援）'}　<span style="color:#1f7a45">空き ${nf}人</span></div>`; last = x.own; }
+      return sep + `<label class="asgP${x.on ? ' on' : ''}"><input type="checkbox" data-asgp="${x.pi}"${x.on ? ' checked' : ''}${past ? ' disabled' : ''}><b>${esc(p.name)}</b>${x.own ? '' : `<span class="jh">${esc(String(p.han).replace(/班$/, ''))}</span>`}${x.free ? '<span class="free">空き</span>' : other.map(jobChip).join('')}</label>`;
     }).join('') || '<div class="sub">入れた人はいません</div>'}</div>`;
   box.hidden = false; document.body.classList.add('asgOpen'); S.asgMsg = '';
   document.querySelectorAll('#kgBody td.asgCur').forEach(x => x.classList.remove('asgCur'));
