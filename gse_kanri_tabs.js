@@ -221,7 +221,12 @@ function syncTabs(prevJs) {
   return { kind: 'gse_tabs', version: 1, sheets, edited: outE, xlAt: S.xlMeta && S.xlMeta.lastModifiedDateTime || null, log: (prevJs && prevJs.log || []).slice(-3000) };
 }
 function curTabs() { return S.src === 'html' ? (S.tj && S.tj.js) : { sheets: tabsFromWb() }; }
-function renderTabs() { renderTabs0(); if (TG.a) tgPaint(); }
+function renderTabs() { renderTabs0(); if (TG.a) tgPaint(); stickyHeads($('tbBody')); }
+/* 表の見出しが 2 段以上でも、全部の段を上に固定する（段ごとに高さを測って重ねる） */
+function stickyHeads(root) {
+  if (!root) return;
+  root.querySelectorAll('table.mf thead, table.as thead').forEach(th => { let top = 0; [...th.rows].forEach(tr => { [...tr.cells].forEach(c => { c.style.position = 'sticky'; c.style.top = top + 'px'; c.style.zIndex = 6; }); top += tr.getBoundingClientRect().height; }); });
+}
 function renderTabs0() {
   const box = $('tbBody'), js = curTabs(), name = S.tbName || '案件マスタ';
   $('tbFy').hidden = name !== '案件サマリ';
@@ -639,7 +644,7 @@ function ankenFromTabs() {
     const target = {}; months.forEach(m => { const x = v(r, m.c); if (typeof x === 'number' && x) target[m.ym] = (target[m.ym] || 0) + x; });
     const hv = v(r, 4), hope = parseHope(hv), hcell = S.tj.js.sheets['案件マスタ'].cells['E' + (r + 1)], hopeTxt = hcell ? String(hcell.t == null ? '' : hcell.t) : '';
     /* 仕様に「標準/終了」のように「/終了」と書いた案件は生産終了（仕様は「/」の前だけで管理表とつなぐ） */
-    const sp0 = String(v(r, 2) ?? '').trim(), spm = /^(.*?)\s*[\/／]\s*終了(.*)$/.exec(sp0);
+    const sp0 = String(v(r, 2) ?? '').trim(), spm = /^(.*?)\s*[\/／]?\s*終了(.*)$/.exec(sp0);
     list.push({ co, model, spec: spm ? spm[1].trim() : sp0, ended: !!spm, endNote: spm ? spm[2].trim() : '', order: typeof v(r, 3) === 'number' ? v(r, 3) : null, target, no: (x => x ? String(x.t == null ? '' : x.t).trim() : '')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_NO_COL + (r + 1)]), hope, hopeTxt });
   }
   return list;
@@ -663,6 +668,8 @@ function applyHonban(K) {
     const key = (a, b, c) => [G.norm(a), G.norm(b), G.norm(c)].join('|'), m = {};
     list.forEach(a => { m[key(a.co, a.model, a.spec)] = a; });
     K.rows.forEach(r => { const a = m[key(r.co, r.model, r.spec)]; if (a) { r.order = a.order; r.target = a.target; } });
+    /* 仕様が「終了」だけの案件は、管理表の同じ会社・機種の行の仕様でつなぐ */
+    list.forEach(a => { if (a.ended && !a.spec) { const x = K.rows.find(y => y.co === a.co && y.model === a.model); if (x) a.spec = x.spec || ''; } });
     K.anken = list.map(a => ({ co: a.co, model: a.model, spec: a.spec, order: a.order, target: a.target, no: a.no, hope: a.hope, hopeTxt: a.hopeTxt, ended: a.ended || undefined }));
   }
   const ppl = peopleFromTabs();
@@ -1070,7 +1077,8 @@ function renderAnkenSum() {
       const gs = byKey[k], so = soOf[k];
       gs.forEach(g => { g.so = { cust: so.cust, hits: so.hits, code: so.code, ym: {} }; });
       let i = 0, room = gs[0].order != null ? gs[0].order : Infinity;
-      Object.keys(so.ym).sort().forEach(ym => {
+      /* 前の年度までの売上は前の受注の分なので、今年度の案件には割り当てない */
+      Object.keys(so.ym).sort().filter(ym => ym >= ymOf(0)).forEach(ym => {
         let q = so.ym[ym].q, a = so.ym[ym].a; const unit = q ? a / q : 0;
         while (q > 1e-9) {
           if (i < gs.length - 1 && room <= 1e-9) { i++; room = gs[i].order != null ? gs[i].order : Infinity; continue; }
