@@ -638,7 +638,9 @@ function ankenFromTabs() {
     const co = String(v(r, 0) ?? '').trim(), model = String(v(r, 1) ?? '').trim(); if (!co && !model) continue;
     const target = {}; months.forEach(m => { const x = v(r, m.c); if (typeof x === 'number' && x) target[m.ym] = (target[m.ym] || 0) + x; });
     const hv = v(r, 4), hope = parseHope(hv), hcell = S.tj.js.sheets['案件マスタ'].cells['E' + (r + 1)], hopeTxt = hcell ? String(hcell.t == null ? '' : hcell.t) : '';
-    list.push({ co, model, spec: String(v(r, 2) ?? '').trim(), order: typeof v(r, 3) === 'number' ? v(r, 3) : null, target, no: (x => x ? String(x.t == null ? '' : x.t).trim() : '')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_NO_COL + (r + 1)]), hope, hopeTxt });
+    /* 仕様に「標準/終了」のように「/終了」と書いた案件は生産終了（仕様は「/」の前だけで管理表とつなぐ） */
+    const sp0 = String(v(r, 2) ?? '').trim(), spm = /^(.*?)\s*[\/／]\s*終了(.*)$/.exec(sp0);
+    list.push({ co, model, spec: spm ? spm[1].trim() : sp0, ended: !!spm, endNote: spm ? spm[2].trim() : '', order: typeof v(r, 3) === 'number' ? v(r, 3) : null, target, no: (x => x ? String(x.t == null ? '' : x.t).trim() : '')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_NO_COL + (r + 1)]), hope, hopeTxt });
   }
   return list;
 }
@@ -661,7 +663,7 @@ function applyHonban(K) {
     const key = (a, b, c) => [G.norm(a), G.norm(b), G.norm(c)].join('|'), m = {};
     list.forEach(a => { m[key(a.co, a.model, a.spec)] = a; });
     K.rows.forEach(r => { const a = m[key(r.co, r.model, r.spec)]; if (a) { r.order = a.order; r.target = a.target; } });
-    K.anken = list.map(a => ({ co: a.co, model: a.model, spec: a.spec, order: a.order, target: a.target, no: a.no, hope: a.hope, hopeTxt: a.hopeTxt }));
+    K.anken = list.map(a => ({ co: a.co, model: a.model, spec: a.spec, order: a.order, target: a.target, no: a.no, hope: a.hope, hopeTxt: a.hopeTxt, ended: a.ended || undefined }));
   }
   const ppl = peopleFromTabs();
   if (ppl && K.ate) {
