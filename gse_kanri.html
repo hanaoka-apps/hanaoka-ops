@@ -292,6 +292,9 @@ td.lpv{font-style:italic;color:#6b4fa0}.lpMiss{margin:14px 0;padding:10px;border
   .kg tbody td.d{position:relative}
   .asgP .free{font-size:10px;font-weight:800;color:#1f7a45;background:#e3f6ea;border:1px solid #9fd8b5;border-radius:8px;padding:0 6px;margin-left:4px}
   .asgP.on{background:#eef0ff} .asgP.on b::after{content:' ✓ 担当中';font-size:10px;color:var(--navy)}
+#cellTip{position:fixed;z-index:80;pointer-events:none;background:#23268f;color:#fff;font-size:12px;font-weight:700;line-height:1.5;padding:5px 9px;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,.2);white-space:pre-line;max-width:280px}
+.kg td.d .nax{float:left;position:relative;font-size:9px;line-height:1;margin:-1px 0 0 -2px;font-weight:400} .kg td.d .nax i{font-style:normal;opacity:.45;filter:grayscale(1)} .kg td.d .nax s{position:absolute;left:-1px;top:-3px;color:#d0312d;font-size:13px;font-weight:900;text-decoration:none}
+.nax-l{position:relative;font-weight:400;margin-right:3px} .nax-l s{position:absolute;left:0;top:-4px;color:#d0312d;font-weight:900;text-decoration:none}
 </style>
 </head>
 <body>
@@ -366,7 +369,7 @@ td.lpv{font-style:italic;color:#6b4fa0}.lpMiss{margin:14px 0;padding:10px;border
           <span title="挽回を足した日。太字は足したあとの計画（中身はマウスで）"><i style="background:#fff;box-shadow:inset 0 -3px 0 #3b63d6"></i>挽回</span>
           <span title="先行で減らした日"><i style="background:#fff;box-shadow:inset 0 -3px 0 #2f9e62"></i>調整</span>
           <span id="holLeg" title="SharedMasters の会社の年間休日。日付の見出しをダブルクリックで工場だけの休み・出勤に切り替え"><i style="background:#eceef4"></i>休み</span>
-          <span title="今日から先で、計画があるのに担当が入っていないマス。押すと担当パネル"><b class="na-l">👤</b>担当なし</span>
+          <span title="今日から先で、計画があるのに担当が入っていないマス。押すと担当パネル"><b class="na-l">👤</b>担当なし</span><span title="過ぎた日で、計画か実績があるのに担当が入っていなかったマス"><b class="nax-l">👤<s>×</s></b>担当なし（過ぎた日）</span>
           <span title="HTML だけで入れた値（Excel と違う）"><b style="color:var(--purple);text-decoration:underline dotted">8</b>HTML だけ</span>
         </div>
       </div>
@@ -826,12 +829,14 @@ function rowHtml(ri, first) {
     const ac = (ed[G.cellKey(r, iso, 'a')] ? ' hin' : '') + ' ' + G.actState(j, bi, pv, av) + (S.edits[ri + ':a:' + j] ? ' chgd' : '') + (aEd ? '' : ' ro');
     /* 挽回・調整はフレームの製造計画と同じ見せ方：合計の数を太字にして下に線。中身はマウスで */
     const rt = rc ? `もとの計画 ${fmt(pv - rc)} ${rc > 0 ? '＋ 挽回' : '− 調整'} ${fmt(Math.abs(rc))}` : '';
-    const tt = [rt, names].filter(Boolean).join('\n');
+    const tt = [rt, names || ((pv > 0 || av > 0) && j <= bi ? '担当が入っていません' : '')].filter(Boolean).join('\n');
     /* 今日から先で、計画があるのに担当が入っていないマスには 👤（押すと担当パネル） */
-    const na = html && pv > 0 && j > bi && !st[iso] && !c.outside ? '<b class="na" data-na title="担当がまだ入っていません（押すと担当パネル）">👤</b>' : '';
+    const na = html && pv > 0 && j > bi && !st[iso] && !c.outside ? '<b class="na" data-na title="担当がまだ入っていません（押すと担当パネル）">👤</b>'
+      /* 過ぎた日で、計画か実績があるのに担当が入っていなかったマスは 👤× */
+      : (pv > 0 || av > 0) && j <= bi && !st[iso] && !c.outside ? '<b class="nax"><i>👤</i><s>×</s></b>' : '';
     const pn = st[iso] && pv ? `<i class="pn">${st[iso].length}人</i>` : '';
-    p += `<td class="d${off}${tod}${pc}" id="c-${ri}-p-${j}"${tt ? ` title="${esc(tt)}"` : ''}>${na}${pn}${pv == null ? '' : fmt(pv)}</td>`;
-    a += `<td class="d${off}${tod}${ac}" id="c-${ri}-a-${j}"${names ? ` title="${esc(names)}"` : ''}>${av == null ? '' : fmt(av)}</td>`;
+    p += `<td class="d${off}${tod}${pc}" id="c-${ri}-p-${j}"${tt ? ` data-tip="${esc(tt)}"` : ''}>${na}${pn}${pv == null ? '' : fmt(pv)}</td>`;
+    a += `<td class="d${off}${tod}${ac}" id="c-${ri}-a-${j}"${names ? ` data-tip="${esc(names)}"` : ''}>${av == null ? '' : fmt(av)}</td>`;
   });
   let cr = '';
   if (S.cum) {
@@ -1242,5 +1247,23 @@ window.addEventListener('beforeunload', e => { if (Object.keys(S.edits).length |
 <script src="gse_kanri_calc.js?v=20261203e"></script>
 <script src="gse_kanri_tabs.js?v=20261209b"></script>
 <script>init();</script>
+<div id="cellTip" hidden></div>
+<script>
+/* 管理表のマスにマウスを乗せると、すぐに担当（と挽回の中身）を出す */
+(function () {
+  const tip = document.getElementById('cellTip'); let cur = null;
+  document.addEventListener('mouseover', e => {
+    const td = e.target.closest && e.target.closest('#kgBody td[data-tip]');
+    if (td === cur) return; cur = td;
+    if (!td) { tip.hidden = true; return; }
+    tip.textContent = td.dataset.tip; tip.hidden = false;
+    const b = td.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    let x = b.left + b.width / 2 - w / 2, y = b.top - h - 6;
+    if (y < 4) y = b.bottom + 6; x = Math.max(4, Math.min(innerWidth - w - 4, x));
+    tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  });
+  document.addEventListener('scroll', () => { tip.hidden = true; cur = null; }, true);
+})();
+</script>
 </body>
 </html>
