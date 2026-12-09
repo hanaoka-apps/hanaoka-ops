@@ -48,6 +48,9 @@
   .kg.fac3 .f2{min-width:150px;max-width:150px} .kg.fac3 .f3{left:226px} .kg.fac3 .f4{left:264px} .kg.fac3 .f5{left:324px} .kg.fac3 .f6{left:384px}
   .pt{display:inline-flex;align-items:center;justify-content:center;min-width:44px;border-radius:5px;padding:1px 6px;margin-right:6px;font-size:11px;font-weight:800;vertical-align:1px;letter-spacing:.02em}
   .pt svg{width:22px;height:15px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+  .nk{display:inline-block;border-radius:999px;padding:0 8px;font-size:11px;font-weight:800;border:1px solid transparent;vertical-align:1px;line-height:18px}
+  button.nk{cursor:pointer;font-family:inherit} button.nk:hover{filter:brightness(.95)}
+  .nk-out{background:var(--surface-2,#eef1f7);color:var(--sub);border-color:var(--line,#d8dde8)} .nk-in{background:var(--navy);color:#fff}
   .pt-0{background:#1d5fb4;color:#fff} .pt-1{background:#c25a1c;color:#fff} .pt-2{background:#1f7a45;color:#fff} .pt-k{background:var(--navy);color:#fff}
   .ptlegend{display:flex;gap:14px;align-items:center;font-size:12px;color:var(--sub);margin:6px 0 0} .ptlegend .pt{margin-right:4px}
   .kg .f2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -309,7 +312,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261209b"></script>
+<script src="nouki_kaitou_core.js?v=20261210a"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -331,7 +334,7 @@ const mdS = d => d ? `${d.getMonth() + 1}/${d.getDate()}` : '';
 
 let pca = null, account = null;
 let S = { jd: {}, jdState: '', smDrive: null, FR: null, PL: null, xlMeta: null, sample: false, errs: [], last: null, today: new Date(),
-          grp: '', view: 'day', span: 'near', edits: {}, capEdits: {}, cntEdits: {}, proc: '', src: srcPref(), kj: undefined, xlKanri: null, saving: false, wk: 0, order: 'item', sort: { key: 'ship', dir: 1 }, sheetKind: '', fac: facPref() };
+          grp: '', view: 'day', span: 'near', edits: {}, capEdits: {}, cntEdits: {}, procEdits: {}, proc: '', src: srcPref(), kj: undefined, xlKanri: null, saving: false, wk: 0, order: 'item', sort: { key: 'ship', dir: 1 }, sheetKind: '', fac: facPref() };
 
 /* 工場の計画・実績をどこから読むか：'excel'（今）／'html'（試行。SharedMasters の frame_kanri.json）。見る人ごとの設定 */
 /* 2026/12/2 から本番：工場の計画・実績は HTML（frame_kanri.json）だけ。Excel は読み込みの元（最初の 1 回）と、休日・フレームの名前の予備 */
@@ -416,7 +419,7 @@ async function loadAll() {
 const REGEN_JOB = 'sales_master';
 let stopRegen = null;
 async function requestRegen() {
-  const unsaved = Object.keys(S.edits).length + Object.keys(S.capEdits).length + Object.keys(S.cntEdits).length;
+  const unsaved = Object.keys(S.edits).length + Object.keys(S.capEdits).length + Object.keys(S.cntEdits).length + Object.keys(S.procEdits).length;
   if (!confirm((unsaved ? '保存していないマスは消えます。\n' : '') + '最新のデータを読み込み、SMILE の最新の受注・売上で集計し直します（所要時間 約10分。終わると自動で画面が新しくなります）。よろしいですか？')) return;
   loadAll();   // 保存済みの最新（ほかの人が保存した計画など）は、すぐに出す
   const btn = $('regenBtn'), since = Date.now();
@@ -507,7 +510,7 @@ function mergeLift(K) {
 }
 function useKanri() {
   if (!S.FR) return;
-  S.edits = {}; S.capEdits = {}; S.cntEdits = {};
+  S.edits = {}; S.capEdits = {}; S.cntEdits = {}; S.procEdits = {};
   if (S.src === 'html' && S.kj) {
     try { S.FR.kanri = mergeLift(NC.kanriFromJson(S.kj.js)); return; } catch (e) { S.errs.push('HTML の保存ファイルを読めませんでした：' + e.message); }
   }
@@ -517,7 +520,7 @@ function useKanri() {
 async function saveKanri() {
   if (S.saving) return;
   const K = S.FR.kanri, keys = Object.keys(S.edits);
-  if (!keys.length && !Object.keys(S.capEdits).length && !Object.keys(S.cntEdits).length) return;
+  if (!keys.length && !Object.keys(S.capEdits).length && !Object.keys(S.cntEdits).length && !Object.keys(S.procEdits).length) return;
   S.saving = true; updChg();
   try {
     const by = account ? (account.name || account.username || '') : '', at = new Date().toISOString();
@@ -534,6 +537,7 @@ async function saveKanri() {
         r.act[di] = v;
       }
     });
+    Object.keys(S.procEdits).forEach(ri => { const e = S.procEdits[ri]; log.push({ at, by, kind: '内外', item: rows[ri].item, proc: rows[ri].proc, from: e.from, to: e.to }); });   // 絞りの入荷⇄内作の切り替え（行の名前はもう変えてある）
     Object.keys(S.capEdits).forEach(pr => log.push({ at, by, kind: '能力', proc: pr, from: (K.caps || {})[pr] == null ? '' : String(K.caps[pr]), to: S.capEdits[pr] == null ? '' : String(S.capEdits[pr]) }));
     const caps = Object.assign({}, K.caps || {}, S.capEdits); Object.keys(caps).forEach(k => { if (caps[k] == null) delete caps[k]; });
     const counts = JSON.parse(JSON.stringify(K.counts || {}));
@@ -1030,7 +1034,23 @@ const PART_ICON = {
   '下部フレーム': '<svg viewBox="0 0 24 16"><rect x="2" y="4" width="20" height="6" rx="1"/><circle cx="6" cy="13" r="2"/><circle cx="18" cy="13" r="2"/></svg>',
   '完組': '<svg viewBox="0 0 24 16"><path d="M3 3h16M5 4l12 8M17 4L5 12M2 13h18"/></svg>' };
 /* 工程名の表示。第三工場は「部品・工程」を、部品の絵（色つき）＋工程に短くする。部品名はマウスを乗せると出る */
-function procLabel(r) {
+/* 絞りの外作（入荷）⇄内作を切り替える。その品目の絞りの行の名前を変える（計画・実績の数字はそのまま）。保存すると決まる。
+   工程ごとの計画では、絞り(入荷) と 絞り(内作) が別の工程として並ぶ */
+function toggleShibori(ri) {
+  const K = S.FR.kanri, r = K.rows[ri]; if (!r || !NC.isShibori(r.proc)) return;
+  const to = NC.otherShibori(r.proc);
+  if (K.rows.some((x, i) => i !== ri && x.item === r.item && x.proc === to)) { alert(`${r.item} にはもう「${to}」の行があります`); return; }
+  const was = S.procEdits[ri] ? S.procEdits[ri].from : r.proc;
+  r.proc = to;
+  if (was === to) delete S.procEdits[ri]; else S.procEdits[ri] = { from: was, to };
+  renderPlan(); updChg();
+}
+function procLabel(r, ri) {
+  if (NC.isShibori(r.proc) && ri < 0) return `絞り <span class="nk ${r.proc === '絞り(内作)' ? 'nk-in' : 'nk-out'}">${r.proc === '絞り(内作)' ? '内作' : '外作'}</span>`;
+  if (NC.isShibori(r.proc)) {   // 絞り：外作（入荷）⇄内作を押して切り替える（2026/12/10 花岡専務。DG を内作にするときなど）
+    const ins = r.proc === '絞り(内作)';
+    return `絞り <button type="button" class="nk ${ins ? 'nk-in' : 'nk-out'}" data-nk="${ri}" title="押すと${ins ? '外作（入荷）' : '内作'}に切り替え。数字はそのまま。保存すると決まる">${ins ? '内作' : '外作'}</button>`;
+  }
   if (!NC.LIFT_MODELS[r.item]) return esc(r.proc);
   const m = /^(テーブル|シザー|下部フレーム)・(.+)$/.exec(r.proc);
   if (m) return `<span class="pt pt-${['テーブル', 'シザー', '下部フレーム'].indexOf(m[1])}" title="${esc(m[1])}">${PART_TXT[m[1]]}</span>${esc(m[2])}`;
@@ -1058,9 +1078,9 @@ function gridHtml(K) {
       const lk = isLocked(k, K.dates[di]);
       return `<td class="ec ${dayCls(K.dates[di])}${st}${rcl}${key in S.edits ? ' chg' : ''}${lk ? ' lk' : ''}"${lk ? ` title="${k === 'p' ? '今日と過ぎた日の計画は変えられません（翌日以降の計画を直す）' : '過ぎた日の実績は変えられません（実績はその日の夜まで）'}"` : tip} data-k="${key}"${lk ? ' data-lk="1"' : ''}>${txt}</td>`;
     };
-    body += `<tr class="pl${ng}"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.note || r.proc)}">${procLabel(r)}${procInfoIcon(r)}</td><td class="fx f3">計画</td>` +
+    body += `<tr class="pl${ng}"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.note || r.proc)}">${procLabel(r, ri)}${procInfoIcon(r)}</td><td class="fx f3">計画</td>` +
       `<td class="fx f4" id="ld-${ri}">${fmt(c.land)}</td><td class="fx f5" id="nx-${ri}">${c.next ? fmt(c.next) : ''}</td><td class="fx f6" id="rp-${ri}">${recCell(c)}</td>${ds.map((d, i) => cell('p', i)).join('')}</tr>`;
-    body += `<tr class="ac"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.proc)}">${procLabel(r)}${procInfoIcon(r)}</td><td class="fx f3">実績</td><td class="fx f4"></td><td class="fx f5"></td>` +
+    body += `<tr class="ac"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.proc)}">${procLabel(r, -1)}${procInfoIcon(r)}</td><td class="fx f3">実績</td><td class="fx f4"></td><td class="fx f5"></td>` +
       `<td class="fx f6" id="dl-${ri}">${delayCell(c)}</td>${ds.map((d, i) => cell('a', i)).join('')}</tr>`;
     body += countRow(r, from, ds);
   });
@@ -1327,7 +1347,7 @@ function rulesHtml() {
   </ul></details>`;
 }
 function updChg() {
-  const n = Object.keys(S.edits).length + Object.keys(S.capEdits).length + Object.keys(S.cntEdits).length, html = S.src === 'html', canSave = html && S.kj && !S.sample;
+  const n = Object.keys(S.edits).length + Object.keys(S.capEdits).length + Object.keys(S.cntEdits).length + Object.keys(S.procEdits).length, html = S.src === 'html', canSave = html && S.kj && !S.sample;
   document.querySelectorAll('#srcSeg [data-src]').forEach(b => b.setAttribute('aria-pressed', b.dataset.src === S.src));
   $('trialMsg').innerHTML = S.sample ? '見本データです（保存されません）' : !html
     ? 'Excel の数字を出しています。ここでマスを変えても<b>保存されません</b>（試すだけ）'
@@ -1526,8 +1546,9 @@ $('planBody').addEventListener('change', e => {   // 入れ終わったら「0+1
   inp.parentElement.title = rc ? `${v}台のうち挽回 ${rc}` : '';
 });
 $('srcSeg').onclick = e => { const b = e.target.closest('[data-src]'); if (b && b.dataset.src !== S.src) { if (Object.keys(S.edits).length && !confirm('変えたマスは消えます。切り替えますか？')) return; setSrc(b.dataset.src); } };
-window.addEventListener('beforeunload', e => { if (S.src === 'html' && (Object.keys(S.edits).length || Object.keys(S.capEdits).length || Object.keys(S.cntEdits).length)) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', e => { if (S.src === 'html' && (Object.keys(S.edits).length || Object.keys(S.capEdits).length || Object.keys(S.cntEdits).length || Object.keys(S.procEdits).length)) { e.preventDefault(); e.returnValue = ''; } });
 $('planBody').addEventListener('click', e => {
+  { const b = e.target.closest && e.target.closest('button[data-nk]'); if (b) { e.preventDefault(); toggleShibori(+b.dataset.nk); return; } }
   { const b = e.target.closest && e.target.closest('[data-pi]'); if (b) { e.preventDefault(); const [it, ...pr] = b.dataset.pi.split('|'); showProcInfo(it, pr.join('|')); return; } }
   { const td = e.target.closest && e.target.closest('td.ec[data-k]'); if (td && !selMulti() && !e.ctrlKey && !e.metaKey) cellInput(td, true); }
   const w = e.target.closest('[data-wk]'); if (w) { const v = +w.dataset.wk; S.wk = v === 0 ? 0 : (S.wk || 0) + v; renderPlan(); }
@@ -1569,7 +1590,7 @@ function revealCell(td) {
 $('planCheck').onclick = e => $('allocBody').onclick(e);
 document.addEventListener('click', e => {
   if (e.target.closest && e.target.closest('[data-save]')) saveKanri();
-  if (e.target.closest && e.target.closest('[data-reset]')) { S.edits = {}; S.capEdits = {}; S.cntEdits = {}; renderPlan(); }
+  if (e.target.closest && e.target.closest('[data-reset]')) { S.edits = {}; S.capEdits = {}; S.cntEdits = {}; S.procEdits = {}; loadAll(); }
 });
 /* 実棚（夜に数えた数）の入力。引き当てと、製造計画・実績の「在庫（夜に数える）」の行の両方 */
 const onCount = e => {
