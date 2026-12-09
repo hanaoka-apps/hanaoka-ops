@@ -13,7 +13,7 @@
   ・FUJIN の「製造計画・納期」から開く（2026/12/2 から旧「納期確認」と入れ替え）。画面は 3 つ：①製造計画・実績 ②納期回答 ③引き当て。
   ・外作フレームの工場の計画・実績は、この画面で入れて SharedMasters の frame_kanri.json に保存する（2026/12/2 から。Excel「販売計画_管理表」は使用停止・見るだけ）。
   ・遅れている工程で今日から先の計画を増やすと、その分は自動で挽回分（遅延から外して数える）。
-  ・注残は FUJIN の item_history.json（1日2回）、出荷実績は ship_index.json（毎時・「再集計をリクエスト」でも）、起点在庫は frame_stock.json、休日は会社の共通予定表。
+  ・注残は FUJIN の item_history.json（1日2回。RPA でも作り直す予定）、出荷実績は ship_index.json（毎時）。「再集計をリクエスト」は HUB の営業と同じ sales_master、起点在庫は frame_stock.json、休日は会社の共通予定表。
   ・ハンドル・キャスターは FUJIN の plan_ledger.json を読む。
   ・ブラウザには何も残さない（業務データは SharePoint だけ）。
   計算は nouki_kaitou_core.js（テスト tests/test_nouki_kaitou_core.cjs）。
@@ -262,7 +262,7 @@
   <header>
     <h1>製造計画・納期</h1>
     <div class="src" id="srcInfo"></div>
-    <button class="btn ghost" id="regenBtn" title="すぐに保存済みの最新データ（工場の計画・FUJIN の注残など）を読み込み、あわせて RPA専用機に SMILE の出荷・受注の出し直しを頼む。終わったら自動でもう一度読み込む">🔄 再集計をリクエスト（所要時間 約10分）</button>
+    <button class="btn ghost" id="regenBtn" title="すぐに保存済みの最新データ（工場の計画・FUJIN の注残など）を読み込み、あわせて RPA専用機に SMILE の受注・売上の出し直しを頼む（HUB の営業の再集計と同じ）。終わったら自動でもう一度読み込む">🔄 再集計をリクエスト（所要時間 約10分）</button>
     <span id="regenStatus" class="sub"></span>
   </header>
   <div class="tabs" role="tablist">
@@ -410,14 +410,14 @@ async function loadAll() {
   afterLoad();
   if (S.FR && !S.FR.autoOrders) enrichDates(S.FR.orders.map(o => o.no));
 }
-/* 「再集計をリクエスト」：RPA専用機に ship_export（SMILE の出荷明細・受注明細を出力し ship_index.json を作り直す）を頼む。
-   Sales HUB の再集計と同じ仕組み（rpa_queue.js）。終わって ship_index.json が新しくなったら読み直す。
-   注残の元（item_history.json）は FUJIN が 1 日 2 回作るので、新しい受注はそちらの更新で入る */
-const REGEN_JOB = 'ship_export';
+/* 「再集計をリクエスト」：HUB の営業の「再集計をリクエスト」と同じ sales_master を RPA専用機に頼む（2026/12/9 花岡専務）。
+   SMILE の受注明細・売上明細を出し直す。注残の元（item_history.json）も RPA で作り直す予定（専務が RPA の構成を変える）。
+   出荷実績（ship_index.json）は毎時の自動で新しくなる。終わったら注残（item_history.json）が新しくなるのを待って読み直す */
+const REGEN_JOB = 'sales_master';
 let stopRegen = null;
 async function requestRegen() {
   const unsaved = Object.keys(S.edits).length + Object.keys(S.capEdits).length + Object.keys(S.cntEdits).length;
-  if (!confirm((unsaved ? '保存していないマスは消えます。\n' : '') + '最新のデータを読み込み、SMILE の最新の出荷・受注で集計し直します（所要時間 約10分。終わると自動で画面が新しくなります）。よろしいですか？')) return;
+  if (!confirm((unsaved ? '保存していないマスは消えます。\n' : '') + '最新のデータを読み込み、SMILE の最新の受注・売上で集計し直します（所要時間 約10分。終わると自動で画面が新しくなります）。よろしいですか？')) return;
   loadAll();   // 保存済みの最新（ほかの人が保存した計画など）は、すぐに出す
   const btn = $('regenBtn'), since = Date.now();
   btn.disabled = true; btn.textContent = '送信中…';
@@ -439,12 +439,12 @@ function watchRegen(name, since) {
     else if (s.state === 'done') {
       if (stopRegen) stopRegen(); stopRegen = null;
       st.textContent = '完了。ファイルの同期を待っています…';
-      const d = await smDrive(), end = Date.now() + 5 * 60 * 1000;
+      const d = await smDrive(), end = Date.now() + 5 * 60 * 1000; let fresh = false;
       while (Date.now() < end) {
-        try { const m = await gget(`/drives/${d}/root:/ship_index.json?$select=lastModifiedDateTime`); if (Date.parse(m.lastModifiedDateTime) > since) break; } catch (e) {}
+        try { const m = await gget(`/drives/${d}/root:/item_history.json?$select=lastModifiedDateTime`); if (Date.parse(m.lastModifiedDateTime) > since) { fresh = true; break; } } catch (e) {}
         await new Promise(r => setTimeout(r, 15000));
       }
-      st.textContent = '✅ 再集計しました'; btn.disabled = false; btn.textContent = '🔄 再集計をリクエスト（所要時間 約10分）';
+      st.textContent = fresh ? '✅ 再集計しました' : '✅ SMILE の出し直しが終わりました（注残はまだ前のままです。作り直されたら新しくなります）'; btn.disabled = false; btn.textContent = '🔄 再集計をリクエスト（所要時間 約10分）';
       if (!Object.keys(S.edits).length) loadAll(); else st.textContent += '（入力中のマスがあるので、保存してから画面を開き直してください）';
     } else {
       if (stopRegen) stopRegen(); stopRegen = null;
