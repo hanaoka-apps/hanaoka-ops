@@ -19,20 +19,28 @@
      unknown : { state }               … 同期の途中などで一時的に見つからない（待ち続けてよい）
      timeout : { state }               … watch の上限時間を過ぎた
    workerOk が false のときは、RPA専用機の常駐スクリプトが止まっている（_rpa_queue/heartbeat.json が
-   20分以上更新されていない）。RpaQueue.workerWarning(s) で画面に出す文言が取れる。 */
+   20分以上更新されていない）。RpaQueue.workerWarning(s) で画面に出す文言が取れる。
+
+   別の専用機に頼むとき（例 WEB・FAX専用機の勤怠の取り直し）は、置き場所と専用機の名前を変える：
+     RpaQueue.init({ getToken, driveId, root: '_webfax_queue', workerName: 'WEB・FAX専用機' });
+   その専用機が依頼ファイルに書き足す項目も status で返す：
+     pending : scheduledAt（取る予定の時刻）・note
+     done    : note
+     failed  : rejected（断った）・blocked（失敗が続いて止めている）・retryAfter
+   RpaQueue.health() の jobs には heartbeat.json の jobs（仕事ごとの「いつのデータか」など）がそのまま入る。 */
 const RpaQueue = (() => {
   const GRAPH = 'https://graph.microsoft.com/v1.0';
-  const ROOT = '_rpa_queue';
   // 常駐スクリプトは動いている印(heartbeat.json)を5分ごとに書く。同期の遅れも見込んで20分で「応答なし」
   const HEARTBEAT_STALE_MS = 20 * 60 * 1000;
   let cfg = null;
 
-  function init({ getToken, driveId, getWriteToken }) {
-    cfg = { getToken, driveId, getWriteToken: getWriteToken || getToken };
+  // root：SharedMasters の中の依頼の置き場所（省略時 _rpa_queue）。workerName：画面に出す専用機の名前
+  function init({ getToken, driveId, getWriteToken, root = '_rpa_queue', workerName = 'RPA専用機' }) {
+    cfg = { getToken, driveId, getWriteToken: getWriteToken || getToken, root, workerName };
   }
 
   function itemUrl(folder, name) {
-    const path = [ROOT, folder, name].filter(Boolean).map(encodeURIComponent).join('/');
+    const path = [cfg.root, folder, name].filter(Boolean).map(encodeURIComponent).join('/');
     return `${GRAPH}/drives/${cfg.driveId}/root:/${path}`;
   }
 
@@ -130,6 +138,8 @@ const RpaQueue = (() => {
         job: (hb && hb.job) || '',
         // 専用機が対応している機能（heartbeat.json の features。例 ['tempDeliveryCodes']）。無い・古い版は空
         features: hb && Array.isArray(hb.features) ? hb.features.map(String) : [],
+        // 仕事ごとの状態（WEB・FAX専用機の dataAt・nextManualAt など）。無い専用機は空
+        jobs: (hb && hb.jobs && typeof hb.jobs === 'object') ? hb.jobs : {},
       };
     } catch (e) {
       console.warn('[RpaQueue] 稼働状況の確認に失敗', e);
@@ -149,7 +159,8 @@ const RpaQueue = (() => {
       const d = new Date(s.workerSeenAt);
       seen = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     }
-    return `⚠️ RPA専用機が応答していません（最終応答: ${seen}）。RPA専用機が動いているか確認してください（依頼は残っているので、動けば順番に処理されます）`;
+    const worker = (cfg && cfg.workerName) || 'RPA専用機';
+    return `⚠️ ${worker}が応答していません（最終応答: ${seen}）。${worker}が動いているか確認してください（依頼は残っているので、動けば順番に処理されます）`;
   }
 
   async function status(name) {
@@ -159,16 +170,26 @@ const RpaQueue = (() => {
       // 自分より前の別ジョブの数（同じジョブはまとめて実行されるので数えない）＋実行中
       const job = jobOf(name);
       const before = new Set(pending.slice(0, idx).map(jobOf).filter(j => j !== job));
-      return withHealth({ state: 'pending', ahead: before.size + (running.length ? 1 : 0) }, await health());
+      const s = { state: 'pending', ahead: before.size + (running.length ? 1 : 0) };
+      // 専用機が「待たせている」ときは、取る予定の時刻と説明を書き足している
+      const p = await read('pending', name).catch(() => null);
+      if (p && p.scheduledAt) s.scheduledAt = p.scheduledAt;
+      if (p && p.note) s.note = p.note;
+      return withHealth(s, await health());
     }
     if (running.includes(name)) {
       const r = await read('running', name);
       return withHealth({ state: 'running', startedAt: r && r.startedAt }, await health());
     }
     const done = await read('done', name);
-    if (done) return { state: 'done', startedAt: done.startedAt, finishedAt: done.finishedAt };
+    if (done) return { state: 'done', startedAt: done.startedAt, finishedAt: done.finishedAt, note: done.note || '' };
     const failed = await read('failed', name);
-    if (failed) return { state: 'failed', finishedAt: failed.finishedAt, error: failed.error || '' };
+    if (failed) {
+      return {
+        state: 'failed', finishedAt: failed.finishedAt, error: failed.error || '',
+        rejected: !!failed.rejected, blocked: !!failed.blocked, retryAfter: failed.retryAfter || '',
+      };
+    }
     return { state: 'unknown' };
   }
 
