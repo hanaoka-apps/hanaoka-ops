@@ -988,7 +988,8 @@ function masterKeys() {
 function addToMaster(co, model) {
   const sh = S.tj && S.tj.js.sheets['案件マスタ']; if (!sh) return flash('案件マスタがまだありません');
   if (S.src !== 'html' || S.sample) return flash('入れるときは「HTML で入れる」に切り替えます');
-  for (let r = 5; r <= 104; r++) { if (!sh.cells['A' + r] && !sh.cells['B' + r]) { tgSet('A' + r, co, '案件マスタ'); tgSet('B' + r, model, '案件マスタ'); renderTabs(); updTrial && updTrial(); flash(`案件マスタの ${r} 行目に「${co} ${model}」を足しました（まだ保存していません）`); return; } }
+  const tx = k => sh.cells[k] ? String(sh.cells[k].t == null ? '' : sh.cells[k].t).trim() : '';
+  for (let r = 5; r <= 104; r++) { if (!tx('A' + r) && !tx('B' + r)) { tgSet('A' + r, co, '案件マスタ'); tgSet('B' + r, model, '案件マスタ'); renderTabs(); updTrial && updTrial(); flash(`案件マスタの ${r} 行目に「${co} ${model}」を足しました（まだ保存していません）`); return; } }
   flash('案件マスタに空いている行がありません');
 }
 document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-lpadd]'); if (!b) return; const [co, model] = JSON.parse(b.dataset.lpadd); addToMaster(co, model); });
