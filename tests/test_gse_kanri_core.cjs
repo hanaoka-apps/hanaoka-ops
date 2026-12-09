@@ -311,3 +311,13 @@ console.log('ok gse_kanri_core');
   assert.strictEqual(G.longKey('A社', 'X1(メッキ)'), G.longKey('A社', 'X1'));
   console.log('ok parseLongPlan');
 }
+
+/* 遅れがあっても、累計計画が受注数まで入っていれば「挽回✓」（残りは全部今日以降の計画にある） */
+{
+  const G = require("../gse_kanri_core.js");
+  assert.strictEqual(G.delayStatus(3, 0, 0, 0).ok, true);
+  assert.strictEqual(G.delayStatus(3, 0, 0, -1).ok, true);
+  assert.strictEqual(G.delayStatus(3, 0, 0, 2).text, '挽回なし');
+  assert.strictEqual(G.delayStatus(3, 3, 0, 5).ok, true);
+  console.log('ok delay covered by order');
+}

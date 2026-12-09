@@ -280,6 +280,8 @@
     if (delay == null || delay === 0) return null;
     if (delay > 0) {
       if (recPlus >= delay) return { ok: true, text: '挽回✓' };
+      /* 累計計画が受注数まで入っていれば、残りは全部今日以降の計画に入っている＝遅れも取り戻す計画になっている */
+      if (diff != null && diff <= 0) return { ok: true, text: '挽回✓', byOrder: true };
       return { ok: false, text: recPlus > 0 ? '挽回' + recPlus : '挽回なし', rest: recPlus > 0 ? delay - recPlus : null };
     }
     var ah = -delay;
