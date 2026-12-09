@@ -17,9 +17,11 @@ from openpyxl.utils import get_column_letter
 # GitHub Actions のコンピューターの時計は世界標準時。日付・時刻は日本時間で作る（2026-12-01）。
 # 世界標準時のままだと、朝 9時より前のビルドで「今日」「在庫基準日」が前の日になり、
 # 画面の「生成」の時刻も9時間ずれていた。（手元の Windows はもともと日本時間なので何もしない）
+# Windows では TZ に "Asia/Tokyo" を入れると読めずに世界標準時になってしまうので、
+# tzset がある Linux（Actions）のときだけ入れる（2026-12-09。RPA専用機でビルドするようになって分かった）
 import time as _time
-os.environ["TZ"] = "Asia/Tokyo"
 if hasattr(_time, "tzset"):
+    os.environ["TZ"] = "Asia/Tokyo"
     _time.tzset()
 
 # ── パス解決 (2026-06-10 CI対応リファクタ) ───────────────────────────────
