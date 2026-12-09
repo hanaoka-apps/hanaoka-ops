@@ -185,6 +185,7 @@ function monthEnd(ym){const [y,m]=ym.split('/').map(Number);return new Date(y,m,
 function payDate(ym,due){const [y,mo]=ym.split('/').map(Number);let day=due==='10日'?10:due==='20日'?20:new Date(y,mo,0).getDate();let d=new Date(y,mo-1,day);while(d.getDay()===0||d.getDay()===6)d.setDate(d.getDate()-1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 const iv=(f,d)=>f[F(INV,d)];
 const DEBIT_METHODS=['口座振替','納税'];   // 口座から落ちる（振込・でんさいの出力は無い）。納税＝e-Tax で申告・納付
+const PREPAY_METHODS=['総合振込','でんさい','海外送金','現金'];   // 急ぎで先に払えるもの（先行支払済）。口座振替・納税は引落、相殺・調整はお金が動かない
 // 日付の列（日付のみ）→ 日本の日付 YYYY-MM-DD（00:00Z でも 前日15:00Z でも同じ日になる）
 const jstDay=v=>{if(!v)return '';const d=new Date(v);if(isNaN(d))return '';return new Date(d.getTime()+9*3600e3).toISOString().slice(0,10);};
 // 経費の請求書に入っている振込先（ap_expense.html で人が確かめたもの）
@@ -332,7 +333,7 @@ function detailCard(){
           <td style="font-size:12px">${esc(pv(p,'期日')||pv(p,'実支払日')||'')}</td>
           <td style="font-size:12px">${m==='総合振込'?(bc?`${esc(bc)}-${esc(pv(p,'支店コード'))} ****${esc(String(pv(p,'口座番号')||'').slice(-4))}`:'<span class="ng">口座未登録</span>'):''}</td>
           <td><span class="st ${pv(p,'承認状態')===FINAL?'st-ok':'st-prep'}">${esc(pv(p,'承認状態')||'起票')}</span>${ps!=='未'?` <span class="st st-out">${esc(ps)}</span>`:''}</td>
-          <td>${ps==='先行支払済'?`<button data-unpre="${p.id}" style="padding:1px 8px;font-size:12px">先行支払を取り消す</button>`:ps==='未'&&m==='総合振込'?`<button data-pre="${p.id}" style="padding:1px 8px;font-size:12px" title="急ぎで先に振込済み。全銀の出力から外し、報告には残す">先行支払済</button>`:''}</td></tr>`;}).join('')).join('')}</table></div>`;}
+          <td>${ps==='先行支払済'?`<button data-unpre="${p.id}" style="padding:1px 8px;font-size:12px">先行支払を取り消す</button>`:ps==='未'&&PREPAY_METHODS.includes(m)?`<button data-pre="${p.id}" style="padding:1px 8px;font-size:12px" title="請求書どおりの支払を、急ぎで支払回より先に払った。振込・でんさいの出力から外し、決裁と報告には残す">先行支払済</button>`:''}</td></tr>`;}).join('')).join('')}</table></div>`;}
 function wire(){
   const on=(id,fn)=>{const e=$(id);if(e)e.onclick=fn;};
   on('bGen',generate);on('bSum',()=>printRoundSummary(st.round));on('bVerify',()=>verifyRound(st.round));on('bZen',outputZengin);on('bDen',outputDensai);on('bSmile',outputSmileDenpyo);on('bJnl',outputJournal);
@@ -401,7 +402,7 @@ async function generateRun(){
       try{await gpatch(`/sites/${AP_SITE}/lists/${PI.id}/items/${ex.id}/fields`,fields);upd++;log.push(`✏ ${dft.name}／${dft.method}／${yen(dft.amount)}`);}catch(e){log.push(`❌ ${dft.name}：${e.message}`);}continue;}
     fields.Title=`${ym} ${due} ${dft.name}`;set('決済月',ym);set('支払日区分',due);set('実支払日',dft.prepaid&&dft.ppdate?dft.ppdate:dft.pdate||payDate(ym,due));set('支払先名',dft.name);set('支払先コード',dft.code);set('支払手段',dft.method);set('拠点',dft.loc);
     set('承認状態','起票');set('支払状態',dft.prepaid?'先行支払済':'未');
-    const memo=[];if(dft.prepaid)memo.push('経費側で先行支払済（急ぎ振込）');if(dft.method==='総合振込'&&!snap.BankCode&&!dft.prepaid)memo.push('⚠振込先口座未登録（AP_VendorBank）');if(dft.fee)memo.push(`振込手数料 ${dft.fee} 円を差し引き（先方負担）`);
+    const memo=[];if(dft.prepaid)memo.push('経費側で先行支払済（急ぎ支払）');if(dft.method==='総合振込'&&!snap.BankCode&&!dft.prepaid)memo.push('⚠振込先口座未登録（AP_VendorBank）');if(dft.fee)memo.push(`振込手数料 ${dft.fee} 円を差し引き（先方負担）`);
     if(memo.length)set('メモ',memo.join(' '));
     try{await gpost(`/sites/${AP_SITE}/lists/${PI.id}/items`,{fields});made++;log.push(`✅ ${dft.name}／${dft.method}／${yen(dft.amount)}`);}catch(e){log.push(`❌ ${dft.name}：${e.message}`);}}
   for(const p of Object.values(byKey)){const src=pv(p,'元')||'';if(src!=='仕入（SMILE取込）'&&src!=='経費')continue;if(['EB出力済','支払済'].includes(pv(p,'支払状態')))continue;
@@ -662,10 +663,10 @@ function outList(method){const v=st.verified[st.round];if(!v||!v.every(c=>c.ok))
   return piOf(st.round).filter(p=>pv(p,'承認状態')===FINAL&&(!method||pv(p,'支払手段')===method)&&!['先行支払済','支払済'].includes(pv(p,'支払状態')||''));}
 async function markOutput(){for(const d of deptsOf(st.round)){const b=batchOf(st.round,d);if(b&&sbv(b,'状態')==='決裁済み')await gpatch(`/sites/${AP_SITE}/lists/${SB.id}/items/${b.id}/fields`,{[F(SB,'状態')]:'出力済み',[F(SB,'出力日時')]:new Date().toISOString()});}}
 
-// 急ぎで先に振込済み → 全銀出力から除外・報告には残す
+// 急ぎで先に払った（振込・でんさい・海外送金・現金） → 振込・でんさいの出力から除外・決裁と報告には残す
 async function markPrepaid(id){const p=PI.items.find(x=>x.id===id);const b=p&&pv(p,'決裁バッチ');if(b){const bb=SB.items.find(x=>String(x.id)===b);if(bb&&LOCKED.includes(sbv(bb,'状態'))){snack('決裁中・決裁済みの支払は変えられません',true);return;}}
-  const d=prompt('急ぎで先行振込した「実支払日」を入力（YYYY-MM-DD）。全銀の出力からは外し、決裁と報告には「先行支払済」として残ります。',new Date().toISOString().slice(0,10));if(d==null)return;
-  try{await gpatch(`/sites/${AP_SITE}/lists/${PI.id}/items/${id}/fields`,{[F(PI,'支払状態')]:'先行支払済',[F(PI,'実支払日')]:d,[F(PI,'メモ')]:((pv(p,'メモ')||'')?pv(p,'メモ')+' / ':'')+'急ぎ先行振込（'+(acct.name||acct.username)+'）'});snack('先行支払済にしました');await reload();}catch(e){snack('エラー: '+e.message,true);}}
+  const d=prompt(`急ぎで先に払った「実支払日」を入力（YYYY-MM-DD）。支払方法：${pv(p,'支払手段')||'—'}。振込・でんさいの出力からは外し、決裁と報告には「先行支払済」として残ります。`,new Date().toISOString().slice(0,10));if(d==null)return;
+  try{await gpatch(`/sites/${AP_SITE}/lists/${PI.id}/items/${id}/fields`,{[F(PI,'支払状態')]:'先行支払済',[F(PI,'実支払日')]:d,[F(PI,'メモ')]:((pv(p,'メモ')||'')?pv(p,'メモ')+' / ':'')+'急ぎ先行支払（'+(pv(p,'支払手段')||'')+'・'+(acct.name||acct.username)+'）'});snack('先行支払済にしました');await reload();}catch(e){snack('エラー: '+e.message,true);}}
 async function unmarkPrepaid(id){if(!confirm('先行支払済を取り消して「未」に戻します。よろしいですか？'))return;
   try{await gpatch(`/sites/${AP_SITE}/lists/${PI.id}/items/${id}/fields`,{[F(PI,'支払状態')]:'未'});await reload();}catch(e){snack('エラー: '+e.message,true);}}
 
