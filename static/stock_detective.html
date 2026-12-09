@@ -2104,8 +2104,56 @@ async function readFactoryExcel(buf){
 }
 // 第二工場の棚卸一覧（FUJINで管理していないので、Excelの全行を確定在庫としてアプリで持つ）。2026-12-09 室長依頼
 // 見出しの名前で読む：数計（数量）・単価・工数・工数単位（無ければ社内工賃）・名称/覚書・種類・部門
+// 第二工場の集計シート（例：「2026年9月末第二工場棚卸」）を読む（2026-12-10 室長：第二はこのシートが集計）。
+// 「R◯年◯月末在庫」の見出しのいちばん新しい月の「金額」「工賃」を、鋼材・部品／完成品／加工部品のかたまりごとに読む。
+// 加工部品で「(TO)」「---」の行はグループの見出し（金額はグループの合計）なので数えない。シートの「合計」行と一致するかを確かめる。
+function readDai2Summary(aoa, sheet){
+  const T=v=>String(v==null?'':v).normalize('NFKC').replace(/\s+/g,'');
+  const N=v=>{ if(typeof v==='number') return v; const s=String(v==null?'':v).replace(/,/g,'').trim(); return /^-?\d+(\.\d+)?$/.test(s)?Number(s):null; };
+  const per=v=>{ const m=T(v).match(/R(\d+)年(\d+)月末在庫/); return m?Number(m[1])*100+Number(m[2]):0; };
+  const isName=v=>typeof v==='string' && T(v)!=='' && !/^[-–—()（）TO.]*$/.test(T(v)) && N(v)==null && !/^#/.test(T(v));
+  // 見出し：上の行に「R◯年◯月末在庫」、下の行に「金額」がある2行
+  const heads=[];
+  for(let p=0;p+1<aoa.length;p++){ const a=aoa[p]||[], b=aoa[p+1]||[];
+    for(let c=0;c<b.length;c++){ if(T(b[c])!=='金額') continue; const pr=per(a[c])||per(a[c-1]); if(pr) heads.push({p,c,pr}); } }
+  if(!heads.length) return null;
+  const L=Math.max(...heads.map(h=>h.pr));
+  const cur=heads.filter(h=>h.pr===L);
+  const rows=[], totals=[]; let grp='';
+  for(const h of cur){ const b=aoa[h.p+1]||[];
+    const qc=T(b[h.c-1])==='在庫数'?h.c-1:-1; let lc=-1; for(let k=h.c+1;k<=h.c+2;k++){ if(T(b[k])==='工賃'){ lc=k; break; } }
+    // 次に同じ列に見出しが来る行まで
+    const nx=heads.filter(x=>x.c===h.c&&x.p>h.p).map(x=>x.p); const end=nx.length?Math.min(...nx):aoa.length;
+    // 名前の列：金額の列より左で、ひとつ前の金額の列より右
+    const lefts=cur.filter(x=>x.p===h.p&&x.c<h.c).map(x=>x.c); const from=lefts.length?Math.max(...lefts)+1:0;
+    const isKako=(()=>{ for(let k=h.c;k>=from;k--){ if(T((aoa[h.p+1]||[])[k])==='加工部品'||T((aoa[h.p]||[])[k])==='加工部品') return true; } return false; })();
+    const blk=[];
+    for(let i=h.p+2;i<end;i++){ const x=aoa[i]||[]; let nm='';
+      for(let k=from;k<(qc>=0?qc:h.c);k++){ if(isName(x[k])) nm=String(x[k]).trim(); }
+      const amt=N(x[h.c]), lab=lc>=0?N(x[lc]):null;
+      if(!nm){ if(!amt&&!lab) continue; nm=`（名前なし・${i+1}行目）`; }
+      // 「(TO)」の行はグループの見出し（金額はグループの合計なので数えない）
+      if(isKako){ let hd=false; for(let k=from;k<h.c;k++){ const v=T(x[k]); if(v==='(TO)'||v==='---'){ hd=true; break; } } if(hd){ grp=nm; continue; } }
+      if(/^(小計|合計)$/.test(T(nm))||/合計金額$/.test(T(nm))){ if(T(nm)==='合計') totals.push({amt:amt||0, lab:lab||0}); continue; }
+      if(!amt&&!lab) continue;
+      const q=qc>=0?(N(x[qc])||0):0;
+      blk.push({nm, grp:isKako?grp:'', q, amt:amt||0, lab:lab||0, r:i+1}); }
+    const kind=isKako?'加工部品':(blk.some(g=>/完成/.test(g.nm))?'完成品':'鋼材・部品');
+    for(const g of blk){ const q=g.q>0?g.q:1;
+      rows.push({f:'第二', r:g.r, nm:g.nm, cls:kind, dai:kind, chu:kind==='鋼材・部品'?g.nm:(kind==='完成品'?'完成品':(g.grp||'加工部品')), place:'', q, un:'', u:g.amt/q, lab:g.lab/q, amt:g.amt, labAmt:g.lab, code:'', ans:'第二工場Excel（集計シート）'}); } }
+  const sum=rows.reduce((t,g)=>t+g.amt,0), lsum=rows.reduce((t,g)=>t+g.labAmt,0);
+  return {sheet, rows, period:L, sum, lsum, total:totals[0]||null};
+}
 async function readFactoryList(buf){
-  await needXlsx(); const wb=XLSX.read(buf,{type:'array'}); const rt=laborRate(baseCostMonth()); if(!rt) throw new Error('基準月のレートがありません');
+  await needXlsx(); const wb=XLSX.read(buf,{type:'array'});
+  // 先に集計シートを探す：名前に「第二工場棚卸」があるシート → なければ、読んだ金額がシートの「合計」と一致するシート
+  const sums=[]; for(const sn of wb.SheetNames){ const ws=wb.Sheets[sn]; if(!ws||!ws['!ref']) continue; if(!/棚卸/.test(sn)) continue;
+    let r=null; try{ r=readDai2Summary(XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:null,blankrows:true}), sn); }catch(_){ r=null; } if(r&&r.rows.length) sums.push(r); }
+  const ok=r=>r.total&&Math.round(r.sum)===Math.round(r.total.amt)&&Math.round(r.lsum)===Math.round(r.total.lab);
+  const pick=sums.find(r=>/第二工場棚卸/.test(r.sheet))||sums.find(ok);
+  if(pick){ const chk=pick.total?(ok(pick)?'シートの合計と一致':`シートの合計と不一致（合計 ${Math.round(pick.total.amt).toLocaleString()}／工賃 ${Math.round(pick.total.lab).toLocaleString()}）`):'シートに合計の行なし';
+    return {sheet:`集計シート「${pick.sheet}」・R${Math.floor(pick.period/100)}年${pick.period%100}月末・${chk}`, rows:pick.rows}; }
+  const rt=laborRate(baseCostMonth()); if(!rt) throw new Error('基準月のレートがありません');
   for(const sn of wb.SheetNames){ const ws=wb.Sheets[sn]; if(!ws||!ws['!ref']) continue; const r0=XLSX.utils.decode_range(ws['!ref']).s.r; const aoa=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:null,blankrows:true});
     for(let hr=0;hr<Math.min(5,aoa.length);hr++){ const h=(aoa[hr]||[]).map(_hn), I=n=>h.indexOf(n);
       const iq=I('数計'), iu=I('単価'); if(iq<0||iu<0) continue;
@@ -2182,7 +2230,7 @@ function valCompute(){
   for(const r of rows){ const s=S[r.fac]||(S[r.fac]={fa:0,fl:0,ga:0,gl:0,fn:0,gn:0,noPrice:0,noLab:0}); s.fa+=r.amt; s.fl+=r.labAmt; if(r.qty) s.fn++; if(r.u==null&&r.qty) s.noPrice++; }
   for(const g of gai){ const f=FACTORIES.includes(g.f)?g.f:(g.f==='第一'||g.f==='第三'?g.f:'判定できず'); const s=S[f]||(S[f]={fa:0,fl:0,ga:0,gl:0,fn:0,gn:0,noPrice:0,noLab:0}); s.ga+=g.amt; s.gl+=g.labAmt; s.gn++; if(g.lab==null) s.noLab++; }
   // 第二工場（Excelの全行。工数は元データの工数×単位）
-  const dai2=dai2Rows().map(g=>({...g, amt:(Number(g.q)||0)*(Number(g.u)||0), labAmt:(Number(g.q)||0)*(Number(g.lab)||0)}));
+  const dai2=dai2Rows().map(g=>({...g, amt:g.amt!=null?Number(g.amt)||0:(Number(g.q)||0)*(Number(g.u)||0), labAmt:g.labAmt!=null?Number(g.labAmt)||0:(Number(g.q)||0)*(Number(g.lab)||0)}));  // 集計シートの行は金額をそのまま持つ
   for(const g of dai2){ const s=S['第二']; s.ga+=g.amt; s.gl+=g.labAmt; s.gn++; if(g.lab==null) s.noLab++; }
   return {rows, cand, gai, dai2, S, live:!!live, mi, miAmt:mi.reduce((s,x)=>s+(x.q||0)*(x.u||0),0)};
 }
@@ -2351,7 +2399,7 @@ function renderVal(B){
    第二工場：${VAL.dai2?`${esc(VAL.dai2Name||'')}（${VAL.dai2.length.toLocaleString()}行）`:(dataSet('DAI2')?`保存した版（${fmtTs(dataSet('DAI2').ts)}・${dai2Rows().length}行）`:'未読み込み（リンクを登録してください）')}${VAL.dai2?` <button class="s" id="vDai2Save">第二工場を保存（確定の記録）</button>`:''}</div>
   <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap"><button class="s" id="vReload" ${(L.share||L.f1||L.f3||L.f2)&&!VAL.loading?'':'disabled'} style="background:#0f766e;color:#fff">最新を読み込む</button><button class="s" id="vLinkBtn">ファイルのリンクを登録・変更</button></div>
   <div id="vLinkBox" style="display:none;margin-top:6px" class="note">SharePoint・OneDriveの「リンクをコピー」で取ったリンクを貼ってください（リンクはアプリのデータ側に保存し、プログラムには書きません）。<br>
-   共有Excel（Excel全明細）<input id="vL0" style="width:100%" value="${esc(L.share||'')}"><br>第一工場の元データ（社内工賃の入った一覧）<input id="vL1" style="width:100%" value="${esc(L.f1||'')}"><br>第三工場の元データ（社内工賃の入った一覧）<input id="vL3" style="width:100%" value="${esc(L.f3||'')}"><br>第二工場の棚卸一覧（FUJINで管理していないので、全行を確定在庫として持つ）<input id="vL2" style="width:100%" value="${esc(L.f2||'')}"><br>
+   共有Excel（Excel全明細）<input id="vL0" style="width:100%" value="${esc(L.share||'')}"><br>第一工場の元データ（社内工賃の入った一覧）<input id="vL1" style="width:100%" value="${esc(L.f1||'')}"><br>第三工場の元データ（社内工賃の入った一覧）<input id="vL3" style="width:100%" value="${esc(L.f3||'')}"><br>第二工場の棚卸Excel（FUJINで管理していないので、全行を確定在庫として持つ。名前に「第二工場棚卸」が入ったシート＝集計シートを自動で読む）<input id="vL2" style="width:100%" value="${esc(L.f2||'')}"><br>
    工場長の表の数字（比べる相手。円）：${['第一','第二','第三'].map(f=>`${f} 直材<input id="vK_${f}_d" inputmode="numeric" style="width:110px" value="${esc(((L.kojo||{})[f]||{}).d||'')}"> 工数<input id="vK_${f}_l" inputmode="numeric" style="width:95px" value="${esc(((L.kojo||{})[f]||{}).l||'')}">`).join('　')}<br><button class="s" id="vLinkSave" style="margin-top:4px">リンクを保存して読み込む</button></div>
   <details style="margin-top:6px"><summary style="cursor:pointer;font-size:12px;color:#64748b">リンクを使わずにファイルを選んで読み込む</summary>
    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px"><label>共有Excel <input type="file" id="vEx" accept=".xlsx,.xlsm"></label>
@@ -2422,7 +2470,7 @@ function renderVal(B){
   B.querySelectorAll('[data-tk-off]').forEach(b=>b.onclick=()=>{ const t=Object.assign({}, tokuMap()); delete t[b.dataset.tkOff]; VAL.tokuEdit=t; renderAdmin(); });
   $('vTokuSave').onclick=async()=>{ if(!VAL.tokuEdit&&!VAL.memoEdit) return; try{ if(VAL.memoEdit){ await saveDataSet('MEMO', VAL.memoEdit, `メモ ${Object.keys(VAL.memoEdit).length}品目`); VAL.memoEdit=null; } if(VAL.tokuEdit){ await saveDataSet('TOKU', VAL.tokuEdit, `特採 ${Object.keys(VAL.tokuEdit).length}品目`); VAL.tokuEdit=null; } toast('特採単価を保存しました'); }catch(err){ toast(err.message,true); } renderAdmin(); };
   $('vTokuUndo').onclick=()=>{ VAL.tokuEdit=null; VAL.memoEdit=null; renderAdmin(); };
-  if($('vDai2Save')) $('vDai2Save').onclick=async()=>{ const rows=VAL.dai2||[], a=rows.reduce((t,g)=>t+(g.q||0)*(g.u||0),0); if(!confirm(`第二工場 ${rows.length}行を確定の記録として保存します。\n工数なし金額：${yen0(a)}円\n前の版は消さずに残ります。`)) return; try{ await saveDataSet('DAI2',{rows, src:VAL.dai2Name||'', by:(me()||{}).name||''}, VAL.dai2Name||''); toast('第二工場を保存しました'); }catch(err){ toast(err.message,true); } renderAdmin(); };
+  if($('vDai2Save')) $('vDai2Save').onclick=async()=>{ const rows=VAL.dai2||[], a=rows.reduce((t,g)=>t+(g.amt!=null?g.amt:(g.q||0)*(g.u||0)),0), l=rows.reduce((t,g)=>t+(g.labAmt!=null?g.labAmt:(g.q||0)*(g.lab||0)),0); if(!confirm(`第二工場 ${rows.length}行を確定の記録として保存します。\n工数なし金額：${yen0(a)}円\n工数：${yen0(l)}円\n前の版は消さずに残ります。`)) return; try{ await saveDataSet('DAI2',{rows, src:VAL.dai2Name||'', by:(me()||{}).name||''}, VAL.dai2Name||''); toast('第二工場を保存しました'); }catch(err){ toast(err.message,true); } renderAdmin(); };
   B.querySelectorAll('input[name=vBrBy]').forEach(r=>r.onchange=()=>{ VAL.brBy=r.value; renderAdmin(); });
   if($('vBrCsv')) $('vBrCsv').onclick=()=>{ const b=bridgeCompute(R); if(!b) return; const q=v=>{ const s=String(v==null?'':v); return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }, r2=v=>v==null?'':Math.round(v);
     const out=[['工場','大分類','中分類','品目コード・行','品目名','Excel数量','Excel単価','確定数量','確定単価','①範囲','②数量の差','③単価の差','単価の出どころ','範囲の理由','特採の理由','メモ']];
