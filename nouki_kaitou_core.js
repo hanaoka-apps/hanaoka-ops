@@ -386,25 +386,30 @@
       } else if (cur && !isOff(hol, dates[i])) zeros++;
     }
     var out = [{ proc: s0.proc, item: s0.item, pre: 0, alloc: lots.map(function (l) { return l.size; }), extra: 0, total: lots.reduce(function (a, l) { return a + l.size; }, 0), over: null }];
+    var q0 = s0.q, carryS = 0;                           // 絞り（最初の工程）からの持ち越しの合計
     for (var k = 1; k < stages.length; k++) {
-      var up = stages[k - 1].q, me = stages[k].q, started = false, pre = 0, cu = 0, cm = 0, over = null, alloc = lots.map(function () { return 0; }), extra = 0, li = 0, carry = 0;
+      var up = stages[k - 1].q, me = stages[k].q, started = false, pre = 0, cu = 0, cm = 0, over = null, alloc = lots.map(function () { return 0; }), extra = 0, li = 0, carry = 0, c0 = 0, overS = null;
       for (i = 0; i < N; i++) {
         /* 今日の時点で、前の工程より多く作っている分（表より前のロットの残りなど。実績なので正しいとみなす）は持ち越しとして認める。
            知らせるのは今日から先の計画の食い違いだけ（過ぎた日の実績は数え直さない） */
         if (i === T && started) { if (cm > cu) carry = cm - cu; }
-        cu += up[i] || 0;
+        cu += up[i] || 0; c0 += q0[i] || 0;
         if (!started && (up[i] || 0) > 0) started = true;
         var v2 = me[i] || 0;
         if (!started) { pre += v2; continue; }
         cm += v2;
+        /* 流れは最初の工程（絞り）から始まるので、絞りから来る数より多い計画は「この工程が多すぎる」（2026/12/10 花岡専務） */
+        var upS = c0 + carryS + (i >= T ? carry : 0);
+        if (i >= T && cm > upS) { if (!overS) overS = { day: i, n: cm - upS, first: i, firstN: cm - upS }; else if (cm - upS > overS.n) { overS.day = i; overS.n = cm - upS; } }
         var upTo = cu + carry;                           // 前の工程の「前の分」も後の工程には来る。今日までの持ち越しは足す
         if (i >= T && cm > upTo) { if (!over) over = { day: i, n: cm - upTo, first: i, firstN: cm - upTo }; else if (cm - upTo > over.n) { over.day = i; over.n = cm - upTo; } }
         var r = v2;
         while (r > 0 && li < lots.length) { var room = lots[li].size - alloc[li], t = Math.min(room, r); alloc[li] += t; r -= t; if (alloc[li] >= lots[li].size) li++; }
         extra += r;
       }
-      stages[k]._pre = pre;
-      out.push({ proc: stages[k].proc, item: stages[k].item, pre: pre, carry: carry, alloc: alloc, extra: extra, total: cm, over: over });
+      stages[k]._pre = pre; carryS += carry;
+      if (overS) overS.limit = c0 + carryS;             // 絞りから来る数（表の期間の合計）
+      out.push({ proc: stages[k].proc, item: stages[k].item, pre: pre, carry: carry, overS: overS, alloc: alloc, extra: extra, total: cm, over: over });
     }
     return { lots: lots.map(function (l) { return { from: dates[l.from], to: dates[l.to], size: l.size }; }), stages: out };
   }

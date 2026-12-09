@@ -321,7 +321,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261210c"></script>
+<script src="nouki_kaitou_core.js?v=20261210d"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -1083,10 +1083,20 @@ function flowWarn(K) {
   K.rows.forEach((r, ri) => { if (inGrp(r.item)) rows.push({ item: r.item, proc: r.proc, q: flowQ(ri, T) }); });
   const res = NC.flowCheck({ dates: K.dates, hol: S.FR.hol, rows, today: S.today }), w = {};
   res.forEach(g => g.chains.forEach(c => c.stages.forEach((st, k) => {
-    if (!st.over || !k) return;
-    const prev = c.stages[k - 1], its = String(st.item).split('＋'), o = st.over;
-    const msg = `<b>${esc(its.length > 1 ? st.item : dn(st.item))} ${esc(pn(st.proc))}</b>：<b>${mdS(K.dates[o.first])}</b> から、前の工程（${esc(pn(prev.proc))}）から来る数が足りません。いちばん足りないのは ${mdS(K.dates[o.day])} で <b>${fmt(o.n)}枚</b>。${esc(pn(prev.proc))}の計画を足すか、この工程の計画を減らしてください`;
-    K.rows.forEach((r, ri) => { if (its.includes(r.item) && r.proc === st.proc) w[ri] = { di: o.first, msg, tip: `${mdS(K.dates[o.first])} から ${pn(prev.proc)} が足りない（最大 ${mdS(K.dates[o.day])} ${fmt(o.n)}枚）。押すとくわしく` }; });
+    if ((!st.over && !st.overS) || !k) return;
+    const prev = c.stages[k - 1], s0 = c.stages[0], its = String(st.item).split('＋'), nm = `<b>${esc(its.length > 1 ? st.item : dn(st.item))} ${esc(pn(st.proc))}</b>`;
+    let o, msg, tip;
+    /* 流れは絞り（最初の工程）から始まる。絞りから来る数より多いときは「この工程の計画が多すぎる」を先に出す（2026/12/10 花岡専務） */
+    if (st.overS) {
+      o = st.overS;
+      msg = `${nm}：${esc(pn(s0.proc))}から来る数より <b>${fmt(o.n)}枚 多い</b>計画です（${mdS(K.dates[o.first])} から。いちばん多いのは ${mdS(K.dates[o.day])}）。この工程の計画を減らすか、${esc(pn(s0.proc))}を足してください`;
+      tip = `${mdS(K.dates[o.first])} から ${pn(s0.proc)} より多い（最大 ${fmt(o.n)}枚）。押すとくわしく`;
+    } else {
+      o = st.over;
+      msg = `${nm}：<b>${mdS(K.dates[o.first])}</b> から、前の工程（${esc(pn(prev.proc))}）から来る数が足りません。いちばん足りないのは ${mdS(K.dates[o.day])} で <b>${fmt(o.n)}枚</b>（${esc(pn(s0.proc))}の数は足りています）。${esc(pn(prev.proc))}の日を早めるか、この工程の日を遅らせてください`;
+      tip = `${mdS(K.dates[o.first])} から ${pn(prev.proc)} が足りない（最大 ${fmt(o.n)}枚）。押すとくわしく`;
+    }
+    K.rows.forEach((r, ri) => { if (its.includes(r.item) && r.proc === st.proc) w[ri] = { di: o.first, msg, tip }; });
   })));
   return { res, w };
 }
@@ -1338,7 +1348,7 @@ function flowCheckHtml() {
   });
   const res = NC.flowCheck({ dates: K.dates, hol: S.FR.hol, rows, today: S.today });
   const issues = [];
-  res.forEach(g => g.chains.forEach(c => c.stages.forEach(st => { if (st.over) issues.push({ c, st }); })));
+  res.forEach(g => g.chains.forEach(c => c.stages.forEach(st => { if (st.over || st.overS) issues.push({ c, st }); })));
   const lab = st => pn(st.proc);
   const tags0 = issues.map(x => `<span class="tag ng" title="${esc(x.c.label)} の ${esc(lab(x.st))} が、${mdS(K.dates[x.st.over.day])} までに前の工程から来た数より ${fmt(x.st.over.n)}枚 多い。どこかの数の入れ間違いかも"><b>${esc(x.c.label)}</b> ${esc(lab(x.st))} ${mdS(K.dates[x.st.over.day])} <b>${fmt(x.st.over.n)}枚多い</b></span>`).join('');
   const tbl = c => {

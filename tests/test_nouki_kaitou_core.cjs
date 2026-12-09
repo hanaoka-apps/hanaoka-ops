@@ -505,3 +505,13 @@ console.log('ok-proc');
   const js = C.kanriToJson({ dates: [new Date(2026, 11, 1)], rows: [], v27: { DA: '2026-12-01' } }, {});
   A.deepStrictEqual(C.kanriFromJson(js).v27, { DA: '2026-12-01' });
   console.log('ok-v27'); }
+
+/* 絞りから来る数より多い工程は「多すぎる」（overS）。DA：メッキ戻りの計画が絞りの合計より多い（2026/12/10） */
+{ const C = require('../nouki_kaitou_core.js'), A = require('assert');
+  const d = []; for (let i = 0; i < 12; i++) d.push(new Date(2026, 11, 1 + i));
+  const z = () => new Array(12).fill(0), s0 = z(), s1 = z(), s2 = z();
+  s0[0] = 100; s1[2] = 100; s2[5] = 60; s2[8] = 70;     // 絞り 100・メッキ出し 100・メッキ戻り 130
+  const ch = C.flowCheck({ dates: d, hol: {}, rows: [{ item: 'DA', proc: '絞り(内作)', q: s0 }, { item: 'DA', proc: '鍍金出し', q: s1 }, { item: 'DA', proc: '鍍金戻り', q: s2 }] })[0].chains[0];
+  A.strictEqual(ch.stages[1].overS, null);
+  A.strictEqual(ch.stages[2].overS.n, 30);
+  console.log('ok-overS'); }
