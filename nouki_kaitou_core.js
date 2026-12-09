@@ -933,7 +933,7 @@
         var fr = framesOf(code, bom, memo);
         if (Object.keys(fr).length) { var tk = takePool(code, rem); rem -= tk; if (!(rem > 0)) return; }
         Object.keys(fr).forEach(function (f) {
-          orders.push({ frame: f, ship: ship, use: ship && useDays(code, f) ? prepDate(ship, useDays(code, f)) : null, model: code, name: l.name || '', cust: h.customer_alias || h.customer_name || '',
+          orders.push({ frame: f, ship: ship, prep: !!(ship && useDays(code, f)), use: null, model: code, name: l.name || '', cust: h.customer_alias || h.customer_name || '',
                         no: String(no), qty: rem, per: fr[f], need: rem * fr[f], note: '', od: ymdStr(h.order_date), due: ymdStr(h.due_date) });
         });
       });
@@ -962,17 +962,32 @@
         for (i = T; i < N && sur > 0; i++) { if (r.act[i] != null) continue; var cut = Math.min(sur, r.plan[i] || 0); mk[i] -= cut; sur -= cut; }
       });
       data.ships.forEach(function (x) { if (x.frame !== name || !x.ship) return; var i = dIdx[isoDay(x.ship)]; if (i != null && i <= T) used[i] += x.need; });
+      var start = fl.start ? day0(fl.start) : dates[0], s0 = dIdx[isoDay(start)];
+      if (s0 == null) s0 = start.getTime() < dates[0].getTime() ? 0 : N;
+      /* 完成した日（最後の工程の数がある日）。その翌日から出荷に使える */
+      var mkDays = []; for (var q = 0; q < N; q++) if (mk[q] > 0) mkDays.push(q);
       data.orders.forEach(function (o) {
         if (o.frame !== name) return;
-        /* AB・GB・AST は出荷日の2週間前からフレームを使う（取っておいて準備する）。その日がもう過ぎていれば今日使う。遅れ（期限切れ）は出荷日で見る */
-        var d = o.use || o.ship, i;
-        if (o.use && d.getTime() < t0 && !(o.ship && o.ship.getTime() < t0)) i = T;
-        else if (!d) i = T; else if (d.getTime() < dates[0].getTime()) i = 0; else { i = dIdx[isoDay(d)]; if (i == null) { ordAfter += o.need; return; } }
+        o.use = null;
+        var i, si;
+        /* AB・GB・AST・特注（/T）：ふつうの注残は出荷日の1つ前の完成から使うが、これは「2つ前の完成」から使う（取っておいて準備する）。
+           2つ前の完成の翌日に引き当てる。その日が過ぎていれば今日。表の中に2つ前の完成が無ければ、起点の日（起点在庫）から（2026/12/9 花岡専務。前は出荷の1〜2週間前の日で引いていた）
+           遅れ（出荷予定日を過ぎた注残）は今までどおり出荷日で見る */
+        if (o.prep && o.ship && o.ship.getTime() >= t0) {
+          si = dIdx[isoDay(o.ship)]; if (si == null) si = o.ship.getTime() < dates[0].getTime() ? 0 : N;
+          var before = mkDays.filter(function (j) { return j < si; });
+          i = before.length >= 2 ? before[before.length - 2] + 1 : Math.min(si, Math.max(s0, 0));
+          if (i < T) i = T;
+          if (i >= N) { ordAfter += o.need; return; }
+          if (i < si) o.use = dates[i];                                   // 出荷より前に使う日（一覧の備考に出す）
+          ord[i] += o.need;
+          return;
+        }
+        var d = o.ship;
+        if (!d) i = T; else if (d.getTime() < dates[0].getTime()) i = 0; else { i = dIdx[isoDay(d)]; if (i == null) { ordAfter += o.need; return; } }
         ord[i] += o.need;
         if (o.ship && o.ship.getTime() < t0) late += o.need;
       });
-      var start = fl.start ? day0(fl.start) : dates[0], s0 = dIdx[isoDay(start)];
-      if (s0 == null) s0 = start.getTime() < dates[0].getTime() ? 0 : N;
       /* 全周ゴムが終わった日は出荷に使えない。翌日から使える（av＝その日に使える完成数）。表の最後の日の完成は「以降」に回す。
          起点の日は足さない（起点在庫＝起点の日の朝の実棚＝前の日の完成はもう入っている） */
       var av = new Array(N).fill(0); for (var j = 0; j < N - 1; j++) av[j + 1] = mk[j];
