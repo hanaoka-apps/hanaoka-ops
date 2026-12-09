@@ -888,7 +888,7 @@ function openRowEdit(ri) {
   box.innerHTML = `<div class="dlg"><h3>${r ? '行を直す' : '工程を足す'}</h3>
     ${r ? '' : `<label>案件（案件マスタ）<select id="rdAnken">${ank.map((a, i) => `<option value="${i}">${ankLabel(a)}</option>`).join('')}</select></label>`}
     ${r ? `<label>会社名<input id="rdCo" value="${esc(v.co)}"></label><label>機種<input id="rdModel" value="${esc(v.model)}"></label><label>仕様<input id="rdSpec" value="${esc(v.spec)}"></label>
-      <label>案件 No（どの受注の計画か）<select id="rdNo"><option value="">（番号なし：納期の早い案件から自動で割り当て）</option>${ank.filter(a => a.no && a.co === v.co && a.model === v.model && (a.spec || '') === (v.spec || '')).map(a => `<option value="${esc(a.no)}"${a.no === v.ankenNo ? ' selected' : ''}>${ankLabel(a)}</option>`).join('')}</select></label>` : ''}
+      <label>案件 No（どの受注の計画か）<select id="rdNo"><option value="">（番号なし：No の若い案件から自動で割り当て）</option>${ank.filter(a => a.no && a.co === v.co && a.model === v.model && (a.spec || '') === (v.spec || '')).map(a => `<option value="${esc(a.no)}"${a.no === v.ankenNo ? ' selected' : ''}>${ankLabel(a)}</option>`).join('')}</select></label>` : ''}
     ${r ? '' : `<label${S.insAt != null ? ' hidden' : ''}>入れる場所<select id="rdPos"></select></label>`}
     <label>班<select id="rdHan">${opt(G.HAN_ORDER, v.han || G.HAN_ORDER[0])}</select></label>
     <label>工程<input id="rdProc" value="${esc(v.proc || '')}" placeholder="例：刻み、総組"></label>
@@ -1061,10 +1061,11 @@ function renderAnkenSum() {
   /* 売上（SMILE）が受注数まで立っている案件は生産終了とみなす（同じ機種の案件が複数なら納期の早い順に） */
   if (SL) {
     /* 同じ会社・機種の売上は 1 つなので、古い月から順に、納期の早い案件の受注数まで割り当てる（2 つの案件に同じ売上を出さない） */
-    const byKey = {};
-    list.forEach(g => { const k = G.targetKey(g.co, g.model, g.spec); (byKey[k] = byKey[k] || []).push(g); });
+    /* 得意先と品目コードが同じ案件（例：JAL EEP と JAL EEP フルメッキ）は、同じ売上の行を見ているので 1 つにまとめて割り当てる */
+    const byKey = {}, soOf = {};
+    list.forEach(g => { const k = G.targetKey(g.co, g.model, g.spec), so = G.salesOf(SL, g.co, g.model, (K.salesMap || {})[k]), sk = so.cust + '|' + so.code; soOf[sk] = so; (byKey[sk] = byKey[sk] || []).push(g); });
     Object.keys(byKey).forEach(k => {
-      const gs = byKey[k], g0 = gs[0], so = G.salesOf(SL, g0.co, g0.model, (K.salesMap || {})[k]);
+      const gs = byKey[k], so = soOf[k];
       gs.forEach(g => { g.so = { cust: so.cust, hits: so.hits, code: so.code, ym: {} }; });
       let i = 0, room = gs[0].order != null ? gs[0].order : Infinity;
       Object.keys(so.ym).sort().forEach(ym => {
@@ -1104,7 +1105,7 @@ function renderAnkenSum() {
     const pTot = g.prevPlan + sum(g.mPlan) + g.nextPlan, cross = g.prevFy > 0 || g.nextFy > 0;
     const remain = g.order != null ? g.order - g.actTotal : 0;
     const judge = g.order == null ? '' : g.sold ? '<span class="ok">売上済み（生産終了）</span>' : g.ended && remain > 0 ? `<span class="ng">生産終了なのに<br>残 ${fmt(remain)} 台</span>` : g.ended ? '<span class="ok">生産終了</span>' : g.nRows && g.nEnded === g.nRows ? '<span class="ng">管理表に工程がない（工程を足す）</span>' : g.diff < 0 ? `<span class="ng">計画が ${fmt(-g.diff)} 台足りない</span>` : g.diff > 0 ? `<span class="ng">受注より ${fmt(g.diff)} 台多い</span>` : g.late > 0 ? `<span class="ng">希望納期より ${g.late} 日遅れ</span>` : g.hope && g.finish ? '<span class="ok">間に合う</span>' : '<span class="ok">受注どおり</span>';
-    const L = `<td rowspan="${RS}" class="ankNo">${esc(g.no || '')}${g.split ? '<sup class="sub" title="同じ会社・機種の案件が複数あるので、管理表の完組を納期の早い案件から順に割り当て">分</sup>' : ''}</td><td rowspan="${RS}">${esc(g.co)}</td><td rowspan="${RS}">${esc(g.model)}</td><td rowspan="${RS}">${esc(g.spec || '')}</td><td class="n" rowspan="${RS}">${fmt(g.order)}</td><td rowspan="${RS}">${esc(g.hopeTxt) || ds(g.hope)}</td><td rowspan="${RS}">${ds(g.finish)}</td><td rowspan="${RS}">${judge}</td>`;
+    const L = `<td rowspan="${RS}" class="ankNo">${esc(g.no || '')}${g.split ? '<sup class="sub" title="同じ会社・機種の案件が複数あるので、管理表の完組を案件 No の若い順に受注数まで割り当て（管理表の行に No を付ければその案件に入る）">分</sup>' : ''}</td><td rowspan="${RS}">${esc(g.co)}</td><td rowspan="${RS}">${esc(g.model)}</td><td rowspan="${RS}">${esc(g.spec || '')}</td><td class="n" rowspan="${RS}">${fmt(g.order)}</td><td rowspan="${RS}">${esc(g.hopeTxt) || ds(g.hope)}</td><td rowspan="${RS}">${ds(g.finish)}</td><td rowspan="${RS}">${judge}</td>`;
     const dif = `<td class="n ${g.diff === 0 ? 'ok' : 'ng'}" rowspan="${RS}" title="見込み（今日までの実績＋明日からの計画）− 受注">${g.diff == null ? '' : (g.diff > 0 ? '+' : '') + fmt(g.diff)}</td>`;
     const vTot = sum(g.sPlan);
     body += `<tr class="asV">${L}<td><span class="kb kbV" title="営業がこの月に何台ほしいか（2026年度計画の台数。案件マスタの月目標）">販売計画</span></td><td class="n"></td>${g.sPlan.map(x => `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${n0(vTot)}</b></td>${dif}<td class="n"><b>${n0(vTot)}</b></td><td class="n"></td></tr>`;

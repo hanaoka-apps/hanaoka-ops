@@ -842,7 +842,8 @@
       var k = keys[key], items = k.items.slice();
       if (!items.length) items = [{ a: { co: k.co, model: k.model, spec: k.spec, order: k.rowOrder }, idx: 1e9 }];
       items.forEach(function (it) { it.hope = it.a.hope || (hope ? hope({ co: it.a.co, model: it.a.model, spec: it.a.spec, no: it.a.no }) : null); });
-      if (items.length > 1) items.sort(function (x, y) { var hx = x.hope ? x.hope.getTime() : Infinity, hy = y.hope ? y.hope.getTime() : Infinity; return hx - hy || x.idx - y.idx; });
+      /* 順番は案件 No（なければ案件マスタの上から）。案件マスタは受けた順に並んでいる前提（納期は書き方がまちまちなので使わない） */
+      if (items.length > 1) items.sort(function (x, y) { var nx = +x.a.no || Infinity, ny = +y.a.no || Infinity; return (nx - ny) || (x.idx - y.idx); });
       var sumv = function (a) { var s = 0; for (var q = 0; q < a.length; q++) s += a[q]; return s; };
       var lk = items.map(function (it) { return it.a.no && k.link[it.a.no] || null; });
       /* 番号で直接つながった分を受注数から引いた残りを、番号なしの行の割り当ての枠にする */
