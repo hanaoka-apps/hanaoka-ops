@@ -384,7 +384,8 @@
     var kIdx = {}; K.dates.forEach(function (d, j) { kIdx[isoDay(d)] = j; });
     var aIdx = {}; ate.dates.forEach(function (d, j) { aIdx[isoDay(d)] = j; });
     var dates = [], offs = [], d = day0(start), guard = 0;
-    var offOf = function (x) { var ki = kIdx[isoDay(x)]; return ki != null ? !!K.off[ki] : (x.getDay() === 0 || x.getDay() === 6); };
+    /* 休みの日でも、計画か実績が入っていれば出勤日として出す（土曜出勤など） */
+    var offOf = function (x) { var ki = kIdx[isoDay(x)]; if (ki == null) return x.getDay() === 0 || x.getDay() === 6; return !!K.off[ki] && !K.rows.some(function (r) { return r.plan[ki] > 0 || r.act[ki] > 0; }); };
     if (n === 'week') {
       /* 1 週間：その日の週の月曜〜土曜（土曜が休みでも列は出す。休みの印を付ける） */
       d = addDays(d, -((d.getDay() + 6) % 7));
@@ -798,53 +799,70 @@
   /* ---------- 案件サマリ：案件ごとに、何月に何台作るか（完組）。年度で締める。希望納期に間に合うか
      月の数：今日の実績が入っていれば今日までは実績、そのあとは計画 */
   function ankenSummary(K, fy, today, hope) {
-    var t0 = day0(today).getTime(), groups = {}, order = [];
+    /* 案件ごと。同じ会社・機種・仕様の案件が案件マスタに 2 つ以上あるとき（納期違いなど）は、
+       管理表の完組の計画・実績を、納期の早い（同じなら案件マスタの上の）案件から受注数まで順に割り当てる */
+    var t0 = day0(today).getTime(), keys = {}, korder = [];
     var z12 = function () { return [0,0,0,0,0,0,0,0,0,0,0,0]; };
-    var mk = function (a) { return { co: a.co, model: a.model, spec: a.spec, order: a.order, before: 0, prevFy: 0, months: z12(), nextFy: 0, total: 0, finish: null, hope: null,
-      /* 計画（入れてある計画そのまま）と実績（今日まで）を月ごとに */
-      mPlan: z12(), mAct: z12(), prevPlan: 0, nextPlan: 0, prevAct: 0, nextAct: 0, actTotal: 0,
-      /* 販売計画（営業がこの月に何台ほしいか。案件マスタの月目標＝2026年度計画の台数） */
-      target: a.target || null, nRows: 0, nEnded: 0 }; };
-    (K.anken || []).forEach(function (a) { var key = targetKey(a.co, a.model, a.spec); if (!groups[key]) { groups[key] = mk(a); order.push(key); } });
-    var bi = baseIndex(K.dates, today), ti = -1;
+    var bi = baseIndex(K.dates, today), ti = -1, n = K.dates.length;
     K.dates.forEach(function (d, j) { if (d.getTime() === t0) ti = j; });
+    var getK = function (co, model, spec) {
+      var key = targetKey(co, model, spec);
+      if (!keys[key]) { keys[key] = { key: key, co: co, model: model, spec: spec, items: [], before: 0, P: new Array(n).fill(0), A: new Array(n).fill(0), V: new Array(n).fill(0), nRows: 0, nEnded: 0, rowTarget: null, rowOrder: null }; korder.push(key); }
+      return keys[key];
+    };
+    (K.anken || []).forEach(function (a, i) { getK(a.co, a.model, a.spec).items.push({ a: a, idx: i }); });
     K.rows.forEach(function (r) {
       if (!/完組/.test(r.han)) return;
-      var key = targetKey(r.co, r.model, r.spec), g = groups[key];
-      if (!g) { g = groups[key] = mk(r); order.push(key); }
-      if (g.order == null) g.order = r.order;
-      if (!g.target && r.target && Object.keys(r.target).length) g.target = r.target;
-      g.nRows++; if (/終了/.test(String(r.state || ''))) g.nEnded++;
-      g.before += r.before || 0; g.prevFy += r.before || 0; g.prevAct += r.before || 0; g.actTotal += r.before || 0;
+      var k = getK(r.co, r.model, r.spec);
+      k.nRows++; if (/終了/.test(String(r.state || ''))) k.nEnded++;
+      if (!k.rowTarget && r.target && Object.keys(r.target).length) k.rowTarget = r.target;
+      if (k.rowOrder == null) k.rowOrder = r.order;
+      k.before += r.before || 0;
       var edge = ti >= 0 && r.act[ti] != null ? ti : bi;
-      K.dates.forEach(function (d, j) {
-        var mi = (d.getFullYear() - fy) * 12 + d.getMonth() - 3;
+      for (var j = 0; j < n; j++) {
         var pv = r.plan[j] || 0, av = j <= edge ? (r.act[j] || 0) : 0;
-        if (pv) { if (mi < 0) g.prevPlan += pv; else if (mi >= 12) g.nextPlan += pv; else g.mPlan[mi] += pv; }
-        if (av) { if (mi < 0) g.prevAct += av; else if (mi >= 12) g.nextAct += av; else g.mAct[mi] += av; g.actTotal += av; }
-        var v = j <= edge ? (r.act[j] || 0) : (r.plan[j] || 0); if (!v) return;
-        if (mi < 0) g.prevFy += v; else if (mi >= 12) g.nextFy += v; else g.months[mi] += v;
-        g.total += v;
+        k.P[j] += pv; k.A[j] += av; k.V[j] += j <= edge ? (r.act[j] || 0) : pv;
+      }
+    });
+    var miOf = function (j) { var d = K.dates[j]; return (d.getFullYear() - fy) * 12 + d.getMonth() - 3; };
+    /* 列を、受注数の枠に上から順に詰める（最後の案件は上限なし） */
+    var alloc = function (caps, before, arr) {
+      var m = caps.length, rem = caps.slice(), out = [], b = [];
+      for (var i = 0; i < m; i++) { out.push(new Array(n).fill(0)); b.push(0); }
+      var put = function (v, fn) { for (var i = 0; i < m && v > 1e-9; i++) { var room = i === m - 1 ? Infinity : rem[i]; var x = Math.min(room, v); if (x > 0) { fn(i, x); rem[i] -= x; v -= x; } } };
+      put(before, function (i, x) { b[i] += x; });
+      for (var j = 0; j < n; j++) if (arr[j]) put(arr[j], function (i, x) { out[i][j] += x; });
+      return { b: b, out: out };
+    };
+    var res = [];
+    korder.forEach(function (key) {
+      var k = keys[key], items = k.items.slice();
+      if (!items.length) items = [{ a: { co: k.co, model: k.model, spec: k.spec, order: k.rowOrder }, idx: 1e9 }];
+      items.forEach(function (it) { it.hope = it.a.hope || (hope ? hope({ co: it.a.co, model: it.a.model, spec: it.a.spec, no: it.a.no }) : null); });
+      if (items.length > 1) items.sort(function (x, y) { var hx = x.hope ? x.hope.getTime() : Infinity, hy = y.hope ? y.hope.getTime() : Infinity; return hx - hy || x.idx - y.idx; });
+      var caps = items.map(function (it) { return it.a.order != null ? +it.a.order : Infinity; });
+      var aP = alloc(caps, 0, k.P), aA = alloc(caps, k.before, k.A), aV = alloc(caps, k.before, k.V);
+      items.forEach(function (it, i) {
+        var a = it.a, g = { co: a.co, model: a.model, spec: a.spec, no: a.no || '', order: a.order != null ? a.order : k.rowOrder, before: aA.b[i], prevFy: aV.b[i], months: z12(), nextFy: 0, total: 0, finish: null, hope: it.hope || null,
+          mPlan: z12(), mAct: z12(), prevPlan: 0, nextPlan: 0, prevAct: aA.b[i], nextAct: 0, actTotal: aA.b[i],
+          target: a.target && Object.keys(a.target).length ? a.target : (items.length === 1 ? k.rowTarget : null), nRows: k.nRows, nEnded: k.nEnded, split: items.length > 1 };
+        var cum = aV.b[i];
+        for (var j = 0; j < n; j++) {
+          var mi = miOf(j), pv = aP.out[i][j], av = aA.out[i][j], v = aV.out[i][j];
+          if (pv) { if (mi < 0) g.prevPlan += pv; else if (mi >= 12) g.nextPlan += pv; else g.mPlan[mi] += pv; }
+          if (av) { if (mi < 0) g.prevAct += av; else if (mi >= 12) g.nextAct += av; else g.mAct[mi] += av; g.actTotal += av; }
+          if (v) { if (mi < 0) g.prevFy += v; else if (mi >= 12) g.nextFy += v; else g.months[mi] += v; g.total += v; cum += v; }
+          if (g.order != null && !g.finish && cum >= g.order - 1e-9 && g.order > 0) g.finish = K.dates[j];
+        }
+        g.total += aV.b[i];
+        g.diff = g.order == null ? null : g.total - g.order;
+        g.sPlan = z12(); for (var q = 0; q < 12; q++) { var yy = fy + (q >= 9 ? 1 : 0), mm = ((3 + q) % 12) + 1; g.sPlan[q] = g.target ? (g.target[ymKey(yy, mm)] || 0) : 0; }
+        g.ended = g.nRows > 0 && g.nEnded === g.nRows;
+        if (g.hope && g.finish) g.late = Math.round((g.finish - g.hope) / 864e5);
+        res.push(g);
       });
     });
-    return order.map(function (k) {
-      var g = groups[k];
-      g.sPlan = z12(); for (var i = 0; i < 12; i++) { var yy = fy + (i >= 9 ? 1 : 0), mm = ((3 + i) % 12) + 1; g.sPlan[i] = g.target ? (g.target[ymKey(yy, mm)] || 0) : 0; }
-      g.ended = g.nRows > 0 && g.nEnded === g.nRows;
-      g.total += g.before;
-      g.diff = g.order == null ? null : g.total - g.order;
-      /* 完成見込み：完組の累計が受注数に届く日 */
-      if (g.order != null) {
-        var cum = g.before, rows = K.rows.filter(function (r) { return /完組/.test(r.han) && targetKey(r.co, r.model, r.spec) === k; });
-        for (var j = 0; j < K.dates.length && cum < g.order; j++) {
-          rows.forEach(function (r) { var e2 = ti >= 0 && r.act[ti] != null ? ti : bi; cum += j <= e2 ? (r.act[j] || 0) : (r.plan[j] || 0); });
-          if (cum >= g.order) g.finish = K.dates[j];
-        }
-      }
-      g.hope = hope ? hope(g) : null;
-      if (g.hope && g.finish) g.late = Math.round((g.finish - g.hope) / 864e5);
-      return g;
-    });
+    return res;
   }
 
   /* ---------- 月次サマリ（Excel の月次サマリと同じ考え：完組の行＝完成台数） ---------- */

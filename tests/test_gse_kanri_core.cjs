@@ -321,3 +321,16 @@ console.log('ok gse_kanri_core');
   assert.strictEqual(G.delayStatus(3, 3, 0, 5).ok, true);
   console.log('ok delay covered by order');
 }
+
+/* 同じ会社・機種の案件が 2 つ（納期違い）：完組の実績・計画を納期の早い案件から受注数まで順に割り当てる */
+{
+  const C2 = require("../gse_kanri_core.js");
+  const dates = []; for (let i = 0; i < 6; i++) dates.push(new Date(2026, 11, 1 + i));
+  const row = { co: 'A社', model: 'X', spec: '', han: '完組班', proc: '完組', state: '進行中', before: 0, plan: [3, 3, 3, 3, 3, 3], act: [3, 3, null, null, null, null], rec: [] };
+  const K2 = { dates, rows: [row], anken: [{ co: 'A社', model: 'X', spec: '', order: 10, hope: new Date(2027, 5, 1), no: 'A-002' }, { co: 'A社', model: 'X', spec: '', order: 5, hope: new Date(2027, 0, 1), no: 'A-001' }] };
+  const L2 = C2.ankenSummary(K2, 2026, new Date(2026, 11, 3), null);
+  assert.deepStrictEqual(L2.map(g => g.no), ['A-001', 'A-002']);        // 納期の早い順
+  assert.strictEqual(L2[0].actTotal, 5); assert.strictEqual(L2[1].actTotal, 1);   // 実績 6 を 5＋1 に
+  assert.strictEqual(L2[0].diff, 0); assert.strictEqual(L2[1].diff, 13 - 10);      // 見込み 18（実績 6＋計画 4 日×3）
+  console.log('ok anken split');
+}
