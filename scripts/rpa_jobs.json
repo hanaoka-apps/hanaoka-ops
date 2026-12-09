@@ -26,7 +26,8 @@
         "目標_部門目標出力.csv"
       ],
       "timeoutMinutes": 20,
-      "after": "regenerate_facts"
+      "after": "regenerate_facts",
+      "followUp": "fujin_build"
     },
     "customer_master": {
       "label": "SMILE 得意先マスタ・TOVAS請求設定出力",
@@ -40,14 +41,15 @@
       "afterMayFail": true
     },
     "fujin_source": {
-      "_comment": "HUB「生産・仕入」の「🔄 更新をリクエスト」ボタン用。FUJINの仕入・生産のもとになるSMILE出力2つを出し直す。後処理（after）は無い：FUJINのデータは GitHub Actions の日次ビルドが SharedMasters のCSVから作るので、出し直したCSVは次の自動ビルドで反映される（RPA専用機にGitHubのトークンは置かない）。PADフローは Smile_日報用マスタ出力 の複製で、画面名一覧を受入明細・製造実績明細の出力画面にする（scripts/rpa_setup/連絡_fujin_source_フロー作成.md）",
+      "_comment": "HUB「生産・仕入」の「🔄 更新をリクエスト」ボタン用。FUJINの仕入・生産のもとになるSMILE出力2つを出し直す。後処理（after）は無い：出し直したら続けて fujin_build（FUJIN 日次ビルドのデータ作り。この専用機で動く）を依頼する（followUp）。PADフローは Smile_日報用マスタ出力 の複製で、画面名一覧を受入明細・製造実績明細の出力画面にする（scripts/rpa_setup/連絡_fujin_source_フロー作成.md）",
       "label": "SMILE 受入明細・製造実績明細出力（FUJINの仕入・生産用）",
       "flow": "Smile_生産仕入明細出力",
       "outputs": [
         "受入明細出力.csv",
         "製造実績明細出力.csv"
       ],
-      "timeoutMinutes": 20
+      "timeoutMinutes": 20,
+      "followUp": "fujin_build"
     },
     "ap_purchase": {
       "_comment": "支払管理アプリの仕入（SMILE）取り込み（ap_smile_import.html の「SMILE から最新を取り込む」）。SMILE の各画面の条件パターンは自動で前月締めになる（依頼の params.payYm はフローでは使わない）。① 汎用フロー（Smile_日報用マスタ出力 の複製）で 生産仕入先マスター出力・月次受入リスト（総務用）・月次支払明細表 を出力、② 支払一覧表はテキスト出力ができないので、画面出力の「コピー(P)」をそのまま保存（UTF-8・タブ区切り。Excel は通さない）。ページ側の変更は scripts/rpa_setup/連絡_ap_purchase_ファイル変更.md",
@@ -204,7 +206,21 @@
       "args": ["--first-business-day-only", "--holidays", "{shared}/_calendar/syukujitsu.csv"],
       "needsSmile": false,
       "notify": { "webhookEnv": "ALERT_TEAMS_WEBHOOK_URL", "onOutputContains": "下書きを作りました", "onFailure": true }
+    },
+    "fujin_build": {
+      "_comment": "FUJIN 日次ビルドのデータ作り（2026-12 に GitHub Actions から移した）。SharedMasters の同期フォルダの CSV から、FUJIN の JSON（item_history・yama_data・value_analysis・plan_ledger など）を作り、同期フォルダへ置く。手順は scripts/build_fujin_data.py（Actions と同じ）、動かすのは scripts/fujin_local_build.py。依頼されるのは、定時（03:30・16:30）、sales_master・fujin_source のあと（followUp）、入力の差し替え（fujinWatch）。画面（HTML）の公開は今までどおり Actions。専用機が止まったときは、リポジトリの変数 FUJIN_DATA_BUILD を消すと Actions が今までどおりデータも作る（scripts/rpa_setup/新PC引き継ぎ.md）",
+      "label": "FUJIN 日次ビルド（データ作り）",
+      "after": "fujin_build",
+      "needsSmile": false
     }
+  },
+  "fujinWatch": {
+    "_comment": "FUJIN の差し替え検知（GitHub Actions の「FUJIN 差し替え検知」の代わり）。この時間帯は everyMinutes 分ごとに、FUJIN の入力（売上明細・受注明細・受入明細・製造実績・構成マスタ・標準原価など。download_shared_masters.py の一覧と同じ）が前回のビルドより後に更新されたかを見て、前回のビルドから minIntervalMinutes 分たっていれば fujin_build を依頼する。毎時の ship_export で受注明細が更新されるので、日中はほぼ1時間ごとにビルドする（Actions のときと同じ）。止めるときは enabled を false にする",
+    "enabled": true,
+    "from": "06:00",
+    "to": "22:00",
+    "everyMinutes": 15,
+    "minIntervalMinutes": 60
   },
   "schedules": [
     {
@@ -290,6 +306,15 @@
     {
       "job": "ship_export",
       "time": "19:10"
+    },
+    {
+      "_comment": "FUJIN 日次ビルドのデータ作り（Actions のときと同じ 03:30 と 16:30）。03:30 は、夜 0:00 の SMILE の業務予定のマスタ出力と 1:00 台の作り直しのあと",
+      "job": "fujin_build",
+      "time": "03:30"
+    },
+    {
+      "job": "fujin_build",
+      "time": "16:30"
     }
   ]
 }
