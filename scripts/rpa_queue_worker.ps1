@@ -18,7 +18,11 @@
     (steps があれば、各手順のPADフロー起動と出力待ちを順に行ってから after の処理。
      flow も steps も無いジョブは after の処理だけ)
   after には regenerate_facts(ダッシュボード用JSON)と build_ec_index(EC売上用の軽量ファイル ec_smile_index.json)と
-  build_ship_index(出荷・配送の検索用の軽量ファイル ship_index.json)と build_fax_lookup(FAX の取引先の照合表 fax_relation_lookup.json)が使える。
+  build_ship_index(出荷・配送の検索用の軽量ファイル ship_index.json)と build_fax_lookup(FAX の取引先の照合表 fax_relation_lookup.json)と
+  fujin_build(FUJIN 日次ビルドのデータ作り。scripts/fujin_local_build.py)が使える。
+  followUp にジョブ名を書いたジョブは、成功したあとにそのジョブを依頼に足す(例: sales_master のあとに fujin_build)。
+  fujinWatch を書くと、その時間帯は数分ごとに FUJIN の入力が差し替えられたかを確かめ、差し替えがあれば fujin_build を依頼する
+  (GitHub Actions の「FUJIN 差し替え検知」の代わり。Invoke-FujinWatch)。
   afterMayFail: true を書いたジョブは、後処理が失敗してもジョブ自体は成功のままにする(ログに残す)。
   "type": "script" のジョブは、PAD を使わず scripts/<script> の Python を args 付きで動かし、標準出力の最後の行で
   Teams へ知らせる(notify。成功は onOutputContains の文字を含むときだけ、失敗は ALERT_TEAMS_WEBHOOK_URL へ。Invoke-ScriptJob)。
@@ -450,9 +454,12 @@ function Invoke-RepoPython([string]$ScriptName, [string]$ConfigFile = '', [strin
 function Invoke-RegenerateFacts { Invoke-RepoPython 'regenerate_facts.py' }
 
 # 後処理(after)の名前 → 実行する関数。増やすときはここと Invoke-After に足す
-$AfterJobs = @('regenerate_facts', 'build_ec_index', 'build_ship_index', 'build_fax_lookup', 'check_nightly_outputs')
+$AfterJobs = @('regenerate_facts', 'build_ec_index', 'build_ship_index', 'build_fax_lookup', 'check_nightly_outputs', 'fujin_build')
 function Invoke-After([string]$After) {
   switch ($After) {
+    # FUJIN 日次ビルドのデータ作り(GitHub Actions の代わり)。この複製の origin/main を作業フォルダに書き出して動かし、
+    # できた JSON を同期フォルダへ置く。失敗の知らせはスクリプトが自分で送る(標準出力に URL などの秘密は出さない)
+    'fujin_build' { Invoke-RepoPython 'fujin_local_build.py' '' @('--repo', ('"{0}"' -f $RepoRoot)) -ShowOutput }
     # SMILE の業務予定(毎日0:00)が出すはずの CSV が今日の分かを確かめ、古ければ Teams「自動処理アラート」へ知らせる(知らせはスクリプトが自分で送る)
     'check_nightly_outputs' { Invoke-RepoPython 'check_nightly_outputs.py' }
     # FAX の取引先の照合表 fax_relation_lookup.json を作る(得意先マスタ.csv・仕入先マスタ.csv から。止めたときの知らせはスクリプトが自分で送る)
@@ -1211,15 +1218,15 @@ function Invoke-EcImportCore($Def, $Request, $SmileCfg) {
 }
 
 # 取込のあと、確認用の出力(ec_smile_verify_export)を依頼に追加する(アプリが待たなくてよいように)
-function Add-VerifyRequest([string]$Job, [string]$RequestedBy) {
+function Add-VerifyRequest([string]$Job, [string]$RequestedBy, [string]$App = 'EC売上(取込のあとの確認)') {
   $exists = @(Get-ChildItem -LiteralPath $PendingDir -Filter "*_$($Job)_*.json" -File -ErrorAction SilentlyContinue)
   if ($exists.Count -gt 0) { return }
   $rand = [Guid]::NewGuid().ToString('N').Substring(0, 4)
   $name = '{0}_{1}_{2}.json' -f (Get-Date).ToUniversalTime().ToString('yyyyMMdd\THHmmssfff\Z'), $Job, $rand
   Write-JsonFile (Join-Path $PendingDir $name) ([pscustomobject]@{
-    job = $Job; requestedBy = $RequestedBy; requestedAt = (Get-Date).ToUniversalTime().ToString('o'); app = 'EC売上(取込のあとの確認)'
+    job = $Job; requestedBy = $RequestedBy; requestedAt = (Get-Date).ToUniversalTime().ToString('o'); app = $App
   })
-  Write-Log "確認用の出力を依頼に追加しました: $name"
+  Write-Log "続きのジョブを依頼に追加しました: $name"
 }
 
 # 待っている依頼を1件(同じジョブはまとめて。取込ジョブはまとめず1件ずつ)実行する。実行したら $true を返す。
@@ -1347,6 +1354,11 @@ function Invoke-NextJob {
   if ($importDone -and $def.then) {
     try { Add-VerifyRequest ([string]$def.then) ([string]$running[0].Request.requestedBy) } catch { Write-Log "確認用の出力を依頼に追加できませんでした: $($_.Exception.Message)" }
   }
+  # followUp: 成功したら続きのジョブを依頼に足す(例: sales_master で売上明細を出し直したら、FUJIN のデータも作り直す)。
+  # すでに同じジョブが待っていれば足さない(Add-VerifyRequest)。取込・報告などのジョブには使わない
+  if (-not $errorMessage -and $def -and $def.followUp -and -not $isImport -and -not $isNotify -and -not $isFulfill) {
+    try { Add-VerifyRequest ([string]$def.followUp) ("$jobName のあと") 'RPA専用機(続きのジョブ)' } catch { Write-Log "続きのジョブを依頼に追加できませんでした: $($_.Exception.Message)" }
+  }
   Update-Heartbeat -Force
   if ($errorMessage) { Write-Log "エラー: ジョブ $jobName が失敗しました: $errorMessage" }
   else { Write-Log "ジョブが完了しました: $jobName" }
@@ -1437,6 +1449,40 @@ function Invoke-SmileKeepOpen {
   Ensure-Smile $cfg
 }
 
+# FUJIN の差し替え検知(rpa_jobs.json の fujinWatch = { "from": "07:00", "to": "21:00", "everyMinutes": 15, "minIntervalMinutes": 60 })。
+# GitHub Actions の「FUJIN 差し替え検知」の代わり。時間帯の中で everyMinutes 分ごとに fujin_local_build.py --check を動かす。
+# 入力(売上明細・受注明細・標準原価など)が前回のビルドより後に更新されていて、前回から minIntervalMinutes 分たっていれば、
+# スクリプトが _rpa_queue\pending に fujin_build の依頼を置く(すでに待っていれば置かない)。fujinWatch が無ければ何もしない。
+# 依頼を処理している間は呼ばれない(メインの繰り返しの中で、依頼が無いときだけ確かめる)。
+$script:FujinWatchCheckedAt = [datetime]::MinValue
+$script:FujinWatchBadLogged = $false
+function Invoke-FujinWatch {
+  $fw = (Get-JobDefinitionsCached).fujinWatch
+  if (-not $fw -or $fw.enabled -eq $false) { return }
+  try {
+    $from = [datetime]::ParseExact([string]$fw.from, 'HH:mm', $null)
+    $to = [datetime]::ParseExact([string]$fw.to, 'HH:mm', $null)
+  } catch {
+    if (-not $script:FujinWatchBadLogged) {
+      $script:FujinWatchBadLogged = $true
+      Write-Log "fujinWatch の時刻が読めません(HH:mm で書く): from=$($fw.from) to=$($fw.to)"
+    }
+    return
+  }
+  $now = Get-Date
+  if ($from -le $to) { $inside = ($now -ge $from -and $now -lt $to) }
+  else { $inside = ($now -ge $from -or $now -lt $to) }
+  if (-not $inside) { return }
+  $every = 15
+  if ($fw.everyMinutes) { $every = [int]$fw.everyMinutes }
+  if (($now - $script:FujinWatchCheckedAt).TotalMinutes -lt $every) { return }
+  $script:FujinWatchCheckedAt = $now
+  $min = 60
+  if ($null -ne $fw.minIntervalMinutes) { $min = [int]$fw.minIntervalMinutes }
+  $line = @(Invoke-RepoPython 'fujin_local_build.py' '' @('--repo', ('"{0}"' -f $RepoRoot), '--check', '--min-interval', $min) -ShowOutput -ReturnLastLine)[-1]
+  if ($line -and $line.StartsWith('[queue]')) { Write-Log "FUJIN の差し替え検知: $line" }
+}
+
 # 前回、実行中のまま止まった依頼は失敗扱いにする(どこまで進んだか分からないため)
 function Resolve-InterruptedJobs {
   foreach ($item in @(Get-ChildItem -LiteralPath $RunningDir -Filter '*.json' -File)) {
@@ -1510,6 +1556,10 @@ while ($true) {
   }
   # 依頼の処理とは別に確かめる(SMILE を開けなくても、依頼の処理は止めない。数分後にもう一度試す)
   try { Invoke-SmileKeepOpen } catch { Write-Log "エラー: 夜間に SMILE を開けませんでした: $($_.Exception.Message)" }
+  # FUJIN の入力の差し替えを確かめる(依頼を処理した直後は次の依頼を先に見るので、何もしなかった回だけ)
+  if (-not $worked) {
+    try { Invoke-FujinWatch } catch { Write-Log "エラー: FUJIN の差し替え検知: $($_.Exception.Message)" }
+  }
   # 実行した直後は、待っている次の依頼をすぐ確認する
   if (-not $worked) { Start-Sleep -Seconds $PollSeconds }
   if (((Get-Date) - $lastCleanup).TotalHours -ge 1) {

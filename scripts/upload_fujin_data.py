@@ -11,13 +11,22 @@
   必要env: AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET
   アップロード先: SharedMasters ドライブのルート直下(sales_dashboard等が読むのと同じドライブ)
 
+  RPA専用機(SharedMasters を OneDrive で同期している PC)では、
+    python scripts/upload_fujin_data.py --to-dir <SharedMasters の同期フォルダ>
+  とすると、SharePoint へは送らず同期フォルダへ置く(送るのは OneDrive の同期に任せる)。
+  中身が前と同じファイルは置き直さない(大きい value_analysis.json を毎回送らないため)。
+  このときは AZURE_* は要らない。
+
   対象ファイル(data/配下にビルドで生成済みのもののみアップロード):
     - item_history.json   ← 段階Aの対象(最も機微: 仕入先名・金額)
   ※今後 yama_data.json / reverse_data.json / results_production用JSON も追加予定
 """
+import argparse
 import os
+import shutil
 import sys
 import hashlib
+import tempfile
 from pathlib import Path
 
 import requests
@@ -165,7 +174,67 @@ def upload_large_file(token: str, local_path: Path, sp_name: str, encoded_name: 
             start = end + 1
 
 
+def file_sha256(path: Path) -> bytes:
+    h = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.digest()
+
+
+def copy_to_dir(local_path: Path, dest_dir: Path, sp_name: str) -> bool:
+    """同期フォルダへ置く。中身が同じなら置き直さない。置いたら True、未生成なら False。"""
+    if not local_path.exists():
+        print(f"  [SKIP] {local_path.name} が無い(ビルド未生成)")
+        return False
+    dest = dest_dir / sp_name
+    local_hash = file_sha256(local_path)
+    if dest.is_file() and dest.stat().st_size == local_path.stat().st_size and file_sha256(dest) == local_hash:
+        print(f"  [OK] {sp_name} は前と同じなので置き直しません")
+        return True
+    # 書きかけのファイルを OneDrive が送らないよう、同期しない一時フォルダに写してから一度に置き換える
+    fd, tmp_name = tempfile.mkstemp(prefix="fujin_", suffix=".tmp")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        shutil.copyfile(local_path, tmp)
+        os.replace(tmp, dest)
+    except OSError:
+        # 一時フォルダが別のドライブだと一度に置き換えられないので、同じフォルダの一時名を使う
+        tmp.unlink(missing_ok=True)
+        tmp = dest.with_name("~" + sp_name + ".tmp")
+        shutil.copyfile(local_path, tmp)
+        os.replace(tmp, dest)
+    if file_sha256(dest) != local_hash:
+        raise RuntimeError(f"{sp_name} を置いたあとの照合に失敗しました")
+    print(f"  [OK] {sp_name} を同期フォルダへ置きました ({local_path.stat().st_size/1024/1024:.2f} MB)")
+    return True
+
+
 def main():
+    parser = argparse.ArgumentParser(description="FUJIN のデータファイルを SharedMasters へ置く")
+    parser.add_argument("--to-dir", help="SharePoint ではなく、この同期フォルダ(SharedMasters)へ置く")
+    args = parser.parse_args()
+    if args.to_dir:
+        dest_dir = Path(args.to_dir)
+        if not dest_dir.is_dir():
+            print(f"[ERROR] 同期フォルダがありません: {dest_dir}")
+            sys.exit(1)
+        ok = skipped = failed = 0
+        for local_path, sp_name in TARGETS:
+            try:
+                if copy_to_dir(local_path, dest_dir, sp_name):
+                    ok += 1
+                else:
+                    skipped += 1
+            except Exception as e:
+                failed += 1
+                print(f"  [ERROR] {sp_name}: {e}")
+        print(f"完了: 配置{ok} / 未生成スキップ{skipped} / 失敗{failed} (全{len(TARGETS)})")
+        if failed > 0:
+            print(f"[ERROR] 配置失敗 {failed} 件")
+            sys.exit(1)
+        return
     if not all([TENANT_ID, CLIENT_ID, CLIENT_SECRET]):
         print("[ERROR] 環境変数 AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET が未設定")
         sys.exit(1)
