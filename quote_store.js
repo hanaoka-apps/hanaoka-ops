@@ -6,7 +6,7 @@
   var GRAPH = "https://graph.microsoft.com/v1.0";
   // 価格・送料の早見と同じサイト（SharedMasters と同じ所）
   var SITE_ID = "hanaokacorp.sharepoint.com,57813f25-8b28-40ac-affa-1e7d06d56802,eb428e92-6c63-46a9-a144-f6a2283a2f23";
-  var FALLBACK_DRIVE_ID = "b!JT-BVyiLrECvh59BtVoApKOQutjbKlGoUT2oig6LyO5ej8pUQ4QQIYH904CzeZ8";
+  var FALLBACK_DRIVE_ID = "b!JT-BVyiLrECv-h59BtVoApKOQutjbKlGoUT2oig6LyO5ej8pUQ4QQIYH904CzeZ8";
   var RULE_LISTS = { prices: "PR_定価", classes: "PR_得意先区分", exceptions: "PR_例外", fares: "PR_運賃", assembly: "PR_組立出荷重量", costs: "PR_原価" };
   var DOC_LIST = "SD_書類", SET_LIST = "SD_設定", HIST_KEY = "quote_history_v3";
   var DATA_COL = { name: "Data", text: { allowMultipleLines: true, textType: "plain" } };
