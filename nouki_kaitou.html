@@ -131,7 +131,10 @@
   .seg.toggle{border-radius:999px;background:#e9ecf7;border:none;padding:3px;gap:2px}
   .seg.toggle button{border-radius:999px;background:transparent;padding:6px 16px;font-size:13px;transition:background .15s}
   .seg.toggle button[aria-pressed=true]{background:var(--navy);color:#fff;box-shadow:0 1px 4px rgba(0,0,0,.2)}
-  #floatSave{position:fixed;right:22px;bottom:20px;z-index:60;display:none;background:var(--red);color:#fff;border:none;border-radius:999px;padding:12px 22px;font:inherit;font-size:15px;font-weight:800;box-shadow:0 4px 14px rgba(0,0,0,.3);cursor:pointer}
+  #fabs{position:fixed;right:22px;bottom:20px;z-index:60;display:flex;gap:10px;align-items:center}
+  #refreshBtn{display:none;background:#fff;color:var(--navy);border:2px solid var(--navy);border-radius:999px;padding:10px 18px;font:inherit;font-size:14px;font-weight:800;box-shadow:0 4px 14px rgba(0,0,0,.18);cursor:pointer}
+  #refreshBtn.on{display:block} #refreshBtn:disabled{opacity:.6;cursor:wait}
+  #floatSave{position:static;display:none;background:var(--red);color:#fff;border:none;border-radius:999px;padding:12px 22px;font:inherit;font-size:15px;font-weight:800;box-shadow:0 4px 14px rgba(0,0,0,.3);cursor:pointer}
   #floatSave.on{display:block}
   #printRoot{display:none}
   .kg td.rec input{color:var(--navy);font-weight:700;background:var(--cyan-soft)} .kg td.bad input{outline:2px solid var(--red)}
@@ -286,7 +289,7 @@
     <span id="facSeg"><button data-f="1" aria-pressed="true"><svg class="ficon" viewBox="0 0 48 40" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><rect x="12" y="4" width="14" height="9" rx="1.5"/><rect x="9" y="17" width="20" height="10" rx="1.5"/><path d="M3 31h33l6-24"/><circle cx="10" cy="36" r="2.6"/><circle cx="30" cy="36" r="2.6"/></g></svg><b>第一工場</b></button><button data-f="3" aria-pressed="false"><svg class="ficon" viewBox="0 0 48 40" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h30"/><path d="M8 10l24 19M32 10L8 29"/><path d="M3 31h33l6-24"/><circle cx="10" cy="36" r="2.6"/><circle cx="30" cy="36" r="2.6"/></g></svg><b>第三工場</b></button></span></div>
   <div id="msg"></div>
   <div id="planNote" role="status"></div><div id="selSum"></div>
-  <button id="floatSave" data-save title="入れた計画・実績を保存する">💾 保存する</button>
+  <div id="fabs"><button id="refreshBtn" type="button" title="ほかの人が保存した計画・実績を読み込む。自分のまだ保存していない入力は残る（会議をしながら押す）">↻ 最新にする</button><button id="floatSave" data-save title="入れた計画・実績を保存する">💾 保存する</button></div>
   <main id="main">
     <section id="tab-answer">
       <div class="card">
@@ -1484,7 +1487,8 @@ function updChg() {
     : `<button class="savebtn${n ? ' on' : ''}" data-save${!n || S.saving ? ' disabled' : ''}>${S.saving ? '保存中…' : '💾 保存する'}</button>
        <div class="sub" style="text-align:center;margin-top:4px">${n ? `<b style="color:var(--red-ink)">${n}マス 未保存</b>　<button class="linkbtn" data-reset>元に戻す</button>` : (S.kj ? '保存済み ' + esc(stamp((S.fac === '3' && S.kj3 ? S.kj3 : S.kj).at)) : '')}</div>`;
   document.querySelectorAll('.savepanel').forEach(sp => { sp.innerHTML = html2; });
-  const fs = $('floatSave'); fs.classList.toggle('on', !!(canSave && n && $('tab-answer').hidden)); fs.textContent = S.saving ? '保存中…' : `💾 保存する（未保存 ${n}マス）`;
+  const fs = $('floatSave'); fs.classList.toggle('on', !!(canSave && n && $('tab-answer').hidden));
+  const rb = $('refreshBtn'); rb.classList.toggle('on', !!(canSave && $('tab-answer').hidden)); if (!rb.disabled) rb.textContent = n ? `↻ 最新にする（入力 ${n}マスは残す）` : '↻ 最新にする'; fs.textContent = S.saving ? '保存中…' : `💾 保存する（未保存 ${n}マス）`;
 }
 function K_isFuture(di) { return S.FR.kanri.dates[di] >= day0(S.today); }
 function onCap(inp) {
@@ -1752,6 +1756,40 @@ const onCount = e => {
   keepPlace(() => renderPlan());   // 入れても表の位置（縦・横）と、次に押したマスはそのまま
   updChg();
 };
+/* 「↻ 最新にする」：ほかの人の保存（frame_kanri.json・lift_kanri.json）と FUJIN の注残を読み直す。
+   自分のまだ保存していない入力は、品目・工程・日で覚えておいて戻す（同じマスはほかの人の保存より自分の入力が勝つ）。
+   工場と会議をしながら、それぞれが入れた数を見るため（2026/12/10 花岡専務） */
+async function refreshLatest() {
+  const rb = $('refreshBtn'); if (rb.disabled || S.saving) return;
+  rb.disabled = true; rb.textContent = '↻ 読み込み中…';
+  const K0 = S.FR.kanri, rid = ri => K0.rows[ri].item + '\u0001' + K0.rows[ri].proc;
+  const keep = {
+    e: Object.keys(S.edits).map(key => { const [ri, k, di] = key.split(':'); return [rid(+ri), k, NC.isoDay(K0.dates[+di]), S.edits[key]]; }),
+    p: Object.keys(S.procEdits).map(ri => [K0.rows[+ri].item, S.procEdits[ri]]),
+    cap: Object.assign({}, S.capEdits), cnt: Object.assign({}, S.cntEdits), v27: Object.assign({}, S.v27Edits)
+  };
+  const ws = [...document.querySelectorAll('.kgwrap')].map(w => [w.closest('#allocBody') ? 'a' : 'p', w.scrollTop, w.scrollLeft]), y = window.scrollY;
+  try { await loadAll(); } finally { rb.disabled = false; }
+  if (!S.FR || !S.FR.kanri) { updChg(); return; }
+  const K = S.FR.kanri, rix = {}, dix = {};
+  K.dates.forEach((d, i) => { dix[NC.isoDay(d)] = i; });
+  keep.p.forEach(([it, e]) => {   // 絞りの外作・内作の切り替え：行の名前を戻す
+    const ri = K.rows.findIndex(r => r.item === it && r.proc === e.from);
+    if (ri >= 0 && !K.rows.some(r => r.item === it && r.proc === e.to)) { K.rows[ri].proc = e.to; S.procEdits[ri] = e; }
+  });
+  K.rows.forEach((r, ri) => { rix[r.item + '\u0001' + r.proc] = ri; });
+  let lost = 0;
+  keep.e.forEach(([id, k, day, v]) => { const ri = rix[id], di = dix[day]; if (ri == null || di == null) { lost++; return; } S.edits[ri + ':' + k + ':' + di] = v; });
+  Object.assign(S.capEdits, keep.cap); Object.assign(S.cntEdits, keep.cnt); Object.assign(S.v27Edits, keep.v27);
+  if (!$('tab-plan').hidden || !$('tab-alloc').hidden) renderPlan();
+  updChg();
+  setTimeout(() => {
+    document.querySelectorAll('.kgwrap').forEach(w => { const o = ws.find(x => x[0] === (w.closest('#allocBody') ? 'a' : 'p')); if (o) { w.scrollTop = o[1]; w.scrollLeft = o[2]; } });
+    window.scrollTo(0, y);
+    const box = $('planNote'); if (box) { clearTimeout(planNoteT); box.innerHTML = `↻ 最新にしました（${esc(stamp(new Date().toISOString()))}）。${Object.keys(S.edits).length ? 'まだ保存していない入力は残しています。' : ''}${lost ? `<br>${lost}マスは行・日が無くなったため戻せませんでした` : ''}`; box.style.display = 'block'; planNoteT = setTimeout(() => { box.style.display = 'none'; }, 5000); }
+  }, 0);
+}
+$('refreshBtn').onclick = refreshLatest;
 /* 表を作り直しても、スクロールの位置と入力中のマスを元に戻す（在庫を入れるたびに表の一番上に戻る不具合の直し） */
 function keepPlace(fn) {
   const ws = [...document.querySelectorAll('.kgwrap')].map(w => [w.closest('#allocBody') ? 'a' : 'p', w.scrollTop, w.scrollLeft]);
