@@ -162,6 +162,8 @@
   #gate { padding:80px 24px; text-align:center; overflow:auto; flex:1; min-height:0; }
   #gate .btn { padding:10px 22px; border-color:var(--accent); background:var(--accent); color:#fff; }
   #gateError { color:var(--bad); margin-top:14px; font-size:13px; white-space:pre-wrap; }
+  #saveErr { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); max-width:min(720px, calc(100vw - 32px)); background:var(--bad); color:#fff; padding:10px 14px; border-radius:8px; font-size:13px; z-index:70; display:flex; gap:10px; align-items:center; flex-wrap:wrap; box-shadow:0 4px 16px rgba(0,0,0,.25); }
+  #saveErr button { background:#fff; color:var(--bad); border:0; border-radius:6px; padding:5px 12px; font-weight:700; cursor:pointer; }
   #toast { position:fixed; right:20px; bottom:20px; background:var(--text); color:#fff; padding:8px 14px; border-radius:8px; font-size:13px; z-index:60; }
   td.kseq { font-size:12.5px; }
   td.kseq small { color:var(--muted); font-size:11px; }
@@ -232,6 +234,7 @@
 
 <div id="pop" class="hide"></div>
 <div id="toast" class="hide"></div>
+<div id="saveErr" class="hide" role="alert"></div>
 
 <script src="payroll_graph.js?v=20261004"></script>
 <script src="appraisal_core.js?v=20261201d"></script>
@@ -298,33 +301,84 @@ async function writeWithTag(rel, obj) {
   const id = await payrollDriveId();
   const token = await payrollGetToken();
   const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
-  if (etag[rel]) headers['If-Match'] = etag[rel];
-  const res = await fetch(GRAPH_BASE + '/drives/' + id + '/root:/給与データ/' + encodeURI(rel) + ':/content',
+  // 読んだときの版が分かれば「その版のままなら上書き」。ファイルが無かった（まだ読んでいない）ときは
+  // 「新しく作るだけ。もうあれば止める」にする。開いたあとでほかの人が先に作っていたら、丸ごと上書きしてしまうため
+  const tag = etag[rel];
+  if (tag) headers['If-Match'] = tag;
+  const res = await fetch(GRAPH_BASE + '/drives/' + id + '/root:/給与データ/' + encodeURI(rel) + ':/content'
+    + (tag ? '' : '?@microsoft.graph.conflictBehavior=fail'),
     { method: 'PUT', headers, body: JSON.stringify(obj, null, 1) });
-  if (res.status === 412) { const e = new Error('conflict'); e.conflict = true; throw e; }
+  if (res.status === 412 || res.status === 409) { const e = new Error('conflict'); e.conflict = true; throw e; }
   if (res.status === 403) throw new Error('書き込み権がありません。');
   if (!res.ok) throw new Error('[' + res.status + '] 保存できませんでした');
   etag[rel] = (await res.json()).eTag;
 }
 
-/** 決定（ランク・OK・コメント）の変更は1件ずつ保存。ぶつかったら最新を読み直して、その1件だけ当て直す */
-async function saveDecision(apply, logItem) {
-  apply(DEC);
-  if (logItem) DEC.履歴.push(Object.assign({ 日時: new Date().toISOString(), 誰: ME }, logItem));
+/**
+ * 決定（ランク・OK・コメント）の保存。
+ * ・保存は1件ずつ順番に行う。「OK」を押すとコメントと OK の保存が同時に走るので、
+ *   並べて走らせると、読み直したときに片方の変更が消えることがあるため
+ * ・ほかの人の保存とぶつかったら、最新を読み直して、まだ保存できていない変更だけ当て直す
+ * ・保存できていない変更は PENDING に残し、次に保存するとき（「もう一度保存する」を含む）に当て直す。
+ *   画面には入力が残って保存できたように見えるので、保存できなかったときは消えないお知らせを出す
+ */
+let PENDING = [], saving = Promise.resolve();
+function saveDecision(apply, logItem) {
+  const item = { season: SEASON, apply, log: logItem ? Object.assign({ 日時: new Date().toISOString(), 誰: ME }, logItem) : null };
+  PENDING.push(item);
+  reapply([item]);
   render();
-  const rel = ROOT + SEASON + '/決定.json';
+  return queueFlush(false);
+}
+function queueFlush(reread) {
+  saving = saving.then(() => flushDecision(reread)).catch(e => showSaveError('保存できませんでした（' + (e.message || e) + '）'));
+  return saving;
+}
+/** 変更を DEC に当てる。同じ記録を二重に足さない（読み直した後でも、読み直していなくても使える） */
+function reapply(items) {
+  items.filter(x => x.season === SEASON).forEach(x => {
+    x.apply(DEC);
+    if (x.log && !DEC.履歴.some(h => h.日時 === x.log.日時 && h.誰 === x.log.誰 && h.項目 === x.log.項目 && h.社員番号 === x.log.社員番号)) DEC.履歴.push(x.log);
+  });
+}
+async function flushDecision(reread) {
+  const season = SEASON, rel = ROOT + season + '/決定.json';
+  const mine = () => PENDING.filter(x => x.season === season);
+  if (!mine().length) { showSaveError(); return; }   // 前の保存でいっしょに保存できた
   for (let i = 0; i < 3; i++) {
-    try { await writeWithTag(rel, DEC); toast('保存しました'); return; }
-    catch (e) {
-      if (!e.conflict) { toast('保存できませんでした：' + e.message); return; }
-      DEC = (await readWithTag(rel)) || emptyDec();
-      apply(DEC);
-      if (logItem) DEC.履歴.push(Object.assign({ 日時: new Date().toISOString(), 誰: ME }, logItem));
-      render();
+    try {
+      if (reread) DEC = (await readWithTag(rel)) || emptyDec();
+      const batch = mine();
+      reapply(batch);
+      if (reread) render();
+      await writeWithTag(rel, DEC);
+      PENDING = PENDING.filter(x => !batch.includes(x));
+      showSaveError();
+      toast('保存しました');
+      return;
+    } catch (e) {
+      if (!e.conflict) { showSaveError('保存できませんでした（' + e.message + '）'); return; }
+      reread = true;
     }
   }
-  toast('ほかの人の保存と重なりました。画面を開き直してください');
+  showSaveError('ほかの人の保存と重なって、保存できませんでした');
 }
+/** 保存できなかったとき、画面の下に出したままにする（2.5秒で消えるお知らせだと見落とすため）。引数なしで呼ぶと消す */
+function showSaveError(msg) {
+  const box = $('#saveErr'), n = PENDING.filter(x => x.season === SEASON).length;
+  if (!msg || !n) { box.classList.add('hide'); return; }
+  box.innerHTML = `<b>⚠ ${esc(msg)}</b>
+    <span>保存できていない変更が ${n}件 あります。画面には残っていますが、このまま閉じると消えます。</span>
+    <button id="saveRetry">もう一度保存する</button>`;
+  box.classList.remove('hide');
+  $('#saveRetry').onclick = () => { box.querySelector('b').textContent = '保存しています…'; queueFlush(true); };
+}
+/** 保存できていない変更・書きかけのコメントがあるときは、タブを閉じる前にブラウザが確かめる */
+window.addEventListener('beforeunload', e => {
+  const box = $('#popComment');
+  const typing = POP && box && !box.disabled && box.value.trim() !== (DEC && DEC.社長コメント[POP] || '').trim();
+  if (PENDING.length || typing) { e.preventDefault(); e.returnValue = ''; }
+});
 
 function canEditRank() { return !DEC.FIX && (ROLE === '社長' || ROLE === '管理者'); }
 function isAdmin() { return ROLE === '管理者'; }
