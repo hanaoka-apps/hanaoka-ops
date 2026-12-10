@@ -153,6 +153,10 @@
   .decide-actions { display:flex; flex-direction:column; gap:6px; align-items:stretch; }
   .decide-actions button { white-space:nowrap; }
   textarea { width:100%; min-height:60px; font:inherit; font-size:13px; padding:8px; border-radius:6px; border:1px solid var(--border); }
+  #popComment { min-height:180px; max-height:60vh; resize:vertical; line-height:1.7; }
+  .savestate { font-size:12px; color:var(--muted); }
+  .savestate.ok { color:var(--ok); }
+  .savestate.bad { color:var(--bad); font-weight:600; }
   /* 設定 */
   .set-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px; }
   .set-grid label { display:flex; flex-direction:column; gap:4px; font-size:12.5px; color:var(--muted); }
@@ -556,6 +560,9 @@ function koukaSeq(p) {
 /* ---------------- ポップアップ ---------------- */
 let POP = null;   // 開いている人の社員番号
 function openPop(code, keepScroll) {
+  const old = $('#popComment'), oldState = $('#popSaveState');
+  const keep = keepScroll && POP === code && old && !old.disabled ? { value: old.value, top: old.scrollTop, focus: document.activeElement === old,
+    s: old.selectionStart, e: old.selectionEnd, state: oldState && { text: oldState.textContent, cls: oldState.className.replace('savestate', '').trim() } } : null;
   const p = DATA.対象者.find(x => x.社員番号 === code);
   const rk = rankOf(p), r = calc(p, rk, SET), k = p.考課;
   const pct = v => (Math.round(v * 10000) / 100) + '%';
@@ -627,7 +634,8 @@ function openPop(code, keepScroll) {
 
   h += `<section class="pcol"><h3>社長コメント</h3>
       <textarea id="popComment" ${edit ? '' : 'disabled'} placeholder="評価の理由など">${esc(DEC.社長コメント[code] || '')}</textarea>
-      <div style="display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap"><button id="popSave" class="primary" ${edit ? '' : 'disabled'}>コメントを保存</button>
+      <div style="display:flex;gap:4px 12px;margin-top:4px;align-items:center;flex-wrap:wrap">
+        ${edit ? '<span id="popSaveState" class="savestate">入力すると自動で保存します</span>' : ''}
         <span class="note">${esc(lastChange(code))}</span></div>
       <h3>ランクの履歴（古い順 → 今回）</h3>${rankHistory(p, rk)}
       <div class="note nomoney-only" style="margin-top:14px">評価額・支給額の計算と勤怠は、右上の「金額を表示する」にすると出ます。</div>
@@ -668,7 +676,21 @@ function openPop(code, keepScroll) {
     pop.querySelectorAll('.ptab').forEach(x => x.classList.toggle('on', x === b));
     pop.querySelectorAll('[data-ppane]').forEach(x => x.classList.toggle('hide', x.dataset.ppane !== b.dataset.ptab));
   });
-  $('#popSave').onclick = () => saveCommentIfChanged(true);
+  const box = $('#popComment');
+  fitComment(box);
+  box.oninput = () => {
+    fitComment(box);
+    setSaveState('入力中…（手を止めると自動で保存します）', '');
+    clearTimeout(commentTimer);
+    commentTimer = setTimeout(saveCommentIfChanged, 1500);
+  };
+  if (keep) {   // 保存のあとに画面を描き直しても、書いている途中の文字とカーソルを残す
+    if (keep.value !== box.value) box.value = keep.value;
+    fitComment(box);
+    box.scrollTop = keep.top;
+    if (keep.focus) { box.focus(); box.setSelectionRange(keep.s, keep.e); }
+    if (keep.state) setSaveState(keep.state.text, keep.state.cls);
+  }
 }
 /** 評価者の名前は「花岡 太郎」の名字だけにしない（同じ名字がいるため）。長い名前だけ詰める */
 const shortPerson = s => String(s || '').length > 7 ? String(s).slice(0, 6) + '…' : String(s || '');
@@ -713,15 +735,36 @@ function stageCard(s) {
   const other = (s.その他 || []).map(c => block(esc(c.見出し), c.コメント, '')).join('');
   return `<div class="scard">${head}<div class="sbody">${block('良かった点', s.良かった点, 'good')}${block('反省・改善すべき点', s.改善点, 'bad')}${block('特記事項', s.特記事項, '')}${other}${items}</div></div>`;
 }
-/** 書きかけのコメントを保存する（保存ボタンを押さずに次へ進んでも消えないように） */
-function saveCommentIfChanged(force) {
+/**
+ * 社長コメントは自動で保存する（保存ボタンはない）。手を止めて1.5秒たったとき・次へ・前へ・閉じる・OK のとき。
+ * 保存できたか・できなかったかは、コメント欄の下にずっと出しておく
+ */
+let commentTimer = null;
+async function saveCommentIfChanged() {
+  clearTimeout(commentTimer);
   const box = $('#popComment');
   if (!POP || !box || box.disabled) return;
   const code = POP, txt = box.value.trim(), before = (DEC.社長コメント[code] || '').trim();
-  if (txt === before && !force) return;
-  if (txt === before) { toast('変更はありません'); return; }
-  saveDecision(d => { if (txt) d.社長コメント[code] = txt; else delete d.社長コメント[code]; },
+  if (txt === before) { setSaveState(txt ? '✓ 保存済み' : '入力すると自動で保存します', txt ? 'ok' : ''); return; }
+  setSaveState('保存中…', '');
+  await saveDecision(d => { if (txt) d.社長コメント[code] = txt; else delete d.社長コメント[code]; },
     { 社員番号: code, 項目: '社長コメント', 前: before ? '（あり）' : '', 後: txt ? '（更新）' : '（削除）' });
+  if (POP !== code) return;
+  const failed = PENDING.some(x => x.season === SEASON);
+  const now = new Date(), hm = now.getHours() + ':' + String(now.getMinutes()).padStart(2, '0');
+  setSaveState(failed ? '⚠ 保存できていません（画面の下の「もう一度保存する」）' : '✓ 保存しました（' + hm + '）', failed ? 'bad' : 'ok');
+}
+function setSaveState(text, cls) {
+  const el = $('#popSaveState');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'savestate' + (cls ? ' ' + cls : '');
+}
+/** コメント欄の高さを中身に合わせる（はじめは9行ほど。長くなったら画面の6割まで伸ばし、その先はスクロール） */
+function fitComment(box) {
+  if (!box) return;
+  box.style.height = 'auto';
+  box.style.height = Math.max(180, box.scrollHeight + 2) + 'px';
 }
 function movePop(step, saved) {
   if (!saved) saveCommentIfChanged();
