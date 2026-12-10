@@ -656,7 +656,34 @@ function ankenFromTabs() {
     const sp0 = String(v(r, 2) ?? '').trim(), spm = /^(.*?)\s*[\/／]?\s*終了(.*)$/.exec(sp0);
     list.push({ co, model, spec: spm ? spm[1].trim() : sp0, ended: !!spm, endNote: spm ? spm[2].trim() : '', order: typeof v(r, 3) === 'number' ? v(r, 3) : null, target, no: (x => x ? String(x.t == null ? '' : x.t).trim() : '')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_NO_COL + (r + 1)]), hope, hopeTxt, mrow: r + 1, status: (x => x && String(x.t).trim() === '未受注' ? '未受注' : '受注')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_ST_COL + (r + 1)]) });
   }
+  /* 過ぎた月で台数が空の案件は、2026年度計画の表（GSE 決定分）の台数で埋める。名前は（メッキ）などのかっこを外して会社名・機種で合わせる。
+     同じ会社・機種の案件が複数なら No の若い案件だけ */
+  const fyp = fyPlanPast(), nowYm = spNowYm(), used = new Set();
+  list.slice().sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9)).forEach(a => {
+    const k = fyKey(a.co, a.model), src = fyp[k]; if (!src || used.has(k)) return; used.add(k);
+    Object.keys(src).forEach(ym => { if (ym.replace('-', '') < nowYm && !a.target[ym]) a.target[ym] = src[ym]; });
+  });
   return list;
+}
+function fyKey(co, model) {
+  const c = String(co || '').normalize('NFKC').replace(/[(（]旧.*?[)）]/g, '').trim();
+  const m = String(model || '').normalize('NFKC').replace(/[(（].*?[)）]/g, '').trim();
+  return G.longKey(c, m);
+}
+/* 2026年度計画の表（〇〇 2026年度）の「GSE 決定分」の行から、会社名・機種ごと・月ごとの台数 */
+function fyPlanPast() {
+  const sh = S.tj && S.tj.js.sheets['〇〇 2026年度']; if (!sh) return {};
+  const tx = a => { const x = sh.cells[a]; return x ? String(x.t == null ? '' : x.t).trim() : ''; }, num = a => { const x = sh.cells[a]; const v = x ? (x.v != null ? +x.v : +String(x.t).replace(/,/g, '')) : 0; return isFinite(v) ? v : 0; };
+  const cols = []; for (let c = 7; c <= 40; c++) { const a = encCol(c), m = /^(\d{1,2})月$/.exec(tx(a + '18').normalize('NFKC')); if (m && tx(a + '19') === '台数') cols.push({ a, ym: (+m[1] >= 4 ? '2026' : '2027') + '-' + m[1].padStart(2, '0') }); }
+  const out = {};
+  for (let r = 21; r <= 200; r++) {
+    const co = tx('B' + r), model = tx('C' + r);
+    if (/合計/.test(co)) break;
+    if (!co || !model) continue;
+    const names = [co]; const old = /[(（]旧(.*?)[)）]/.exec(co.normalize('NFKC')); if (old) names.push(old[1]);
+    names.forEach(nm => { const k = fyKey(nm, model), o = out[k] || (out[k] = {}); cols.forEach(c => { const q = num(c.a + r); if (q) o[c.ym] = (o[c.ym] || 0) + q; }); });
+  }
+  return out;
 }
 /* 本番：人員タブから、当て込みの人（在籍中だけ） */
 function peopleFromTabs() {
