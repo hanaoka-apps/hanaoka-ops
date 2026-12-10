@@ -562,9 +562,12 @@ const LIST_UNITS="製造番号明細";
 const LIST_SHUTSUZU="出図マスタ";
 const LIST_BREAKDOWN="出図内訳";
 const LIST_DESTCHANGE="仕向地変更履歴";
+/* 技術部の Excel から取り込んだ過去の出荷記録（製造番号 〜81170）。
+   81171 以降はアプリ（製造番号明細）が正本。過去分は読むだけで、ここからは直さない。 */
+const LIST_ARCHIVE="出荷記録（過去分）";
 let msalInstance=null,account=null,SITE_ID=null,UNITS_ID=null;
 let LIST_CTX=null,RECENT=[],TODO=[],SEL=new Set(),PENDING=null;
-let SHUTSUZU_ID=null,BREAKDOWN_ID=null,DESTCHANGE_ID=null;
+let SHUTSUZU_ID=null,BREAKDOWN_ID=null,DESTCHANGE_ID=null,ARCHIVE_ID=null;
 /* DRAFT … 打っただけでまだ保存していない値。id -> {w,car,date,ym}
    保存するまでここにしか無い。画面を閉じる前に引き止める。 */
 let DRAFT=new Map();
@@ -684,6 +687,9 @@ async function signedIn(){
     BREAKDOWN_ID=bd?bd.id:null;
     const dc=lists.find(x=>x.displayName===LIST_DESTCHANGE||x.name===LIST_DESTCHANGE);
     DESTCHANGE_ID=dc?dc.id:null;
+    /* 過去の出荷記録。無くても動く（出荷台帳と番号の重複チェックが今の分だけになる） */
+    const ar=lists.find(x=>x.displayName===LIST_ARCHIVE||x.name===LIST_ARCHIVE);
+    ARCHIVE_ID=ar?ar.id:null;
     document.body.classList.add("in");
     await loadTodo();
     await openDeepLink();
@@ -731,6 +737,20 @@ function unitOf(it){const f=it.fields||{};return {
   torisetsu:f.TorisetsuDoneAt||"", application:f.ApplicationDoneAt||"",
   npPrinted:f.NameplatePrintedAt||"", bk:f.BreakdownKey||"",
   status:f.UnitStatus||""}}
+/* 過去の出荷記録の1行を、出荷台帳で使う形にそろえる（読むだけ。id は今の明細と被らないよう印を付ける） */
+function archiveUnitOf(it){const f=it.fields||{};return {
+  id:"arc-"+it.id,archive:true,sn:f.Title||"",car:f.CarNo||"",shipNo:"",
+  model:f.Model||"",product:f.ProductName||"",customer:f.Customer||"",
+  dest:f.Destination||f.DeliveryPlace||"",zu:f.DrawingNo||"",remarks:f.Remarks||"",
+  date:(f.ShipDate||"").slice(0,10),status:f.Kubun||""}}
+/* 過去の出荷記録で、この範囲の製造番号を引く（Title に索引あり。5桁の文字なので大小比較でよい） */
+async function archiveBySn(lo,hi){
+  if(!ARCHIVE_ID)return [];
+  const q="/sites/"+SITE_ID+"/lists/"+ARCHIVE_ID+"/items?expand=fields&$top=999"+
+    (lo===hi?"&$filter=fields/Title eq '"+encodeURIComponent(lo)+"'"
+            :"&$filter=fields/Title ge '"+lo+"' and fields/Title le '"+hi+"'");
+  return gAll(q,PREF);
+}
 
 /* 出図マスタの「エンドユーザー」「受注先」。1台ごとの明細にはエンドユーザーが無いので、
    出荷関係の画面はここから引く。工場側の出荷の手配や記録はエンドユーザーで管理している
@@ -1362,10 +1382,13 @@ async function loadLedger(){
   if(!from||!to||from>to){$("ldBody").innerHTML='<p class="hint">出荷日の期間を正しく入れてください。</p>';return}
   $("ldBody").innerHTML='<p class="hint">読み込んでいます…</p>';
   try{
-    const q="/sites/"+SITE_ID+"/lists/"+UNITS_ID+"/items?expand=fields&$top=999"+
-      "&$filter=fields/ShipDate ge '"+from+"T00:00:00Z' and fields/ShipDate le '"+to+"T23:59:59Z'";
-    const [items]=await Promise.all([gAll(q,PREF),loadShipMasters()]);
-    LD_ROWS=items.map(unitOf).filter(u=>u.date).sort((a,b)=>a.date.localeCompare(b.date)||bySn(a,b));
+    const filt="&$filter=fields/ShipDate ge '"+from+"T00:00:00Z' and fields/ShipDate le '"+to+"T23:59:59Z'";
+    const q="/sites/"+SITE_ID+"/lists/"+UNITS_ID+"/items?expand=fields&$top=999"+filt;
+    /* 過去の出荷記録（〜81170）も同じ期間で読み、1つの台帳に並べる（出荷日に索引あり） */
+    const qa=ARCHIVE_ID?"/sites/"+SITE_ID+"/lists/"+ARCHIVE_ID+"/items?expand=fields&$top=999"+filt:null;
+    const [items,arc]=await Promise.all([gAll(q,PREF),qa?gAll(qa,PREF):Promise.resolve([]),loadShipMasters()]);
+    LD_ROWS=items.map(unitOf).concat(arc.map(archiveUnitOf)).filter(u=>u.date)
+      .sort((a,b)=>a.date.localeCompare(b.date)||bySn(a,b));
     renderLedger();
   }catch(e){
     console.error(e);
@@ -1419,6 +1442,8 @@ function renderLedger(){
   const rows=ledgerRows();
   let h='<h3>出荷台帳　'+esc(jp($("ldFrom").value))+' 〜 '+esc(jp($("ldTo").value))+'　'+rows.length+'台</h3>';
   if(!rows.length){$("ldBody").innerHTML=h+'<p class="hint">この期間に出荷済みの車両はありません。</p>';return}
+  const nArc=rows.filter(u=>u.archive).length;
+  if(nArc)h+='<p class="hint" style="margin:0 0 8px">うち '+nArc+'台は過去の出荷記録（技術部の Excel から取り込んだ製造番号 〜81170）です。</p>';
   /* 列は紙の台帳と同じ。並びは出荷日順（同じ日は製造番号順）で、日が変わる行に区切り線 */
   let prev="";
   h+='<div style="overflow-x:auto"><table class="nptbl ldtbl"><thead>'+LEDGER_HEAD+'</thead><tbody>'+
@@ -1969,8 +1994,18 @@ function renderSnInput(u,val){
 async function checkSnDuplicate(sn,excludeId){
   const q="/sites/"+SITE_ID+"/lists/"+UNITS_ID+"/items?expand=fields&$top=5"+
     "&$filter=fields/Title eq '"+encodeURIComponent(sn)+"'";
-  const hits=await gAll(q,PREF);
-  return hits.filter(it=>it.id!==excludeId).map(it=>it.fields||{});
+  const [hits,arc]=await Promise.all([gAll(q,PREF),archiveBySn(sn,sn)]);
+  /* 過去の出荷記録（Excel から取り込んだ分）で使われた番号も、使用済みとして扱う */
+  return hits.filter(it=>it.id!==excludeId).map(it=>it.fields||{})
+    .concat(arc.map(it=>Object.assign({__archive:true},it.fields||{})));
+}
+/* 使用済みの番号の出どころを、短い言葉で */
+function usedWhere(f){
+  if(f.__archive){
+    const ym=(f.ShipDate||"").slice(0,7).replace("-","/")||f.ShipDateRaw||"";
+    return "過去の出荷記録"+(ym||f.Customer?"　"+[ym,f.Customer].filter(Boolean).join(" "):"");
+  }
+  return "出図 "+(f.ShutsuzuNo||"");
 }
 async function saveSn(u){
   const msg=$("snMsg"),btn=$("btnSnSave");
@@ -1981,7 +2016,7 @@ async function saveSn(u){
     const dup=await checkSnDuplicate(sn,u.id);
     if(dup.length){
       const d=dup[0];
-      msg.innerHTML="この番号は既に使われています（出図 "+esc(d.ShutsuzuNo||"")+"　"+
+      msg.innerHTML="この番号は既に使われています（"+esc(usedWhere(d))+"　"+
         esc([d.ProductName,d.Model].filter(Boolean).join(" "))+"）。別の番号にしてください。";
       msg.style.color="var(--warn)";
       btn.disabled=false;btn.textContent="登録する";
@@ -2042,11 +2077,14 @@ async function snbBuildPlan(){
   const pad=n=>String(n).padStart(5,"0");
   const q="/sites/"+SITE_ID+"/lists/"+UNITS_ID+"/items?expand=fields&$top=999"+
     "&$filter=fields/Title ge '"+pad(lo)+"' and fields/Title le '"+pad(hi)+"'";
-  const hits=await gAll(q,PREF);
+  const [hits,arc]=await Promise.all([gAll(q,PREF),archiveBySn(pad(lo),pad(hi))]);
   const mine=new Set(t.map(u=>u.id));
   const used=new Map();
   hits.forEach(it=>{const f=it.fields||{};
     if(/^\d{5}$/.test(f.Title||"")&&!mine.has(it.id))used.set(parseInt(f.Title,10),f)});
+  /* 過去の出荷記録で使われた番号も飛ばす（昔の番号と被らないように） */
+  arc.forEach(it=>{const f=it.fields||{};
+    if(/^\d{5}$/.test(f.Title||"")&&!used.has(parseInt(f.Title,10)))used.set(parseInt(f.Title,10),Object.assign({__archive:true},f))});
   let cur=lo;const rows=[],skipped=[];let conflict=false;
   for(const u of t){
     while(skip&&used.has(cur)){skipped.push(cur);cur++}
@@ -2066,7 +2104,7 @@ function snbRender(plan){
   $("snbPrev").innerHTML=sk+cf+
     '<table class="nptbl" style="margin-top:6px"><thead><tr><th>製造番号</th><th>車体番号</th><th>仕向地</th></tr></thead><tbody>'+
     plan.rows.map(r=>'<tr><td'+(r.clash?' class="ng"':'')+'><b>'+esc(r.sn)+'</b>'+
-      (r.clash?'（出図 '+esc(r.clash.ShutsuzuNo||"")+' で使用済み）':'')+'</td>'+
+      (r.clash?'（'+esc(usedWhere(r.clash))+' で使用済み）':'')+'</td>'+
       '<td>'+esc(trim(valOf(r.u,"car"))&&valOf(r.u,"car")!=="なし"?valOf(r.u,"car"):"—")+'</td>'+
       '<td>'+esc(r.u.dest||"")+'</td></tr>').join("")+'</tbody></table>'+
     '<div class="hint" style="margin-top:8px">'+plan.rows.length+'台に '+esc(plan.rows[0].sn)+' 〜 '+esc(plan.rows[plan.rows.length-1].sn)+' を入れます。</div>';
