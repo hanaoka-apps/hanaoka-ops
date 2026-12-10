@@ -660,29 +660,40 @@ function ankenFromTabs() {
      ① 案件マスタの K・L（販売計画の客先・製品。L の * は前方一致）が入っている案件は、その行から
      ② ほかは会社名・機種で合わせる（（メッキ）などのかっこは外す）。同じ会社・機種の案件が複数なら No の若い案件だけ
      希望納期が来年度以降の案件（次の受注）には付けない：今年度の過ぎた月に作ったのは前の受注の分なので */
-  const rowsAll = fyRows(), nowYm = spNowYm(), used = new Set(), usedRows = new Set(), fyEnd = new Date(2027, 2, 31);
-  const fill = (a, rows) => { rows.forEach(row => { usedRows.add(row.r); Object.keys(row.ym).forEach(ym => { if (ym.replace('-', '') < nowYm && row.ym[ym] && !a.fy[ym]) { a.fyAdd[ym] = (a.fyAdd[ym] || 0) + row.ym[ym]; } }); }); };
+  const rowsAll = fyRows(), nowYm = spNowYm(), used = new Set(), touched = new Set(), fyEnd = new Date(2027, 2, 31);
+  const isPast = ym => ym.replace('-', '') < nowYm, left = {}; rowsAll.forEach(row => { left[row.r] = Object.assign({}, row.ym); });
+  /* その案件に当たる行から、過ぎた月の台数を取る。受注数 −（今月から先の台数）までにとどめ、超えた分は前の受注の分とみなす（新しい月から順に取る） */
+  const fill = (a, rows) => {
+    rows.forEach(row => touched.add(row.r));
+    const yms = [...new Set([].concat(...rows.map(row => Object.keys(row.ym))))].filter(isPast).sort().reverse();
+    let fut = 0; rows.forEach(row => Object.keys(row.ym).forEach(ym => { if (!isPast(ym)) fut += row.ym[ym]; }));
+    let have = 0; Object.keys(a.fy).forEach(ym => { if (isPast(ym)) have += a.fy[ym] || 0; });
+    let allow = a.order != null ? Math.max(0, a.order - fut - have) : Infinity;
+    yms.forEach(ym => { let need = a.fy[ym] || 0; rows.forEach(row => { const x = Math.min(need, left[row.r][ym] || 0); if (x > 0) { left[row.r][ym] -= x; need -= x; } }); });   // Excel で入っている分
+    yms.forEach(ym => { if (a.fy[ym]) return; let take = 0; rows.forEach(row => { const x = Math.min(allow, left[row.r][ym] || 0); if (x > 0) { left[row.r][ym] -= x; allow -= x; take += x; } }); if (take) a.fyAdd[ym] = take; });
+  };
   const byNo = list.slice().sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9));
   const future = a => !a.ended && a.hope instanceof Date && a.hope.getTime() > fyEnd.getTime();
   byNo.forEach(a => { a.fy = Object.assign({}, a.target); a.fyAdd = {}; });
-  byNo.forEach(a => { if (!a.kCo || future(a)) return; fill(a, rowsAll.filter(row => !usedRows.has(row.r) && klMatch(a, row))); });
+  byNo.forEach(a => { if (!a.kCo || future(a)) return; fill(a, rowsAll.filter(row => !touched.has(row.r) && klMatch(a, row))); });
   byNo.forEach(a => {
     if (a.kCo) return; const k = fyKey(a.co, a.model); if (used.has(k) || future(a)) return;
-    const rows = rowsAll.filter(row => !usedRows.has(row.r) && row.names.some(n => fyKey(n, row.model) === k)); if (!rows.length) return;
+    const rows = rowsAll.filter(row => !touched.has(row.r) && row.names.some(n => fyKey(n, row.model) === k)); if (!rows.length) return;
     used.add(k); fill(a, rows);
   });
   byNo.forEach(a => { Object.keys(a.fyAdd).forEach(ym => { a.target[ym] = a.fyAdd[ym]; }); delete a.fy; delete a.fyAdd; });
-  /* 残った過ぎた月の台数（案件マスタにない＝もう終わった前の受注の分。GSE 決定分だけ）は「前の受注」として出す（販売計画・案件サマリの過ぎた月の合計が 2026年度計画と合うように）。
+  /* 残った過ぎた月の台数は「前の受注」として出す：GSE 決定分の行と、案件に当たったマテハンG の行の残り（販売計画・案件サマリの過ぎた月の合計が 2026年度計画と合うように）。
      同じ機種の案件があれば、その会社名・機種・仕様でまとめる（管理表の完組・中長期の実績は、まずこの前の受注に入る） */
   const nm = x => String(x || '').normalize('NFKC'), orph = {};
   rowsAll.forEach(row => {
-    if (row.sec !== 'GSE' || usedRows.has(row.r)) return;
-    const past = {}; let tot = 0; Object.keys(row.ym).forEach(ym => { const q = row.ym[ym]; if (q && ym.replace('-', '') < nowYm) { past[ym] = q; tot += q; } }); if (!tot) return;
-    const k = fyKey(row.names[0], row.model), o = orph[k] || (orph[k] = { co: row.names[0], model: row.model, names: row.names, past: {}, tot: 0 });
+    if (row.sec !== 'GSE' && !touched.has(row.r)) return;
+    const past = {}; let tot = 0; Object.keys(left[row.r]).forEach(ym => { const q = left[row.r][ym]; if (q > 0 && isPast(ym)) { past[ym] = q; tot += q; } }); if (!tot) return;
+    const own = list.find(a => !a.prev && a.kCo && klMatch(a, row)), k = own ? 'kl|' + own.mrow : fyKey(row.names[0], row.model);
+    const o = orph[k] || (orph[k] = { co: row.names[0], model: row.model, names: row.names, own, past: {}, tot: 0 });
     Object.keys(past).forEach(ym => { o.past[ym] = (o.past[ym] || 0) + past[ym]; }); o.tot += tot;
   });
   Object.keys(orph).forEach(k => {
-    const o = orph[k], c = list.filter(a => !a.prev && o.names.some(n => fyKey(a.co, a.model) === fyKey(n, o.model))).sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9)), base = c.find(a => !/メッキ|FM/i.test(nm(a.model + a.spec))) || c[0];
+    const o = orph[k], c = o.own ? [o.own] : list.filter(a => !a.prev && o.names.some(n => fyKey(a.co, a.model) === fyKey(n, o.model))).sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9)), base = c.find(a => !/メッキ|FM/i.test(nm(a.model + a.spec))) || c[0];
     list.push({ co: base ? base.co : o.co, model: base ? base.model : o.model, spec: base ? base.spec : '', ended: true, prev: true, endNote: '', order: o.tot, target: o.past, no: '', hope: null, hopeTxt: '', mrow: null, status: '受注' });
   });
   return list;
