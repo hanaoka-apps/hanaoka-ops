@@ -121,6 +121,13 @@
   /* ポップアップの中の表は見出しを固定しない（一覧の固定がかかって見出しが消えていた） */
   #pop thead th { position:static; color:var(--muted); background:transparent; font-weight:600; border-bottom:1px solid var(--border); }
   .small-table tr.strong td { font-weight:600; }
+  #atTable td.ab { background:color-mix(in srgb, var(--bad) 16%, var(--panel)); color:var(--bad); font-weight:600; }
+  #atTable td.lt { background:color-mix(in srgb, var(--warn) 18%, var(--panel)); color:var(--warn); font-weight:600; }
+  #atTable td.zero { color:var(--muted); }
+  #atTable .mon { font-size:11.5px; text-align:center; min-width:54px; }
+  #atTable .mon small { display:block; color:var(--muted); font-size:10.5px; }
+  #atTable th.grp { text-align:center; border-left:1px solid var(--border); }
+  #atTable td.bl, #atTable th.bl { border-left:1px solid var(--border); }
   .small-table td.hit { color:var(--warn); font-weight:600; }
   .comment { margin-top:8px; font-size:13px; line-height:1.7; }
   .kouka-grid { display:grid; grid-template-columns:minmax(0, 1fr) 380px; gap:16px; align-items:start; }
@@ -200,6 +207,7 @@
   <select id="seasonSel" aria-label="賞与の回"></select>
   <div class="tabs">
     <button class="tab-btn active" data-view="list">一覧</button>
+    <button class="tab-btn" data-view="attend">勤怠</button>
     <button class="tab-btn" data-view="settings">計算ルール</button>
     <button class="tab-btn" data-view="excluded">対象外・確認</button>
   </div>
@@ -233,6 +241,22 @@
   <div class="note">評価額＝固定分＋考課分（全員同じルール）。支給額＝評価額から欠勤の減額と日割り（試用明け・休職）を反映した、実際の振込額。</div>
 </main>
 
+<main id="vAttend" class="hide">
+  <div class="cards" id="atCards"></div>
+  <div class="filters">
+    <div class="tabs" id="atSiteTabs">
+      <button class="tab-btn active" data-site="">すべて</button>
+      <button class="tab-btn" data-site="本社">本社</button>
+      <button class="tab-btn" data-site="工場">工場</button>
+    </div>
+    <select id="atDept"></select>
+    <input type="search" id="atName" placeholder="氏名で絞り込む">
+    <label class="note"><input type="checkbox" id="atOnly"> 欠勤・遅早のある人だけ</label>
+  </div>
+  <div class="legend"><span><i class="sw" style="background:color-mix(in srgb, var(--bad) 16%, var(--panel))"></i>欠勤あり</span><span><i class="sw" style="background:color-mix(in srgb, var(--warn) 18%, var(--panel))"></i>遅刻・早退・中抜けあり</span><span class="muted">見出しを押すと並べ替え・行をクリックすると詳しい中身</span></div>
+  <div class="scrollx"><table id="atTable"></table></div>
+  <div class="note" id="atNote"></div>
+</main>
 <main id="vSettings" class="hide"></main>
 <main id="vExcluded" class="hide"></main>
 </div>
@@ -495,8 +519,106 @@ function render() {
   });
   $('#listTable').innerHTML = html + '</tbody>';
   renderBanners();
+  if (!$('#vAttend').classList.contains('hide')) renderAttend();
   if (POP) openPop(POP, true);   // 開いているポップアップも新しい数字に
 }
+
+/* ---------------- 勤怠（算定期間の勤怠を全員分まとめて見る。社長の希望） ----------------
+ * 元は対象者.json の月別勤怠（給与の勤怠：出勤・有給・欠勤・遅早回数・遅早時間）。
+ * 遅早は遅刻・早退・中抜けの合計（給与のデータに分かれていないため）。読むだけで、保存するものはない
+ */
+let atSite = '', atSort = '部署', atDir = 1;
+const atNum = v => Number(v) || 0;
+function atTotals(p) {
+  const t = { 出勤日数: 0, 有給日数: 0, 欠勤日数: 0, 遅早回数: 0, 遅早時間: 0 };
+  (p.月別勤怠 || []).forEach(m => Object.keys(t).forEach(k => { t[k] += atNum(m[k]); }));
+  Object.keys(t).forEach(k => { t[k] = Math.round(t[k] * 100) / 100; });
+  return t;
+}
+/** 時間（0.25 ＝ 15分）を「1時間15分」の形に */
+function hm(h) {
+  const m = Math.round(atNum(h) * 60);
+  if (!m) return '0';
+  return (m >= 60 ? Math.floor(m / 60) + '時間' : '') + (m % 60 ? (m % 60) + '分' : '');
+}
+const dayFmt = v => String(Math.round(atNum(v) * 100) / 100);
+function fillAtDepts() {
+  if (!DATA) return;
+  const cur = $('#atDept').value;
+  const ds = [...new Set(DATA.対象者.filter(p => !atSite || p.拠点 === atSite).map(p => p.部署))];
+  $('#atDept').innerHTML = '<option value="">すべての部署</option>' + ds.map(d => `<option ${d === cur ? 'selected' : ''}>${esc(d)}</option>`).join('');
+}
+function renderAttend() {
+  if (!DATA) return;
+  const months = ((DATA.対象者.find(p => (p.月別勤怠 || []).length) || {}).月別勤怠 || []).map(m => m.月);
+  const dept = $('#atDept').value, q = $('#atName').value.trim().replace(/\s/g, ''), only = $('#atOnly').checked;
+  let rows = DATA.対象者.map(p => ({ p, t: atTotals(p) })).filter(({ p, t }) =>
+    (!atSite || p.拠点 === atSite) && (!dept || p.部署 === dept) && (!q || p.氏名.replace(/\s/g, '').includes(q)) && (!only || t.欠勤日数 || t.遅早回数 || t.遅早時間));
+  const deptCmp = (a, b) => (SITE_ORDER[a.p.拠点] ?? 9) - (SITE_ORDER[b.p.拠点] ?? 9) || String(a.p.部署).localeCompare(String(b.p.部署), 'ja')
+    || gradeNum(b.p.等級) - gradeNum(a.p.等級) || Number(a.p.社員番号) - Number(b.p.社員番号);
+  const val = { '氏名': x => x.p.氏名, '等級': x => -gradeNum(x.p.等級) }[atSort] || (atSort !== '部署' ? x => -x.t[atSort] : null);
+  rows.sort((a, b) => {
+    if (!val) return deptCmp(a, b);
+    const x = val(a), y = val(b);
+    return (typeof x === 'string' ? x.localeCompare(y, 'ja') : x - y) * atDir || deptCmp(a, b);
+  });
+
+  // 上のまとめ（絞り込んだ人の中で）
+  const n = rows.length, sumK = k => rows.reduce((t, x) => t + x.t[k], 0);
+  const abN = rows.filter(x => x.t.欠勤日数).length, ltN = rows.filter(x => x.t.遅早回数 || x.t.遅早時間).length;
+  $('#atCards').innerHTML = `
+    <div class="card"><div class="lab">人数</div><div class="val">${n}人</div><div class="sub">${esc(atSite || '全拠点')}${dept ? '・' + esc(dept) : ''}</div></div>
+    <div class="card"><div class="lab">欠勤のあった人</div><div class="val">${abN}人</div><div class="sub">欠勤の合計 ${dayFmt(sumK('欠勤日数'))}日</div></div>
+    <div class="card"><div class="lab">遅刻・早退・中抜けのあった人</div><div class="val">${ltN}人</div><div class="sub">合計 ${dayFmt(sumK('遅早回数'))}回・${hm(sumK('遅早時間'))}</div></div>
+    <div class="card"><div class="lab">有給（1人あたり）</div><div class="val">${n ? dayFmt(sumK('有給日数') / n) : 0}日</div><div class="sub">合計 ${dayFmt(sumK('有給日数'))}日</div></div>`;
+
+  const th = (key, lab, cls) => `<th class="sortable ${cls || ''} ${atSort === key ? 'sorted' : ''}" data-at="${key}">${lab}${atSort === key && key !== '部署' ? (atDir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
+  const mLab = ym => Number(ym.slice(5)) + '月分';
+  let html = '<thead><tr>' + th('氏名', '氏名') + th('部署', '部署') + th('等級', '等級')
+    + th('出勤日数', '出勤', 'num bl') + th('有給日数', '有給', 'num') + th('欠勤日数', '欠勤', 'num') + th('遅早回数', '遅早（回）', 'num') + th('遅早時間', '遅早（時間）', 'num')
+    + months.map((m, i) => `<th class="mon ${i ? '' : 'bl'}">${mLab(m)}<small>欠勤／遅早</small></th>`).join('') + '</tr></thead><tbody>';
+  let lastDept = null;
+  rows.forEach(({ p, t }) => {
+    const d = p.拠点 + '｜' + p.部署;
+    if (atSort === '部署' && d !== lastDept) {
+      const g = rows.filter(x => x.p.拠点 + '｜' + x.p.部署 === d);
+      html += `<tr class="dept-sep"><td colspan="${8 + months.length}">${esc(d)}<span class="note" style="margin-left:10px;font-weight:400">${g.length}人・欠勤 ${dayFmt(g.reduce((s, x) => s + x.t.欠勤日数, 0))}日・遅早 ${dayFmt(g.reduce((s, x) => s + x.t.遅早回数, 0))}回</span></td></tr>`;
+      lastDept = d;
+    }
+    const byMonth = Object.fromEntries((p.月別勤怠 || []).map(m => [m.月, m]));
+    html += `<tr class="row" data-code="${esc(p.社員番号)}"><td>${esc(p.氏名)}</td><td>${esc(p.部署)}</td><td>${esc(gradeLabel(p.等級))}</td>
+      <td class="num bl">${dayFmt(t.出勤日数)}</td><td class="num ${t.有給日数 ? '' : 'zero'}">${dayFmt(t.有給日数)}</td>
+      <td class="num ${t.欠勤日数 ? 'ab' : 'zero'}">${dayFmt(t.欠勤日数)}</td><td class="num ${t.遅早回数 ? 'lt' : 'zero'}">${dayFmt(t.遅早回数)}</td><td class="num ${t.遅早時間 ? 'lt' : 'zero'}">${hm(t.遅早時間)}</td>`
+      + months.map((ym, i) => {
+        const m = byMonth[ym];
+        if (!m) return `<td class="mon zero ${i ? '' : 'bl'}">—</td>`;
+        const a = atNum(m.欠勤日数), l = atNum(m.遅早回数);
+        return `<td class="mon ${a ? 'ab' : l || atNum(m.遅早時間) ? 'lt' : 'zero'} ${i ? '' : 'bl'}" title="出勤 ${dayFmt(m.出勤日数)}日・有給 ${dayFmt(m.有給日数)}日・欠勤 ${dayFmt(a)}日・遅早 ${dayFmt(l)}回（${hm(m.遅早時間)}）">${a || l ? dayFmt(a) + '／' + dayFmt(l) : '·'}</td>`;
+      }).join('') + '</tr>';
+  });
+  if (!rows.length) html += `<tr><td colspan="${8 + months.length}" class="note">当てはまる人はいません</td></tr>`;
+  $('#atTable').innerHTML = html + '</tbody>';
+  $('#atNote').textContent = '算定期間の給与の勤怠（' + (months.length ? mLab(months[0]) + '〜' + mLab(months[months.length - 1]) : '') + '）。' + monthNote(months[0])
+    + '遅早は遅刻・早退・中抜けを合わせた数（給与のデータでは分かれていません）。賞与の対象者だけで、対象外の人は入りません。';
+}
+$('#atSiteTabs').addEventListener('click', e => {
+  const b = e.target.closest('[data-site]');
+  if (!b) return;
+  atSite = b.dataset.site;
+  $('#atSiteTabs').querySelectorAll('.tab-btn').forEach(x => x.classList.toggle('active', x === b));
+  fillAtDepts(); renderAttend();
+});
+['#atDept', '#atName', '#atOnly'].forEach(sel => $(sel).addEventListener('input', renderAttend));
+$('#atTable').addEventListener('click', e => {
+  const h = e.target.closest('th[data-at]');
+  if (h) {
+    const k = h.dataset.at;
+    if (atSort === k) atDir = -atDir; else { atSort = k; atDir = 1; }
+    renderAttend(); return;
+  }
+  const tr = e.target.closest('tr.row');
+  if (tr) openPop(tr.dataset.code, false, 'att');
+});
 
 function renderBanners() {
   const fb = $('#fixBanner');
@@ -561,7 +683,7 @@ function koukaSeq(p) {
 
 /* ---------------- ポップアップ ---------------- */
 let POP = null;   // 開いている人の社員番号
-function openPop(code, keepScroll) {
+function openPop(code, keepScroll, startTab) {
   const old = $('#popComment'), oldState = $('#popSaveState');
   const keep = keepScroll && POP === code && old && !old.disabled ? { value: old.value, top: old.scrollTop, focus: document.activeElement === old,
     s: old.selectionStart, e: old.selectionEnd, state: oldState && { text: oldState.textContent, cls: oldState.className.replace('savestate', '').trim() } } : null;
@@ -576,7 +698,7 @@ function openPop(code, keepScroll) {
   const canOk = !DEC.FIX && ROLE !== '閲覧';
   const pop = $('#pop');
   const keepTab = pop.querySelector('.ptab.on');
-  const tab = keepScroll && keepTab ? keepTab.dataset.ptab : 'calc';
+  const tab = keepScroll && keepTab ? keepTab.dataset.ptab : (startTab || 'calc');
   const ys = keepScroll ? [...pop.querySelectorAll('.pcol')].map(c => c.scrollTop) : [];
   let h = `<div class="box" role="dialog" aria-label="${esc(p.氏名)}の詳細">
     <div class="phead"><h2>${esc(p.氏名)}</h2>
@@ -1043,6 +1165,8 @@ document.querySelectorAll('header .tab-btn').forEach(b => b.addEventListener('cl
   $('#vList').classList.toggle('hide', b.dataset.view !== 'list');
   $('#vSettings').classList.toggle('hide', b.dataset.view !== 'settings');
   $('#vExcluded').classList.toggle('hide', b.dataset.view !== 'excluded');
+  $('#vAttend').classList.toggle('hide', b.dataset.view !== 'attend');
+  if (b.dataset.view === 'attend') { fillAtDepts(); renderAttend(); }
   if (b.dataset.view === 'settings') renderSettings();
   if (b.dataset.view === 'excluded') renderExcluded();
 }));
