@@ -89,7 +89,6 @@ function applyAte(text, prev) {
   const ate = S.K.ate, tday = G.day0(S.today).getTime(), aIdx = {}, K = S.K;
   ate.dates.forEach((d, j) => { aIdx[G.isoDay(d)] = j; });
   let bad = 0, n = 0;
-  undoTouchAte();   // 元に戻す（Ctrl+Z）
   /* 前の稼働日（管理表の休みの印で数える） */
   const prevJ = d => { const kj = K.dates.findIndex(x => G.isoDay(x) === G.isoDay(d)); let pj = kj - 1; while (pj >= 0 && K.off[pj]) pj--; return pj >= 0 ? aIdx[G.isoDay(K.dates[pj])] : null; };
   ateSelCells().forEach(c => {
@@ -98,12 +97,14 @@ function applyAte(text, prev) {
     const p = ate.people[c.p], arr = slotArr(p, c.s), key = G.ateKey(p.name, G.isoDay(d), c.s);
     const before = G.ateText(arr[j]);
     if (prev) { const pj = prevJ(d); if (pj == null) { bad++; return; } text = G.ateText(arr[pj]); }
+    if (G.ateText(text ? G.parseLabel(text) : null) === before) return;   // 同じなら何もしない
+    undoTouchAte();   // 元に戻す（Ctrl+Z）。変えるときだけ
     if (!(key in S.ateOrig)) S.ateOrig[key] = before;
     arr[j] = text ? G.parseLabel(text) : null;
     if (G.ateText(arr[j]) === S.ateOrig[key]) delete S.ateEdits[key]; else S.ateEdits[key] = { from: S.ateOrig[key] };
     n++;
   });
-  if (bad) flash(`過ぎた日・表の外の ${bad} マスは変えていません`);
+  if (bad) flash(`過ぎた日（しま模様）・表の外の ${bad} マスは変えられません。今日から先の日を選んでください`);
   S.staff = G.staffByRow(ateData());
   renderAte(); updTrial();
 }
