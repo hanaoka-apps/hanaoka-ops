@@ -1389,7 +1389,7 @@ async function loadPeriod(){
   BOOKITEMS = items.filter(i=>String(i.fields.Title||'').startsWith('BOOK|'));
   // 帳簿（BOOK|）・特採単価（TOKU|）・管理外の明細（GAI|）・ファイルのリンク（CONF|）は期間ではないので除く（2026-12-08）
   // 第二工場（DAI2|）と確定版（FINAL|）も読む。前は DAI2 が抜けていて、保存した第二工場を読めていなかった（2026-12-10 修正）
-  PERDATA = items.filter(i=>/^(TOKU|GAI|CONF|MEMO|DAI2|FINAL|GCLS|SUBM)\|/.test(String(i.fields.Title||'')));
+  PERDATA = items.filter(i=>/^(TOKU|GAI|CONF|MEMO|DAI2|FINAL|GCLS|SUBM|GAIL1|GAIL3)\|/.test(String(i.fields.Title||'')));
   const open = items.filter(i=>!String(i.fields.Title||'').includes('|')).map(i=>({itemId:i.id, id:i.fields.Title, status:i.fields.Status, start:i.fields.StartAt, end:i.fields.EndAt, note:i.fields.Note||'', kind:/^【月次】/.test(i.fields.Note||'')?'月次':'本棚卸'}))
                     .sort((a,b)=>String(b.id).localeCompare(String(a.id)));
   PERIODS = open;
@@ -2242,8 +2242,9 @@ function valCompute(){
   cand.sort((a,b)=>Math.abs(b.diff||0)-Math.abs(a.diff||0));
   // 管理外
   // 管理外：共有Excelを読み込んでいれば毎回作り直す。読めないときは保存した版を使う
-  const live=VAL.ex?gaiFromEx():null;
-  const gai=(live||gaiRows()).map(g=>({...g, amt:(Number(g.q)||0)*(Number(g.u)||0), labAmt:(Number(g.q)||0)*(Number(g.lab)||0)}));
+  const live=VAL.ex?gaiFromEx():null; const saved=gaiRows();
+  // 工場Excelの読み込みも保存も無い期間（月次など）は、提出された管理外台帳を使う（2026-12-10）
+  const gai=(live||(saved.length?saved:glGaiRows(PERIOD&&PERIOD.id, laborRate(baseCostMonth())))).map(g=>({...g, amt:(Number(g.q)||0)*(Number(g.u)||0), labAmt:(Number(g.q)||0)*(Number(g.lab)||0)}));
   const mi=VAL.ex?VAL.ex.filter(x=>x.kind==='MI'):[];
   // 工場別
   const S={}; for(const f of FACTORIES) S[f]={fa:0,fl:0,ga:0,gl:0,fn:0,gn:0,noPrice:0,noLab:0};
@@ -2655,6 +2656,77 @@ $('treePop').addEventListener('click',e=>{ if(e.target===$('treePop')) $('treePo
 // 間違いに気づいたら「指摘」：品目・金額の入った文面をコピーし、Teams の棚卸チャット（管理画面で登録したリンク）を開く。直すのは管理画面（受付を再開 → 直す → 確定版を保存 → 締める）。
 const TV={per:'', lv:'d', fac:'第一＋第三', open:'', data:null};
 
+
+// ==== 管理外台帳（第一・第三。2026-12-10 室長決定）====
+// 決まった形のExcelだけ受け付ける（隠しシート「_台帳情報」に印）。アプリが前回の一覧（分類順）を入れて配り、工場が毎日直して月末に提出する。
+// 単価・工数は工場が台帳で直す。提出した台帳は「GAIL1|期間|…」（第一）「GAIL3|…」（第三）に行として残し、ファイルは「棚卸/期間/02_提出/工場/」に入れる。
+const GL_PFX={'第一':'GAIL1','第三':'GAIL3'};
+const GL_COLS=['管理外ID','大分類','中分類','小分類','紐づけ品目コード','品名','型式・仕様','場所','単位','数量','単価','工数','工数単位','状態','備考'];
+const GL_MARK='HANAOKA-GAI-LEDGER';
+// いちばん新しい台帳（期間に関係なく。無ければ、いちばん新しい確定版の管理外から作る）
+function glLatest(items, fac){ const pf=GL_PFX[fac]; const by={}; for(const i of items||[]){ const t=String(i.fields.Title||'').split('|'); if(t[0]!==pf) continue; (by[t[2]]=by[t[2]]||[]).push([+t[3], i.fields.Data||'', t[1]]); }
+  const ts=Object.keys(by).sort().pop(); if(!ts) return null; const parts=by[ts].sort((a,b)=>a[0]-b[0]); try{ return Object.assign({ts, per:parts[0][2]}, JSON.parse(parts.map(x=>x[1]).join(''))); }catch(_){ return null; } }
+function glFromFinal(items, fac, rt){ // 確定版（在庫報告の行）の管理外から最初の台帳を作る
+  const fin={}; for(const i of items||[]){ const t=String(i.fields.Title||'').split('|'); if(t[0]!=='FINAL') continue; (fin[t[1]+'|'+t[2]]=fin[t[1]+'|'+t[2]]||[]).push([+t[3], i.fields.Data||'']); }
+  const k=Object.keys(fin).sort((a,b)=>a.split('|')[1]<b.split('|')[1]?1:-1)[0]; if(!k) return null; let d; try{ d=JSON.parse(fin[k].sort((a,b)=>a[0]-b[0]).map(x=>x[1]).join('')); }catch(_){ return null; }
+  const det=(d.det||[]).slice(1).filter(r=>r[0]==='FUJIN管理外'&&r[1]===fac), rp=((d.rep||{}).items||[]).filter(a=>a[0]===fac&&a[12]==='管理外');
+  const cl=new Map(); for(const a of rp){ if(!cl.has(a[2])) cl.set(a[2],a); }
+  let n=0; const rows=det.map(r=>{ const c=cl.get(r[5])||[]; n++; return {id:(fac==='第一'?'G1-':'G3-')+String(n).padStart(4,'0'), d:c[4]||'', c:c[5]||'', s:c[6]||'', link:'', nm:r[5], spec:'', place:r[3]||'', un:r[7]||'', q:Number(r[6])||0, u:Number(r[8])||0, lh:(Number(r[9])>0&&rt&&rt.yen)?Math.round(Number(r[9])/rt.yen*100)/100:'', lu:(Number(r[9])>0&&rt&&rt.yen)?'mm':'', st:'継続', memo:(Number(r[9])>0&&!(rt&&rt.yen))?`工数 ${Math.round(Number(r[9]))}円/個（工数と単位を入れてください）`:''}; });
+  return {per:k.split('|')[0], rows, ord:(d.rep||{}).ord||null, from:'確定版 '+k.split('|')[0]}; }
+function glSorted(rows, ord){ const z='~~~~~~', pc=(m,k)=>m&&m[k]!=null?String(m[k]).padStart(8,'0'):z;
+  const key=r=>[pc(ord&&ord.d,r.d),r.d||'~',pc(ord&&ord.c,r.d+'|'+r.c),r.c||'~',pc(ord&&ord.s,r.d+'|'+r.c+'|'+r.s),r.s||'~',r.nm||''].join('\u0001');
+  return rows.slice().sort((a,b)=>{ const x=key(a), y=key(b); return x<y?-1:x>y?1:0; }); }
+async function glDownload(per, fac, items){ await needXlsx(); let rt=null; try{ rt=laborRate(baseCostMonth()); }catch(_){ rt=null; } const base=glLatest(items, fac)||glFromFinal(items, fac, rt); if(!base) return toast('元になる台帳・確定版がありません', true);
+  const ord=base.ord||(ITEM_MASTER?repOrdMaps():null); const rows=glSorted((base.rows||[]).filter(r=>r.st!=='廃止'), ord);
+  const aoa=[[`管理外台帳　${fac}　（${per}）`],['この形のまま使ってください。列の追加・削除・並べ替えはしないでください（受け付けできません）。新しい品目は下に足し（管理外IDは空欄）、無くなった物は状態を「廃止」にしてください。'],GL_COLS]
+    .concat(rows.map(r=>[r.id,r.d,r.c,r.s,r.link,r.nm,r.spec,r.place,r.un,r.q,r.u,r.lh,r.lu,r.st==='新規'?'継続':(r.st||'継続'),r.memo]));
+  const wb=XLSX.utils.book_new(), ws=XLSX.utils.aoa_to_sheet(aoa); ws['!cols']=[10,14,14,14,14,34,18,10,6,9,10,8,8,8,20].map(w=>({wch:w})); XLSX.utils.book_append_sheet(wb, ws, '管理外台帳');
+  const mk=XLSX.utils.aoa_to_sheet([[GL_MARK,1],['工場',fac],['期間',per],['作った日時',new Date().toISOString()],['元',base.from||('台帳 '+(base.per||''))]]); XLSX.utils.book_append_sheet(wb, mk, '_台帳情報');
+  wb.Workbook={Sheets:[{Hidden:0},{Hidden:1}]}; XLSX.writeFile(wb, `管理外台帳_${fac}_${per}.xlsx`); }
+// 受け付けのチェック。errors があれば受け付けない。warns は確認して進める
+async function glParse(buf, fac, items){ await needXlsx(); if(!ITEM_MASTER) await loadItemMaster();
+  const wb=XLSX.read(buf,{type:'array'}), errors=[], warns=[]; const mk=wb.Sheets['_台帳情報'];
+  const mv=mk?XLSX.utils.sheet_to_json(mk,{header:1,defval:''}):[];
+  if(!mk||String((mv[0]||[])[0])!==GL_MARK) return {errors:['決まった管理外台帳ではありません。アプリの「台帳をダウンロード」で出したExcelを使ってください'],warns,rows:[]};
+  if(String((mv[1]||[])[1])!==fac) errors.push(`この台帳は「${(mv[1]||[])[1]}」の台帳です（${fac}の行に出してください）`);
+  const ws=wb.Sheets['管理外台帳']; if(!ws) return {errors:['「管理外台帳」のシートがありません'],warns,rows:[]};
+  const a=XLSX.utils.sheet_to_json(ws,{header:1,defval:'',raw:true}); const hi=a.findIndex(r=>String(r[0]).trim()==='管理外ID');
+  if(hi<0||GL_COLS.some((c,i)=>String(a[hi][i]||'').trim()!==c)) return {errors:['列の並びが決まった形と違います（列を足したり消したりしないでください）'],warns,rows:[]};
+  const fujName=new Map(); for(const [code,m] of ITEM_MASTER){ const nm=String(m['品目']||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase(); if(nm&&!fujName.has(nm)) fujName.set(nm,code); }
+  const prev=glLatest(items, fac)||glFromFinal(items, fac, null); const pm=new Map(((prev&&prev.rows)||[]).map(r=>[r.id,r])); const N=v=>{ if(v===''||v==null) return null; const x=Number(String(v).replace(/[,，\s]/g,'')); return isFinite(x)?x:NaN; };
+  const idNo=x=>Number(String(x||'').split('-')[1])||0;
+  const rows=[]; let seq=Math.max(0,...((prev&&prev.rows)||[]).map(r=>idNo(r.id)),...a.slice(hi+1).map(r=>idNo(r&&r[0])));
+  for(let i=hi+1;i<a.length;i++){ const r=a[i]; if(!r||r.every(v=>String(v).trim()==='')) continue; const ln=i+1;
+    const o={id:String(r[0]).trim(), d:String(r[1]).trim(), c:String(r[2]).trim(), s:String(r[3]).trim(), link:String(r[4]).trim(), nm:String(r[5]).trim(), spec:String(r[6]).trim(), place:String(r[7]).trim(), un:String(r[8]).trim(), q:N(r[9]), u:N(r[10]), lh:N(r[11]), lu:String(r[12]).normalize('NFKC').trim().toLowerCase(), st:String(r[13]).trim()||'継続', memo:String(r[14]).trim()};
+    if(!o.nm){ errors.push(`${ln}行目：品名がありません`); continue; }
+    if(!['継続','新規','廃止'].includes(o.st)) errors.push(`${ln}行目「${o.nm}」：状態は 継続・新規・廃止 のどれかにしてください`);
+    if(o.q==null) o.q=0; if(Number.isNaN(o.q)||o.q<0) errors.push(`${ln}行目「${o.nm}」：数量が数字ではありません`);
+    if(o.u==null||Number.isNaN(o.u)){ if(o.q>0) errors.push(`${ln}行目「${o.nm}」：単価がありません`); o.u=0; }
+    if(o.lh!=null&&!Number.isNaN(o.lh)&&o.lh>0&&!['h','mm','ss'].includes(o.lu)) errors.push(`${ln}行目「${o.nm}」：工数単位は h・mm・ss のどれかにしてください`);
+    if(Number.isNaN(o.lh)) errors.push(`${ln}行目「${o.nm}」：工数が数字ではありません`);
+    if(o.link&&!ITEM_MASTER.get(o.link)) warns.push(`${ln}行目「${o.nm}」：紐づけ品目コード ${o.link} がFUJINにありません`);
+    const fc=fujName.get(o.nm.normalize('NFKC').replace(/\s+/g,'').toLowerCase()); if(fc&&o.st!=='廃止') errors.push(`${ln}行目「${o.nm}」：FUJINの品目（${fc}）と同じ名前です。FUJINにある物は棚卸モードで登録してください`);
+    else { const mt=o.nm.normalize('NFKC').match(/[A-Z]{1,5}-?\d{2,5}[A-Z0-9-]*/i); if(mt&&ITEM_MASTER.get(mt[0].toUpperCase())) warns.push(`${ln}行目「${o.nm}」：FUJINの品目 ${mt[0].toUpperCase()} と同じ物かもしれません`); }
+    if(!o.id){ o.st=o.st==='廃止'?'廃止':'新規'; o.id=(fac==='第一'?'G1-':'G3-')+String(++seq).padStart(4,'0'); warns.push(`${ln}行目「${o.nm}」：新しい品目（${o.id}）`); }
+    else { const p0=pm.get(o.id); if(!p0) warns.push(`${ln}行目「${o.nm}」：前の台帳に無い管理外ID（${o.id}）です`); else if(p0.q>0&&o.q>=0&&Math.abs(o.q-p0.q)/p0.q>0.5&&Math.abs(o.q-p0.q)>=5) warns.push(`${ln}行目「${o.nm}」：数量が前回 ${p0.q} → ${o.q}`); if(p0&&p0.u>0&&o.u>0&&Math.abs(o.u-p0.u)/p0.u>0.2) warns.push(`${ln}行目「${o.nm}」：単価が前回 ${p0.u} → ${o.u}`); }
+    if(o.st==='廃止'&&o.q>0) warns.push(`${ln}行目「${o.nm}」：廃止なのに数量 ${o.q} が入っています（数えません）`);
+    rows.push(o); }
+  const ids=new Map(); for(const o of rows){ if(ids.has(o.id)) errors.push(`管理外ID ${o.id} が2つあります（「${ids.get(o.id)}」と「${o.nm}」）`); ids.set(o.id,o.nm); }
+  return {errors, warns, rows}; }
+async function glSubmit(per, fac, file, items, reload){
+  try{ toast('台帳を確かめています…'); const buf=await file.arrayBuffer(); const res=await glParse(buf, fac, items);
+    if(res.errors.length){ alert(`受け付けできません（${res.errors.length}件）\n\n`+res.errors.slice(0,30).join('\n')+(res.errors.length>30?`\n…ほか${res.errors.length-30}件`:'')); return; }
+    const live=res.rows.filter(r=>r.st!=='廃止'), amt=live.reduce((t,r)=>t+(r.q||0)*(r.u||0),0);
+    if(!confirm(`${per}：${fac}の管理外台帳を提出します。\n品目 ${live.length}（廃止 ${res.rows.length-live.length}）・工数なし ${yen0(amt)}円\n\n確認してほしいこと ${res.warns.length}件${res.warns.length?'\n'+res.warns.slice(0,25).join('\n')+(res.warns.length>25?`\n…ほか${res.warns.length-25}件`:''):''}\n\nよろしいですか？`)) return;
+    toast('SharePoint に入れています…'); const f=await subUpload(per, fac, 'GAI', file);
+    await saveDataSet(GL_PFX[fac], {rows:res.rows, file:f, by:(me()||{}).name||'', at:new Date().toISOString(), ord:ITEM_MASTER?repOrdMaps():null}, `${fac} 管理外台帳 ${live.length}品目`, per);
+    await subSave(per,{fac,kind:'GAI',act:'submit',note:`品目 ${live.length}・工数なし ${yen0(amt)}円`,file:f}); toast('提出しました'); await reload();
+  }catch(err){ toast(err.message,true); } }
+// 金額の確定で使う：その期間に提出された台帳の行（工場Excelの読み込みも保存も無いとき）
+function glGaiRows(per, rt){ const out=[]; for(const fac of ['第一','第三']){ const l=glLatestPer(fac, per); if(!l) continue;
+    for(const r of (l.rows||[])){ if(r.st==='廃止') continue; let lab=null; if(rt&&r.lh>0){ lab=r.lu==='h'?r.lh*60*rt.yen:r.lu==='mm'?r.lh*rt.yen:r.lu==='ss'?r.lh/60*rt.yen:null; }
+      out.push({f:fac, r:r.id, nm:r.nm, cls:[r.d,r.c].filter(Boolean).join('／'), place:r.place, q:r.q||0, un:r.un, u:r.u||0, lab, code:'', ans:'管理外台帳', link:r.link}); } } return out; }
+function glLatestPer(fac, per){ const d=dataSet(GL_PFX[fac], per); return d&&d.data||null; }
 // ==== 提出状況（2026-12-10 室長依頼）====
 // 工場ごとに「FUJIN登録（棚卸モード）」「管理外台帳（Excel）」「第二工場の棚卸Excel」を提出 → 管理者（室長・石井さん）が確定 or 差し戻し。
 // 1回の提出・確定・差し戻しを、棚卸期間のリストに「SUBM|期間|時刻|0」の1行で残す（上書きしない。いちばん新しいものが今の状態）。
@@ -2673,7 +2745,8 @@ function subBoardHtml(per, items, admin){ const st=subState(subEvents(items, per
       else act=`<button class="s sb-do" data-f="${fac}" data-k="${kind}" data-a="confirm" data-direct="1">提出なしで確定</button>`; }
     else if(a!=='confirm'){ if(kind==='FUJIN') act=`<button class="s sb-do" data-f="${fac}" data-k="${kind}" data-a="submit">登録を終えたので提出</button>`;
       else if(kind==='XLS') act=`<label class="s" style="display:inline-block;border:1px solid #94a3b8;border-radius:6px;padding:2px 10px;cursor:pointer;background:#fff">Excelを選んで提出<input type="file" accept=".xlsx,.xlsm" class="sb-file" data-f="${fac}" data-k="${kind}" style="display:none"></label>`;
-      else act='<span class="muted">決まった台帳の準備中</span>'; }
+      else act=`<button class="s sb-gdl" data-f="${fac}">台帳をダウンロード</button> <label class="s" style="display:inline-block;border:1px solid #94a3b8;border-radius:6px;padding:2px 10px;cursor:pointer;background:#fff">台帳を選んで提出<input type="file" accept=".xlsx" class="sb-gfile" data-f="${fac}" style="display:none"></label>`; }
+    if(kind==='GAI') act+=` <button class="s sb-gdl" data-f="${fac}" title="いちばん新しい台帳（提出・確定したものを元に）" style="${admin||a==='confirm'?'':'display:none'}">台帳をダウンロード</button>`;
     return `<tr><td><b>${fac}</b></td><td>${label}</td><td><span style="background:${bg};color:${fg};border-radius:999px;padding:2px 10px;font-weight:700;white-space:nowrap">${tx}</span>${a==='reject'&&last&&last.note?`<div style="font-size:11px;color:#991b1b">理由：${esc(last.note)}</div>`:''}</td>
       <td style="font-size:12px">${sub?`${esc(sub.by||'')}<br>${fmtTs(sub.ts)}`:'—'}${sub&&sub.note?`<div class="muted" style="font-size:11px">${esc(sub.note)}</div>`:''}</td>
       <td style="font-size:12px">${sub&&sub.file&&sub.file.url?`<a href="${esc(sub.file.url)}" target="_blank" rel="noopener">${esc(sub.file.name||'ファイル')}</a>`:''}</td>
@@ -2706,6 +2779,9 @@ function subBind(B, per, admin, reload){
         if(!confirm(`${per}：第二工場の棚卸Excelを提出します。\n${note}\nよろしいですか？`)) return; }
       toast('SharePoint に入れています…'); const file=await subUpload(per,fac,kind,f); await subSave(per,{fac,kind,act:'submit',note,file}); toast('提出しました'); await reload();
     }catch(err){ toast(err.message,true); } finally{ inp.value=''; } });
+  const itemsNow=()=>(TV.data&&TV.data.items&&$('tanaView').classList.contains('open'))?TV.data.items:PERDATA;
+  B.querySelectorAll('.sb-gdl').forEach(b=>b.onclick=async()=>{ try{ if(!ITEM_MASTER) await loadItemMaster(); await glDownload(per, b.dataset.f, itemsNow()); }catch(err){ toast(err.message,true); } });
+  B.querySelectorAll('.sb-gfile').forEach(inp=>inp.onchange=async()=>{ const f=inp.files&&inp.files[0]; if(f) await glSubmit(per, inp.dataset.f, f, itemsNow(), async()=>{ await loadPeriod(); await reload(); }); inp.value=''; });
   if($('sbShare')) $('sbShare').onclick=()=>subShare(per);
 }
 async function subShare(per){ const el=$('sbBoard'); if(!el) return;
