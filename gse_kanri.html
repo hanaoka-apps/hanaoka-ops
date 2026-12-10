@@ -243,7 +243,7 @@
   #sumPill button{border:1px solid rgba(255,255,255,.5);background:transparent;color:#fff;border-radius:10px;padding:1px 9px;cursor:pointer;font-weight:800}
   #sumPill[hidden]{display:none}
   #floatBar{position:fixed;right:22px;bottom:22px;z-index:50;display:none;gap:8px;align-items:center}
-  #floatBar.on{display:flex} #floatBar .btn{box-shadow:var(--shadow);padding:12px 18px;font-size:14px} #floatSave{background:#c0392b;border-color:#c0392b;font-size:15px!important} #floatUndo{background:#fff}
+  #floatBar.on{display:flex} #floatBar .btn{box-shadow:var(--shadow);padding:12px 18px;font-size:14px} #floatSave{background:#c0392b;border-color:#c0392b;font-size:15px!important} #floatUndo,#floatRefresh{background:#fff}
   .btn.prn{background:#e67e22;border-color:#e67e22;color:#fff;font-weight:800} .btn.prn:hover{background:#cf6d12}
   .kg td.sel{outline:2px solid var(--navy);outline-offset:-2px;background:var(--navy-soft)!important}
   .kg td.ro{cursor:default}
@@ -333,7 +333,7 @@ td.lpv{font-style:italic;color:#6b4fa0}.lpMiss{margin:14px 0;padding:10px;border
   </div>
 </div>
 
-<div id="floatBar"><button class="btn ghost" id="floatUndo" title="ひとつ前に戻す（Ctrl+Z）">↶ 元に戻す</button><button class="btn" id="floatSave" title="入れた計画・実績を保存する（Ctrl+S）">💾 保存する</button></div>
+<div id="floatBar"><button class="btn ghost" id="floatRefresh" title="ほかの人が保存した分を読み直して最新にする（保存していない入力は残す）">↻ 最新にする</button><button class="btn ghost" id="floatUndo" title="ひとつ前に戻す（Ctrl+Z）">↶ 元に戻す</button><button class="btn" id="floatSave" title="入れた計画・実績を保存する（Ctrl+S）">💾 保存する</button></div>
 <div id="asgPop" class="card" hidden></div>
 <div id="rowDlg" hidden></div>
 <div id="app">
@@ -471,7 +471,7 @@ td.lpv{font-style:italic;color:#6b4fa0}.lpMiss{margin:14px 0;padding:10px;border
   </main>
 </div>
 
-<script src="gse_kanri_core.js?v=20261210e"></script>
+<script src="gse_kanri_core.js?v=20261210h"></script>
 <script>
 const G = GseCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -480,7 +480,7 @@ const SITE_ID = 'hanaokacorp.sharepoint.com,57813f25-8b28-40ac-affa-1e7d06d56802
 const SCOPES = ['User.Read', 'Files.Read.All', 'Sites.Read.All'];
 const WSCOPES = ['Files.ReadWrite.All'];   // 保存するときだけ
 /* 画面の版。保存ファイルに書いておき、古い画面（ブラウザに残った前の版）が新しい形のファイルを上書きしないようにする。保存の形を変えたら上げる */
-const APP_VER = 3;
+const APP_VER = 4;   // 4：当て込み 3 つ目（古い版で保存すると 3 つ目が消えるので止める）
 const FILE = 'gse_kanri.json';              // SharedMasters に置く、HTML で入れた計画・実績（福田さん了承の保存先）
 const XLSX_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
@@ -628,13 +628,13 @@ async function putKj(js, etag) {
   const h = { Authorization: 'Bearer ' + await token(WSCOPES), 'Content-Type': 'application/json' };
   if (etag) h['If-Match'] = etag; else h['If-None-Match'] = '*';
   const r = await fetch(`https://graph.microsoft.com/v1.0/drives/${d}/root:/${FILE}:/content`, { method: 'PUT', headers: h, body: JSON.stringify(js) });
-  if (r.status === 412 || r.status === 409) { S.needReload = true; throw new Error('ほかの人が先に保存しました。「読み直す」を押してから、もう一度入れてください'); }
+  if (r.status === 412 || r.status === 409) { const er = new Error('ほかの人が先に保存しました。「読み直す」を押してから、もう一度入れてください'); er.conflict = true; throw er; }
   if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 403 || r.status === 401 ? '（保存する権限がありません。福田さんに確認）' : ''));
 }
 const OLD_MSG = 'この画面は古い版です。Ctrl+Shift+R（Mac は ⌘+Shift+R）で読み直してから、もう一度してください';
 function tooOld() { return !!(S.kj && S.kj.js && S.kj.js.appVer > APP_VER); }
 function who() { return S.sample ? '見本' : account ? (account.name || account.username || '') : ''; }
-async function save() {
+async function save(again) {
   const keys = Object.keys(S.edits), akeys = Object.keys(S.ateEdits), rkeys = Object.keys(S.rowEdits);
   if ((!keys.length && !akeys.length && !rkeys.length) || S.saving || !S.K) return;
   const K = S.K, at = new Date().toISOString(), by = who();
@@ -650,7 +650,7 @@ async function save() {
   const xAte = S.xl && S.xl.ate ? G.ateToJson(S.xl.ate).cells : {};
   akeys.forEach(key => {
     const [nm, iso, slot] = key.split('|'), p = K.ate.people.find(x => x.name === nm), j = K.ate.dates.findIndex(d => G.isoDay(d) === iso);
-    const to = p && j >= 0 ? G.ateText((slot === '1' ? p.t1 : p.t2)[j]) : '';
+    const to = p && j >= 0 ? G.ateText((slot === '1' ? p.t1 : slot === '2' ? p.t2 : (p.t3 || []))[j]) : '';
     log.push({ at, by, kind: '当て込み', who: nm, day: iso, slot: +slot, from: S.ateEdits[key].from, to });
     const xv = xAte[key] || '';
     if (to === xv) delete edited['ate|' + key]; else edited['ate|' + key] = { at, by, xl: xv };
@@ -660,8 +660,63 @@ async function save() {
   if (S.sample) { S.kj = { etag: null, at, js }; closeAsg(); useData(); render(); flash('見本なので、この画面の中だけで保存しました'); return; }
   S.saving = true; updTrial();
   try { await putKj(js, S.kj ? S.kj.etag : null); closeAsg(); await loadKj(); useData(); render(); flash('保存しました'); }
-  catch (e) { alert('保存できませんでした：' + e.message); }
+  catch (e) {
+    /* ほかの人が先に保存した：最新を読み直して、自分の入力をつなぎ直してから、もう一度保存する（行の追加・並べ替えなどがあるときは手で） */
+    if (e.conflict && !again && !Object.keys(S.rowEdits).length) {
+      try { const clash = await refreshKeep(true); S.saving = false; if (clash.length) alert(clashMsg(clash)); return save(true); }
+      catch (e2) { alert('保存できませんでした：' + e2.message); }
+    } else { if (e.conflict) S.needReload = true; alert('保存できませんでした：' + e.message); }
+  }
   S.saving = false; updTrial();
+}
+/* ---------- 保存していない入力を覚えて、最新を読み直してから、つなぎ直す（2 人で同時に入れても消えないように） ---------- */
+function pendingSnap() {
+  const K = S.K, cells = [], ate = [];
+  if (!K) return { cells, ate };
+  Object.keys(S.edits).forEach(key => {
+    const [ri, k, j] = key.split(':'), r = K.rows[+ri];
+    cells.push({ xl: r.xlRow, iso: G.isoDay(K.dates[+j]), k, from: S.edits[key].from, plan: r.plan[+j], rec: r.rec[+j], act: r.act[+j], to: k === 'p' ? G.planText(r.plan[+j], r.rec[+j]) : (r.act[+j] == null ? '' : String(r.act[+j])), what: `${r.co} ${r.model} ${r.proc} ${mdS(K.dates[+j])} ${k === 'p' ? '計画' : '実績'}` });
+  });
+  if (K.ate) Object.keys(S.ateEdits).forEach(key => {
+    const [nm, iso, slot] = key.split('|'), p = K.ate.people.find(x => x.name === nm), j = K.ate.dates.findIndex(d => G.isoDay(d) === iso);
+    ate.push({ key, nm, iso, slot: +slot, from: S.ateEdits[key].from, to: p && j >= 0 ? G.ateText(slotArr(p, +slot)[j]) : '', what: `当て込み ${nm} ${iso.slice(5).replace('-', '/')}` });
+  });
+  return { cells, ate };
+}
+function pendingApply(m) {
+  const K = S.K, clash = [], jOf = {}; if (!K) return clash;
+  K.dates.forEach((d, j) => { jOf[G.isoDay(d)] = j; });
+  m.cells.forEach(c => {
+    const ri = K.rows.findIndex(r => r.xlRow === c.xl), j = jOf[c.iso]; if (ri < 0 || j == null) return;
+    const r = K.rows[ri], cur = c.k === 'p' ? G.planText(r.plan[j], r.rec[j]) : (r.act[j] == null ? '' : String(r.act[j]));
+    if (cur === c.to) return;
+    if (cur !== c.from) { clash.push(`${c.what}：ほかの人 ${cur || '空'}／あなた ${c.to || '空'}`); return; }
+    if (c.k === 'p') { S.orig[ri + ':p:' + j] = { t: r.plan[j], r: r.rec[j] }; r.plan[j] = c.plan; r.rec[j] = c.rec; } else r.act[j] = c.act;
+    S.edits[ri + ':' + c.k + ':' + j] = { from: cur };
+  });
+  if (K.ate) m.ate.forEach(c => {
+    const p = K.ate.people.find(x => x.name === c.nm), j = K.ate.dates.findIndex(d => G.isoDay(d) === c.iso); if (!p || j < 0) return;
+    const arr = slotArr(p, c.slot), cur = G.ateText(arr[j]);
+    if (cur === c.to) return;
+    if (cur !== c.from) { clash.push(`${c.what}：ほかの人 ${cur.replace(/#\d+$/, '') || '空'}／あなた ${c.to.replace(/#\d+$/, '') || '空'}`); return; }
+    S.ateOrig[c.key] = cur; arr[j] = c.to ? G.parseLabel(c.to) : null; S.ateEdits[c.key] = { from: cur };
+  });
+  S.staff = G.staffByRow(ateData());
+  return clash;
+}
+function clashMsg(clash) { return `ほかの人も同じマスを直していたので、そのマスはほかの人の値のままにしました（${clash.length} マス）。必要なら入れ直してください。\n\n` + clash.slice(0, 15).join('\n') + (clash.length > 15 ? '\n…' : ''); }
+/* 最新にする：ほかの人が保存した分を読み直す。保存していない入力（管理表・当て込み・マスタ）は残す */
+async function refreshKeep(quiet) {
+  if (S.sample) { flash('見本なので読み直しません'); return []; }
+  if (Object.keys(S.rowEdits).length) { if (!confirm('行の追加・並べ替え・休日などの保存していない変更は、最新にすると消えます。よろしいですか？（マスの入力は残ります）')) return []; }
+  const m = pendingSnap(), tb = typeof tabsSnap === 'function' ? tabsSnap() : null;
+  $('chgInfo').textContent = '最新を読み込み中…';
+  await retry(loadKj); if (typeof loadTabs === 'function') await loadTabs();
+  const clash = tb ? tabsApply(tb) : [];
+  S.tcalc = null; useData(); clash.push(...pendingApply(m)); S.needReload = false;
+  render();
+  if (!quiet) { flash(`最新にしました（${new Date(S.kj ? S.kj.at : Date.now()).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })} の保存まで）`); if (clash.length) alert(clashMsg(clash)); }
+  return clash;
 }
 /* Excel から作成（最初の 1 回）／Excel から同期（Excel と HTML を同時に使う間。HTML で入れたマスは、Excel 側でそのマスが変わっていなければ残す）
    auto：開いたとき Excel のほうが新しければ、聞かずに同期する */
@@ -730,7 +785,7 @@ function updTrial() {
   $('saveBtn').hidden = !html || !S.kj; $('saveBtn').disabled = !n || S.saving;
   $('saveBtn').textContent = S.saving ? '保存中…' : '保存';
   $('undoBtn').hidden = !n; $('undoBtn').textContent = S.honban ? '保存していない入力を全部取り消す' : '入れた分を取り消す';
-  const fs = $('floatSave'); $('floatBar').classList.toggle('on', html && !!S.kj && n > 0); fs.textContent = S.saving ? '保存中…' : `💾 保存する（未保存 ${n}マス）`;
+  const fs = $('floatSave'); $('floatBar').classList.toggle('on', html && !!S.kj && (n > 0 || !!S.honban)); fs.style.display = n ? "" : "none"; fs.textContent = S.saving ? '保存中…' : `💾 保存する（未保存 ${n}マス）`;
   $('floatUndo').hidden = !(S.undo && S.undo.length) && !(S.tgUndo && S.tgUndo.length);
   $('importBtn').hidden = !html || !S.xl || !!S.honban || (!S.kj && S.kjFail);
   $('importBtn').textContent = S.kj ? 'Excel から同期' : 'Excel から作成';
@@ -964,17 +1019,29 @@ function undoGroup() {
 function undoTouch(ri) { const g = undoGroup(); if (!(ri in g.rows)) { const r = S.K.rows[ri]; g.rows[ri] = { plan: r.plan.slice(), rec: r.rec.slice(), act: r.act.slice() }; } }
 function undoTouchAte() {
   const g = undoGroup(), ate = S.K && S.K.ate; if (!ate || g.ate) return;
-  g.ate = { people: ate.people.map(p => ({ t1: p.t1.slice(), t2: p.t2.slice() })), edits: JSON.stringify(S.ateEdits), orig: JSON.stringify(S.ateOrig) };
+  g.ate = { people: ate.people.map(p => ({ t1: p.t1.slice(), t2: p.t2.slice(), t3: (p.t3 || []).slice() })), edits: JSON.stringify(S.ateEdits), orig: JSON.stringify(S.ateOrig) };
 }
 function undoLast() {
   const g = S.undo.pop(); if (!g || !S.K) { flash('戻せる操作がありません'); return; }
   Object.keys(g.rows).forEach(ri => { const r = S.K.rows[+ri], x = g.rows[ri]; if (r) { r.plan = x.plan; r.rec = x.rec; r.act = x.act; } });
   S.edits = JSON.parse(g.edits); S.orig = JSON.parse(g.orig); S.rowEdits = JSON.parse(g.rowEdits);
-  if (g.ate && S.K.ate) { S.K.ate.people.forEach((p, i) => { const x = g.ate.people[i]; if (x) { p.t1 = x.t1; p.t2 = x.t2; } }); S.ateEdits = JSON.parse(g.ate.edits); S.ateOrig = JSON.parse(g.ate.orig); S.staff = G.staffByRow(ateData()); if (S.asg && !$('asgPop').hidden) openAsg(S.asg.ri, S.asg.j); }
+  if (g.ate && S.K.ate) { S.K.ate.people.forEach((p, i) => { const x = g.ate.people[i]; if (x) { p.t1 = x.t1; p.t2 = x.t2; p.t3 = x.t3; } }); S.ateEdits = JSON.parse(g.ate.edits); S.ateOrig = JSON.parse(g.ate.orig); S.staff = G.staffByRow(ateData()); if (S.asg && !$('asgPop').hidden) openAsg(S.asg.ri, S.asg.j); }
   renderKanri(); updTrial(); flash('ひとつ前に戻しました（Ctrl+Z）');
 }
 function setCell(c, raw) {
   if (!editable(c)) return c.k === 'p' ? '過ぎた日の計画は変えられません（しま模様のマス）。増減は今日以降の計画に入れてください' : 'まだ来ていない日の実績は入れられません';
+  /* 計画を消す（空か 0）と、そのマスに当て込んだ人も外す（確かめる。数を減らすだけなら当て込みはそのまま） */
+  if (c.k === 'p' && S.K.ate) {
+    const v0 = G.parsePlanCell(raw), r0 = S.K.rows[c.ri];
+    if (v0 !== undefined && !(v0 && v0.total > 0) && r0.plan[c.j] > 0) {
+      const ppl = asgCountCell(c.ri, c.j);
+      if (ppl.length) {
+        if (S.asgDelAns == null) { S.asgDelAns = confirm(`計画を消すと、その日に当て込んだ人（${ppl.join('、')}）も外します。よろしいですか？\n（数を減らすだけなら、当て込みはそのままです）`); setTimeout(() => { S.asgDelAns = null; }, 0); }
+        if (!S.asgDelAns) return 'やめました（計画も当て込みもそのまま）';
+        undoTouchAte(); asgClearCell(c.ri, c.j);
+      }
+    }
+  }
   undoTouch(c.ri);
   if (c.k === 'p' && c.j === S.ti) flash('今日の計画を直しています。原則、計画は変えません（誰がいつ直したかは記録に残ります）');
   const r = S.K.rows[c.ri], key = c.ri + ':' + c.k + ':' + c.j, txt = () => c.k === 'p' ? G.planText(r.plan[c.j], r.rec[c.j]) : cellText(c), before = txt();
@@ -1226,7 +1293,7 @@ function renderField() {
   const tk = (x, second, d) => {
     if (!x) return '';
     const past = d.getTime() < t0, sh = past && x.qty && (x.act || 0) < x.qty;
-    const head = `<div class="tk ${kc(x.color)}${second ? ' k2' : ''}${past ? ' past' : ''}"><span>${second ? '2つ目 ' : ''}${esc(x.text)}</span>${x.qty ? `<b>${past ? '計画 ' : ''}${fmt(x.qty)}台</b>` : ''}</div>`;
+    const head = `<div class="tk ${kc(x.color)}${second ? ' k2' : ''}${past ? ' past' : ''}"><span>${second ? (second === 3 ? '3つ目 ' : '2つ目 ') : ''}${esc(x.text)}</span>${x.qty ? `<b>${past ? '計画 ' : ''}${fmt(x.qty)}台</b>` : ''}</div>`;
     return head + (past ? `<div class="jis done${sh ? ' short' : ''}">実績 <b>${x.act != null && x.act !== '' ? fmt(x.act) : '－'}</b> 台</div>` : `<div class="jis">実績 <span class="wbox"></span> 台</div>`);
   };
   let h = `<div class="fvHead"><h2>現場ビュー　${esc(han || 'すべての班')}</h2><div class="lbl">${mdS(V.dates[0])}〜${mdS(V.dates[V.dates.length - 1])}　過ぎた日＝計画と実績（足りない日は赤）／今日から＝計画（実績は手書き）</div></div>`;
@@ -1234,7 +1301,7 @@ function renderField() {
   else {
     h += '<table class="fv"><thead><tr><th style="width:110px">名前</th>' + V.dates.map((d, j) => `<th class="${V.off[j] ? 'off' : ''}${d.getTime() < t0 ? ' pastH' : d.getTime() === t0 ? ' todH' : ''}">${mdS(d)}（${WD[d.getDay()]}）${d.getTime() < t0 ? '<br><small>済み</small>' : d.getTime() === t0 ? '<br><small>今日</small>' : ''}${V.off[j] ? '<br><small>休み</small>' : ''}</th>`).join('') + '</tr></thead><tbody>';
     V.people.forEach(p => {
-      h += `<tr><td class="pn">${esc(p.name)}</td>` + V.dates.map((d, j) => `<td class="${V.off[j] ? 'off' : ''}${d.getTime() < t0 ? ' pastD' : ''}">${tk(p.c1[j], false, d) + tk(p.c2[j], true, d)}</td>`).join('') + '</tr>';
+      h += `<tr><td class="pn">${esc(p.name)}</td>` + V.dates.map((d, j) => `<td class="${V.off[j] ? 'off' : ''}${d.getTime() < t0 ? ' pastD' : ''}">${tk(p.c1[j], false, d) + tk(p.c2[j], 2, d) + tk(p.c3 ? p.c3[j] : null, 3, d)}</td>`).join('') + '</tr>';
     });
     h += '</tbody></table>';
   }
@@ -1304,6 +1371,7 @@ $('tbSave').onclick = () => saveTabs();
 $('tbSync').onclick = () => syncTabsBtn(false);
 $('saveBtn').onclick = save;
 $('floatSave').onclick = save;
+$('floatRefresh').onclick = () => { refreshKeep().catch(e => alert('読み直せませんでした：' + e.message)); };
 $('floatUndo').onclick = () => { if (S.tab === 'tabs' && S.tgUndo && S.tgUndo.length) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true })); else undoLast(); };
 $('addRowBtn').onclick = () => openRowEdit(null);
 $('asgQ').oninput = () => markHits();
@@ -1329,7 +1397,7 @@ $('reloadBtn').onclick = () => S.sample ? startSample() : loadAll();
 window.addEventListener('beforeunload', e => { if (Object.keys(S.edits).length || Object.keys(S.ateEdits).length || Object.keys(S.tbEdits).length || Object.keys(S.rowEdits).length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
 <script src="gse_kanri_calc.js?v=20261203e"></script>
-<script src="gse_kanri_tabs.js?v=20261210f"></script>
+<script src="gse_kanri_tabs.js?v=20261210h"></script>
 <script>init();</script>
 <div id="cellTip" hidden></div>
 <script>

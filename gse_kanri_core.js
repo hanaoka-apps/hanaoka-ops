@@ -207,7 +207,7 @@
       if (!name) { if (r > 120) break; continue; }
       var t1 = [], t2 = [];
       for (var j = 0; j < dates.length; j++) { t1.push(parseLabel(A(r, 3 + j))); t2.push(parseLabel(A(r + 1, 3 + j))); }
-      people.push({ name: name, han: str(A(r, 1)), t1: t1, t2: t2 });
+      people.push({ name: name, han: str(A(r, 1)), t1: t1, t2: t2, t3: t1.map(function () { return null; }) });
     }
     return { dates: dates, people: people };
   }
@@ -366,7 +366,7 @@
     if (!ate) return out;
     var iso = ate.dates.map(isoDay);
     ate.people.forEach(function (p) {
-      [p.t1, p.t2].forEach(function (arr) {
+      [p.t1, p.t2, p.t3 || []].forEach(function (arr) {
         arr.forEach(function (lb, j) {
           if (!lb || !lb.xlRow) return;
           var o = out[lb.xlRow] = out[lb.xlRow] || {};
@@ -408,7 +408,8 @@
       return {
         name: p.name, han: p.han,
         c1: dates.map(function (dd) { var j = aIdx[isoDay(dd)]; return j == null ? null : cell(p.t1[j], dd); }),
-        c2: dates.map(function (dd) { var j = aIdx[isoDay(dd)]; return j == null ? null : cell(p.t2[j], dd); })
+        c2: dates.map(function (dd) { var j = aIdx[isoDay(dd)]; return j == null ? null : cell(p.t2[j], dd); }),
+        c3: dates.map(function (dd) { var j = aIdx[isoDay(dd)]; return j == null || !p.t3 ? null : cell(p.t3[j], dd); })
       };
     });
     return { dates: dates, off: offs, people: people, tasks: tasks };
@@ -533,7 +534,7 @@
     if (!ate) return null;
     var iso = ate.dates.map(isoDay), cells = {};
     ate.people.forEach(function (p) {
-      [p.t1, p.t2].forEach(function (arr, k) {
+      [p.t1, p.t2, p.t3 || []].forEach(function (arr, k) {
         arr.forEach(function (lb, j) { if (lb) cells[ateKey(p.name, iso[j], k + 1)] = lb.text + (lb.xlRow ? '#' + lb.xlRow : ''); });
       });
     });
@@ -547,7 +548,8 @@
     return { dates: dates, people: (a.people || []).map(function (p) {
       return { name: p.name, han: p.han || '',
                t1: iso.map(function (k) { return parseLabel(c[ateKey(p.name, k, 1)]); }),
-               t2: iso.map(function (k) { return parseLabel(c[ateKey(p.name, k, 2)]); }) };
+               t2: iso.map(function (k) { return parseLabel(c[ateKey(p.name, k, 2)]); }),
+               t3: iso.map(function (k) { return parseLabel(c[ateKey(p.name, k, 3)]); }) };
     }) };
   }
   function ateText(lb) { return lb ? lb.text + (lb.xlRow ? '#' + lb.xlRow : '') : ''; }
@@ -555,10 +557,11 @@
   function syncAte(xa, pa, edited, outEdited) {
     if (!xa) return pa || null;
     var px = {};
-    if (pa) { var piso = pa.dates.map(isoDay); pa.people.forEach(function (p) { [p.t1, p.t2].forEach(function (arr, k) { arr.forEach(function (lb, j) { px[ateKey(p.name, piso[j], k + 1)] = ateText(lb); }); }); }); }
+    if (pa) { var piso = pa.dates.map(isoDay); pa.people.forEach(function (p) { [p.t1, p.t2, p.t3 || []].forEach(function (arr, k) { arr.forEach(function (lb, j) { px[ateKey(p.name, piso[j], k + 1)] = ateText(lb); }); }); }); }
     var iso = xa.dates.map(isoDay);
     return { dates: xa.dates, people: xa.people.map(function (p) {
-      var o = { name: p.name, han: p.han, t1: p.t1.slice(), t2: p.t2.slice() };
+      /* 3 つ目の仕事は Excel にないので、HTML で入れた分をそのまま使う */
+      var o = { name: p.name, han: p.han, t1: p.t1.slice(), t2: p.t2.slice(), t3: iso.map(function (k) { return parseLabel(px[ateKey(p.name, k, 3)] || ''); }) };
       [o.t1, o.t2].forEach(function (arr, k) {
         arr.forEach(function (lb, j) {
           var key = ateKey(p.name, iso[j], k + 1), e = edited && edited['ate|' + key];
@@ -586,7 +589,8 @@
     var p = ate.people[pi], n = ate.dates.length, work = [];
     for (var j = fromJ; j < n; j++) if (!isOff(j)) work.push(j);
     var ch = [];
-    [p.t1, p.t2].forEach(function (arr, k) {
+    if (!p.t3) p.t3 = p.t1.map(function () { return null; });
+    [p.t1, p.t2, p.t3].forEach(function (arr, k) {
       var before = work.map(function (j) { return arr[j]; });
       for (var w = work.length - 1; w >= 1; w--) arr[work[w]] = before[w - 1];
       if (work.length) arr[work[0]] = null;
@@ -792,7 +796,7 @@
     K.rows.forEach(function (r) { for (var i = 0; i < add; i++) { r.plan.push(null); r.rec.push(null); r.act.push(null); } });
     if (K.ate) {
       var al = K.ate.dates[K.ate.dates.length - 1];
-      while (al.getTime() < until.getTime()) { al = addDays(al, 1); K.ate.dates.push(al); K.ate.people.forEach(function (p) { p.t1.push(null); p.t2.push(null); }); }
+      while (al.getTime() < until.getTime()) { al = addDays(al, 1); K.ate.dates.push(al); K.ate.people.forEach(function (p) { p.t1.push(null); p.t2.push(null); if (!p.t3) p.t3 = p.t1.map(function () { return null; }); else p.t3.push(null); }); }
     }
     return add;
   }
@@ -946,7 +950,7 @@
         var r2 = mine.length > 1 && j % 4 === 0 ? mine[(i + 1) % mine.length] : null;
         t2.push(r2 && !off[j] ? { text: r2.model + ' ' + r2.proc + '（' + r2.co + '）', xlRow: r2.xlRow } : null);
       });
-      return { name: n, han: hanOf[i], t1: t1, t2: t2 };
+      return { name: n, han: hanOf[i], t1: t1, t2: t2, t3: t1.map(function () { return null; }) };
     });
     return { dates: dates, off: off, rows: rows, ate: { dates: dates, people: people } };
   }

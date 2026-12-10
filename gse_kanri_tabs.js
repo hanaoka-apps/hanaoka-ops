@@ -29,10 +29,10 @@ function renderAte() {
   ate.people.forEach((p, pi) => {
     if (han && G.norm(p.han) !== G.norm(han)) return;
     S.ateView.people.push(pi);
-    [1, 2].forEach(slot => {
-      h += `<tr class="${slot === 1 ? 'p1' : 'p2'}"><td class="fx" style="left:0">${slot === 1 ? esc(p.name) : '<span class="sub">└ 2つ目</span>'}</td><td class="fx" style="left:120px">${slot === 1 ? esc(p.han) : ''}</td>`;
+    [1, 2, 3].forEach(slot => {
+      h += `<tr class="${slot === 1 ? 'p1' : 'p2'}"><td class="fx" style="left:0">${slot === 1 ? esc(p.name) : `<span class="sub">└ ${slot}つ目</span>`}</td><td class="fx" style="left:120px">${slot === 1 ? esc(p.han) : ''}</td>`;
       days.forEach((d, di) => {
-        const j = aIdx[G.isoDay(d)], lb = j == null ? null : (slot === 1 ? p.t1 : p.t2)[j];
+        const j = aIdx[G.isoDay(d)], lb = j == null ? null : slotArr(p, slot)[j];
         const r = lb && lb.xlRow ? byXl[lb.xlRow] : null, ki = kIdx[G.isoDay(d)], q = r && ki != null ? r.plan[ki] : null;
         const off = ki != null ? K.off[ki] : (d.getDay() === 0 || d.getDay() === 6);
         const lk = edit && d.getTime() < tday ? ' lk' : '', chg = S.ateEdits[G.ateKey(p.name, G.isoDay(d), slot)] ? ' chgd' : '';
@@ -52,7 +52,7 @@ function renderAte() {
 }
 function ateSelCells() {
   const a = S.ateSel, b = S.ateSelEnd || S.ateSel; if (!a) return [];
-  const rows = []; S.ateView.people.forEach(pi => { rows.push([pi, 1], [pi, 2]); });
+  const rows = []; S.ateView.people.forEach(pi => { rows.push([pi, 1], [pi, 2], [pi, 3]); });
   const ia = rows.findIndex(x => x[0] === a.p && x[1] === a.s), ib = rows.findIndex(x => x[0] === b.p && x[1] === b.s);
   const out = [];
   for (let i = Math.min(ia, ib); i <= Math.max(ia, ib); i++) for (let d = Math.min(a.d, b.d); d <= Math.max(a.d, b.d); d++) out.push({ p: rows[i][0], s: rows[i][1], d });
@@ -67,23 +67,37 @@ function renderAtePick() {
   if (!ateEditable() || !S.ateSel || !ate) { box.innerHTML = '<div class="sub">マスを選ぶと、ここに入れられる仕事が出ます。</div>'; return; }
   const p = ate.people[S.ateSel.p], q = ($('atQ') && $('atQ').value || '').trim();
   const n = ateSelCells().length;
-  const opts = G.taskOptions(K, p.han).filter(o => !q || o.text.includes(q));
+  /* 班・工程で絞る（候補が多いので） */
+  const F = S.atF || (S.atF = { han: '', proc: '' }), byXl = {}; K.rows.forEach(r => { byXl[r.xlRow] = r; });
+  const all = G.taskOptions(K, p.han).map(o => Object.assign(o, { proc: (byXl[o.xlRow] || {}).proc || '' }));
+  const hans = [...new Set(all.map(o => o.han).filter(Boolean))].sort((a, b) => G.hanRank(a) - G.hanRank(b));
+  const procs = [...new Set(all.filter(o => !F.han || o.han === F.han).map(o => o.proc).filter(Boolean))];
+  if (F.proc && !procs.includes(F.proc)) F.proc = '';
+  const opts = all.filter(o => (!q || o.text.includes(q)) && (!F.han || o.han === F.han) && (!F.proc || o.proc === F.proc));
   let lastOwn = null;
   box.innerHTML = `<div class="pkHead"><b>${esc(p.name)}</b>（${esc(p.han)}）・${n}マス選択中</div>
+    <div style="display:flex;gap:6px;margin-bottom:6px"><select id="atFHan" style="flex:1"><option value="">班：すべて</option>${hans.map(h => `<option${h === F.han ? ' selected' : ''}>${esc(h)}</option>`).join('')}</select><select id="atFProc" style="flex:1"><option value="">工程：すべて</option>${procs.map(x => `<option${x === F.proc ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
     <input id="atQ2" placeholder="機種・工程・会社で絞る" value="${esc(q)}">
+    <button class="btn ghost" data-ateprev style="width:100%;margin:6px 0 0" title="選んだマスに、同じ人の前の稼働日の仕事を入れる">⟲ 前日と同じ作業を入れる</button>
     <button class="btn ghost" data-pick="" style="width:100%;margin:6px 0">選んだマスを空にする</button>
     <div class="pkList">${opts.map(o => { let sep = ''; if (lastOwn !== o.own) { sep = `<div class="pkSep">${o.own ? '自分の班の工程' : 'ほかの班の工程（応援）'}</div>`; lastOwn = o.own; } return sep + `<button class="pk" data-pick="${esc(o.text + '#' + o.xlRow)}">${esc(o.text)}<small>${esc(o.han)}</small></button>`; }).join('') || '<div class="sub">候補がありません</div>'}</div>`;
   const q2 = $('atQ2'); q2.oninput = () => { $('atQ').value = q2.value; renderAtePick(); const x = $('atQ2'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); };
+  $('atFHan').onchange = e => { F.han = e.target.value; F.proc = ''; renderAtePick(); };
+  $('atFProc').onchange = e => { F.proc = e.target.value; renderAtePick(); };
 }
-function applyAte(text) {
-  const ate = S.K.ate, tday = G.day0(S.today).getTime(), aIdx = {};
+function applyAte(text, prev) {
+  const ate = S.K.ate, tday = G.day0(S.today).getTime(), aIdx = {}, K = S.K;
   ate.dates.forEach((d, j) => { aIdx[G.isoDay(d)] = j; });
   let bad = 0, n = 0;
+  undoTouchAte();   // 元に戻す（Ctrl+Z）
+  /* 前の稼働日（管理表の休みの印で数える） */
+  const prevJ = d => { const kj = K.dates.findIndex(x => G.isoDay(x) === G.isoDay(d)); let pj = kj - 1; while (pj >= 0 && K.off[pj]) pj--; return pj >= 0 ? aIdx[G.isoDay(K.dates[pj])] : null; };
   ateSelCells().forEach(c => {
     const d = S.ateView.days[c.d], j = aIdx[G.isoDay(d)];
     if (j == null || d.getTime() < tday) { bad++; return; }
-    const p = ate.people[c.p], arr = c.s === 1 ? p.t1 : p.t2, key = G.ateKey(p.name, G.isoDay(d), c.s);
+    const p = ate.people[c.p], arr = slotArr(p, c.s), key = G.ateKey(p.name, G.isoDay(d), c.s);
     const before = G.ateText(arr[j]);
+    if (prev) { const pj = prevJ(d); if (pj == null) { bad++; return; } text = G.ateText(arr[pj]); }
     if (!(key in S.ateOrig)) S.ateOrig[key] = before;
     arr[j] = text ? G.parseLabel(text) : null;
     if (G.ateText(arr[j]) === S.ateOrig[key]) delete S.ateEdits[key]; else S.ateEdits[key] = { from: S.ateOrig[key] };
@@ -104,7 +118,7 @@ document.addEventListener('mouseover', e => {
   S.ateSelEnd = { p: +td.dataset.p, s: +td.dataset.s, d: +td.dataset.d }; paintAteSel();
 });
 document.addEventListener('mouseup', () => { if (S.ateDrag) { S.ateDrag = false; renderAtePick(); } });
-document.addEventListener('click', e => { const b = e.target.closest('#atePick [data-pick]'); if (b) applyAte(b.dataset.pick); });
+document.addEventListener('click', e => { const b = e.target.closest('#atePick [data-pick]'); if (b) applyAte(b.dataset.pick); else if (e.target.closest('#atePick [data-ateprev]')) applyAte('', true); });
 
 /* ---------- ④ 管理表印刷（班ごとの掲示用） ---------- */
 function renderKp() {
@@ -200,8 +214,23 @@ async function putTabs(js, etag) {
   const h = { Authorization: 'Bearer ' + await token(WSCOPES), 'Content-Type': 'application/json' };
   if (etag) h['If-Match'] = etag; else h['If-None-Match'] = '*';
   const r = await fetch(`https://graph.microsoft.com/v1.0/drives/${d}/root:/${TFILE}:/content`, { method: 'PUT', headers: h, body: JSON.stringify(js) });
-  if (r.status === 412 || r.status === 409) throw new Error('ほかの人が先に保存しました。「読み直す」を押してから、もう一度入れてください');
+  if (r.status === 412 || r.status === 409) { const er = new Error('ほかの人が先に保存しました。「読み直す」を押してから、もう一度入れてください'); er.conflict = true; throw er; }
   if (!r.ok) throw new Error('HTTP ' + r.status);
+}
+/* マスタの保存していない入力を覚えて、最新を読み直したあとにつなぎ直す（同じマスをほかの人も直していたら、ほかの人の値のまま） */
+function tabsSnap() { return Object.keys(S.tbEdits || {}).map(k => ({ k, from: S.tbEdits[k].from, to: S.tbEdits[k].to })); }
+function tabsApply(list) {
+  const clash = []; S.tbEdits = {}; S.tbOrig = {}; if (!S.tj) return clash;
+  list.forEach(m => {
+    const [n, a] = m.k.split('!'), sh = S.tj.js.sheets[n]; if (!sh) return;
+    const cur = sh.cells[a] ? sh.cells[a].t : '';
+    if (cur === m.to) return;
+    if (cur !== m.from) { clash.push(`${n} ${a}：ほかの人 ${cur || '空'}／あなた ${m.to || '空'}`); return; }
+    const v = m.to; if (v === '') delete sh.cells[a]; else { const x = Number(String(v).replace(/,/g, '')); sh.cells[a] = String(v).trim() !== '' && isFinite(x) ? { t: v, v: x } : { t: v }; }
+    S.tbOrig[m.k] = cur; S.tbEdits[m.k] = { from: cur, to: v };
+  });
+  S.tcalc = null;
+  return clash;
 }
 /* Excel から同期：Excel の今の表にする。HTML で入れたマスは、Excel 側のそのマスが変わっていなければ残す */
 function syncTabs(prevJs) {
@@ -499,7 +528,7 @@ document.addEventListener('paste', e => {
   lines.forEach((l, i) => l.split('\t').forEach((v, k) => { const td = tgCell({ t: TG.a.t, r: TG.a.r + i, c: TG.a.c + k }); if (tgCanEdit(td)) { tgSet(td.dataset.a, v); n++; } }));
   const p = TG.a; renderTabs(); tgSelect(p, true); flash(`${n}マスに貼り付けました（灰色のマスは飛ばします）`);
 });
-async function saveTabs() {
+async function saveTabs(again) {
   const keys = Object.keys(S.tbEdits); if (!keys.length || !S.tj) return;
   const js = S.tj.js, at = new Date().toISOString(), by = who();
   js.edited = js.edited || {}; js.log = (js.log || []).slice(-3000);
@@ -511,8 +540,18 @@ async function saveTabs() {
     if (e.to === xv) delete js.edited[k]; else js.edited[k] = { at, by, xl: xv };
   });
   js.savedAt = at; js.savedBy = by;
-  try { await putTabs(js, S.tj.etag); S.tbEdits = {}; S.tbOrig = {}; await loadTabs(); renderTabs(); flash('マスタを保存しました'); }
-  catch (e) { alert('保存できませんでした：' + e.message); }
+  try { await putTabs(js, S.tj.etag); S.tbEdits = {}; S.tbOrig = {}; await loadTabs(); S.tcalc = null; if (S.K) applyHonban(S.K); renderTabs(); flash('マスタを保存しました'); }
+  catch (e) {
+    /* ほかの人が先に保存した：最新を読み直して、自分の入力をつなぎ直してから、もう一度保存する */
+    if (e.conflict && !again) {
+      try {
+        const mine = tabsSnap().map(m => ({ k: m.k, from: m.from, to: m.to }));
+        await loadTabs(); const clash = tabsApply(mine); if (S.K) applyHonban(S.K); renderTabs();
+        if (clash.length) alert(clashMsg(clash));
+        return saveTabs(true);
+      } catch (e2) { alert('保存できませんでした：' + e2.message); }
+    } else alert('保存できませんでした：' + e.message);
+  }
 }
 async function syncTabsBtn(auto) {
   if (!S.wb || S.sample || Object.keys(S.tbEdits).length) return;
@@ -560,9 +599,9 @@ function renderHelp() {
 <h3>■ 当て込み</h3>
 <ul>
 <li>「当て込み」で、人 × 日のマスをなぞって選び、右の候補から仕事を押す。自分の班の工程が先、ほかの班（応援）はあと。</li>
-<li>1 人 1 日に 2 つの仕事は「└ 2つ目」の行に入れる。外作の工程は出ません。</li>
+<li>1 人 1 日に 3 つまで。2 つ目・3 つ目の仕事は「└ 2つ目」「└ 3つ目」の行に入れる。右の候補は班・工程で絞れる。「⟲ 前日と同じ作業を入れる」で、選んだマスに同じ人の前の稼働日の仕事を入れる。外作の工程は出ません。</li>
 <li>管理表のマスにマウスを乗せると、その日の担当が出ます。</li>
-<li><b>当て込みは管理表で</b>：計画か実績のマスを右クリック → 右の担当パネルで ☑。パネルを開いたままなら、マスを押すだけでその日・その工程に切り替わる。「›」で小さくできる。「保存」でパネルは閉じる。名前の横の札は、その日ほかに入っている仕事。「⟲ 前日と同じ人」で前の日と同じ人を入れる。1 人 1 日 2 つまで（2 つ目は確かめが出る）。パネルは × で閉じるまで出たまま、ほかの計画のマスを押すと切り替わる。</li><li><b>工程の並べ替え</b>：並びが「会社・機種」のとき、行の左端の ⠿ をつかんで上下にドラッグすると、同じ機種の中で好きな位置へ動く。「＋ 工程を足す」は「入れる場所」で好きな位置に入れられる。並びは保存すると残る（Excel がなくなっても）。</li><li><b>当て込み確認</b>：人ごとに並べて見る・直す。現場シートの印刷もここから。管理表の印刷は管理表の「🖨 現場用印刷」。</li>
+<li><b>当て込みは管理表で</b>：計画か実績のマスを右クリック → 右の担当パネルで ☑。パネルを開いたままなら、マスを押すだけでその日・その工程に切り替わる。「›」で小さくできる。「保存」でパネルは閉じる。名前の横の札は、その日ほかに入っている仕事。「⟲ 前日と同じ人」で前の日と同じ人を入れる。「☐ 全員の ✓ を外す」でその日その工程の人を全員外す。1 人 1 日 3 つまで（2 つ目・3 つ目は確かめが出る）。計画のマスを消す（空か 0）と、そのマスに当て込んだ人も外れる（確かめが出る。数を減らすだけなら当て込みはそのまま）。<b>右下の「↻ 最新にする」</b>で、ほかの人が保存した分を読み直す（保存していない入力は残る）。保存のときほかの人が先に保存していたら、自動で最新を読み直してつなぎ直し、もう一度保存する（同じマスをほかの人も直していたら、そのマスはほかの人の値のまま。知らせが出る）。パネルは × で閉じるまで出たまま、ほかの計画のマスを押すと切り替わる。</li><li><b>工程の並べ替え</b>：並びが「会社・機種」のとき、行の左端の ⠿ をつかんで上下にドラッグすると、同じ機種の中で好きな位置へ動く。「＋ 工程を足す」は「入れる場所」で好きな位置に入れられる。並びは保存すると残る（Excel がなくなっても）。</li><li><b>当て込み確認</b>：人ごとに並べて見る・直す。現場シートの印刷もここから。管理表の印刷は管理表の「🖨 現場用印刷」。</li>
 <li>「担当・工程で探す」に名前を入れると、その人が入っている計画のマスがオレンジになり、近い日の一覧が出ます。</li>
 </ul>
 <h3>■ 印刷</h3>
@@ -749,7 +788,8 @@ function applyHonban(K) {
   if (ppl && K.ate) {
     const old = {}; K.ate.people.forEach(p => { old[p.name] = p; });
     const n = K.ate.dates.length;
-    K.ate.people = ppl.map(p => old[p.name] ? Object.assign(old[p.name], { han: p.han }) : { name: p.name, han: p.han, t1: Array(n).fill(null), t2: Array(n).fill(null) });
+    K.ate.people = ppl.map(p => old[p.name] ? Object.assign(old[p.name], { han: p.han }) : { name: p.name, han: p.han, t1: Array(n).fill(null), t2: Array(n).fill(null), t3: Array(n).fill(null) });
+    K.ate.people.forEach(p => { if (!p.t3) p.t3 = Array(n).fill(null); });
   }
 }
 
@@ -827,12 +867,14 @@ document.addEventListener('dblclick', e => {
 
 /* ---------- 管理表の中で当て込み（計画のマスから担当を選ぶ） ----------
    計画・実績のマスを右クリック → その日のその工程に入る人に ☑。
-   1 人 1 日 2 つまで（Excel の当て込みと同じ）。2 つ目を入れるときは確かめる */
+   1 人 1 日 3 つまで。2 つ目・3 つ目を入れるときは確かめる */
+function slotArr(p, s) { if (!p.t3) p.t3 = p.t1.map(() => null); return s === 1 ? p.t1 : s === 2 ? p.t2 : p.t3; }
+const SLOTS = [1, 2, 3];
 function ateIdxOfK(K, j) { const ate = S.K && S.K.ate; if (!ate) return null; const iso = G.isoDay(K.dates[j]); const x = ate.dates.findIndex(d => G.isoDay(d) === iso); return x < 0 ? null : x; }
 function recAte(p, aj, slot, before) {
   const key = G.ateKey(p.name, G.isoDay(S.K.ate.dates[aj]), slot);
   if (!(key in S.ateOrig)) S.ateOrig[key] = before;
-  const now = G.ateText((slot === 1 ? p.t1 : p.t2)[aj]);
+  const now = G.ateText(slotArr(p, slot)[aj]);
   if (now === S.ateOrig[key]) delete S.ateEdits[key]; else S.ateEdits[key] = { from: S.ateOrig[key] };
 }
 /* 仕事の短い名前（工程）。マウスを乗せると全部出る */
@@ -850,7 +892,7 @@ function openAsg(ri, j, anchor) {
   const past = K.dates[j].getTime() < G.day0(S.today).getTime();
   const isMe = l => l && l.xlRow === r.xlRow;
   /* 並び：この班 → ほかの班。その中は 担当中（☑）→ 空いている人 → ほかの仕事が入っている人 */
-  let ppl = ate.people.map((p, pi) => ({ p, pi, own: G.norm(p.han) === G.norm(r.han), on: isMe(p.t1[aj]) || isMe(p.t2[aj]), free: !p.t1[aj] && !p.t2[aj] }))
+  let ppl = ate.people.map((p, pi) => ({ p, pi, own: G.norm(p.han) === G.norm(r.han), on: SLOTS.some(s => isMe(slotArr(p, s)[aj])), free: SLOTS.every(s => !slotArr(p, s)[aj]) }))
     .sort((a, b) => (b.own - a.own) || (b.on - a.on) || (b.free - a.free) || (G.hanRank(a.p.han) - G.hanRank(b.p.han)));
   const nowP = ppl.filter(x => x.on).map(x => x.p.name);
   if (S.asgOnly) ppl = ppl.filter(x => x.on);
@@ -858,11 +900,11 @@ function openAsg(ri, j, anchor) {
   box.innerHTML = `<button class="asgFold" data-asgfold title="${S.asgMini ? '広げる' : '小さくする'}">${S.asgMini ? '‹' : '›'}</button><div class="pkHead"><button class="x" data-asgclose title="閉じる（Esc）">×</button>
     <b style="color:var(--navy)">${mdS(K.dates[j])}（${WD[K.dates[j].getDay()]}）</b> ${esc(r.model)} <b>${esc(r.proc)}</b><br><small class="sub">${esc(r.co)}　計画 ${r.plan[j] == null ? '—' : fmt(r.plan[j])}台</small></div>
     <div class="asgTools">${past ? '<span class="sub">過ぎた日（見るだけ）</span>' : '<button class="btn ghost" data-asgprev title="前の稼働日にこの工程に入っていた人を、この日も入れる">⟲ 前日と同じ人</button>'}
-      <button class="btn ghost${S.asgOnly ? ' on' : ''}" data-asgonly title="☑ の人だけ出す／全員出す">${S.asgOnly ? '👥 全員を出す' : '👤 入れた人だけ'}</button></div>
+      <button class="btn ghost${S.asgOnly ? ' on' : ''}" data-asgonly title="☑ の人だけ出す／全員出す">${S.asgOnly ? '👥 全員を出す' : '👤 入れた人だけ'}</button>${!past && nowP.length ? '<button class="btn ghost" data-asgnone title="この日この工程に入れた人を全員外す">☐ 全員の ✓ を外す</button>' : ''}</div>
     <div class="asgNow">担当：<b>${nowP.length ? esc(nowP.join('、')) : 'なし'}</b></div>
     ${S.asgMsg ? `<div class="asgMsg">${esc(S.asgMsg)}</div>` : ''}
     <div class="pkList">${ppl.map(x => {
-      const p = x.p, other = [p.t1[aj], p.t2[aj]].filter(l => l && !isMe(l));
+      const p = x.p, other = SLOTS.map(s => slotArr(p, s)[aj]).filter(l => l && !isMe(l));
       let sep = ''; if (last !== x.own) { const nf = ppl.filter(y => y.own === x.own && y.free).length; sep = `<div class="pkSep">${x.own ? 'この班' : 'ほかの班（応援）'}　<span style="color:#1f7a45">空き ${nf}人</span></div>`; last = x.own; }
       return sep + `<label class="asgP${x.on ? ' on' : ''}"><input type="checkbox" data-asgp="${x.pi}"${x.on ? ' checked' : ''}${past ? ' disabled' : ''}><b>${esc(p.name)}</b>${x.own ? '' : `<span class="jh">${esc(String(p.han).replace(/班$/, ''))}</span>`}${x.free ? '<span class="free">空き</span>' : other.map(jobChip).join('')}</label>`;
     }).join('') || '<div class="sub">入れた人はいません</div>'}</div>`;
@@ -874,24 +916,22 @@ function closeAsg() { $('asgPop').hidden = true; document.body.classList.remove(
 function asgToggle(pi, on) {
   undoTouchAte();
   const K = S.K, a = S.asg, r = K.rows[a.ri], p = K.ate.people[pi], lb = G.parseLabel(G.labelOf(r));
-  const has = s => { const l = (s === 1 ? p.t1 : p.t2)[a.aj]; return l && l.xlRow === r.xlRow; };
+  const has = s => { const l = slotArr(p, s)[a.aj]; return l && l.xlRow === r.xlRow; };
   const reopen = () => openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`));
   if (on) {
-    if (has(1) || has(2)) return;
-    let slot;
-    if (!p.t1[a.aj]) slot = 1;
-    else if (!p.t2[a.aj]) {
-      if (!confirm(`${p.name} さんは この日もう「${p.t1[a.aj].text}」が入っています。\n2 つ目の仕事として入れますか？`)) { reopen(); return; }
-      slot = 2;
-    } else {
-      if (!confirm(`${p.name} さんは この日もう 2 つ仕事が入っています（「${p.t1[a.aj].text}」「${p.t2[a.aj].text}」）。\n1 日 2 つまでです。2 つ目をこの仕事と入れ替えますか？`)) { reopen(); return; }
-      slot = 2;
+    if (SLOTS.some(has)) return;
+    const busy = SLOTS.filter(s => slotArr(p, s)[a.aj]).map(s => slotArr(p, s)[a.aj].text);
+    let slot = SLOTS.find(s => !slotArr(p, s)[a.aj]);
+    if (slot > 1) { if (!confirm(`${p.name} さんは この日もう「${busy.join('」「')}」が入っています。\n${slot} つ目の仕事として入れますか？`)) { reopen(); return; } }
+    else if (!slot) {
+      if (!confirm(`${p.name} さんは この日もう 3 つ仕事が入っています（「${busy.join('」「')}」）。\n1 日 3 つまでです。3 つ目をこの仕事と入れ替えますか？`)) { reopen(); return; }
+      slot = 3;
     }
-    const arr = slot === 1 ? p.t1 : p.t2, before = G.ateText(arr[a.aj]); arr[a.aj] = lb; recAte(p, a.aj, slot, before);
+    const arr = slotArr(p, slot), before = G.ateText(arr[a.aj]); arr[a.aj] = lb; recAte(p, a.aj, slot, before);
     S.asgMsgNext = `${p.name} さんを入れました`;
   } else {
     S.asgMsgNext = `${p.name} さんを外しました`;
-    [1, 2].forEach(s => { if (has(s)) { const arr = s === 1 ? p.t1 : p.t2, before = G.ateText(arr[a.aj]); arr[a.aj] = null; recAte(p, a.aj, s, before); } });
+    SLOTS.forEach(s => { if (has(s)) { const arr = slotArr(p, s), before = G.ateText(arr[a.aj]); arr[a.aj] = null; recAte(p, a.aj, s, before); } });
   }
   afterAsg();
 }
@@ -908,21 +948,40 @@ function asgPrev() {
   const K = S.K, a = S.asg, r = K.rows[a.ri], ate = K.ate;
   let pj = a.j - 1; while (pj >= 0 && K.off[pj]) pj--;
   const paj = pj >= 0 ? ateIdxOfK(K, pj) : null; if (paj == null) { flash('前の稼働日が表の外です'); return; }
-  let n = 0;
-  ate.people.forEach((p, pi) => { if ([p.t1[paj], p.t2[paj]].some(l => l && l.xlRow === r.xlRow) && ![p.t1[a.aj], p.t2[a.aj]].some(l => l && l.xlRow === r.xlRow)) { asgSet(p, a.aj, r); n++; } });
+  let n = 0; undoTouchAte();
+  ate.people.forEach((p, pi) => { if (SLOTS.some(s => { const l = slotArr(p, s)[paj]; return l && l.xlRow === r.xlRow; }) && !SLOTS.some(s => { const l = slotArr(p, s)[a.aj]; return l && l.xlRow === r.xlRow; })) { if (asgSet(p, a.aj, r)) n++; } });
   S.asgMsgNext = n ? `前日（${mdS(K.dates[pj])}）と同じ ${n} 人を入れました` : '前日にこの工程に入っていた人はいません（または、もう入っています）';
   afterAsg();
+}
+/* この日この工程に入れた人を全員外す */
+function asgNone() {
+  const K = S.K, a = S.asg, r = K.rows[a.ri]; let n = 0; undoTouchAte();
+  K.ate.people.forEach(p => SLOTS.forEach(s => { const arr = slotArr(p, s), l = arr[a.aj]; if (l && l.xlRow === r.xlRow) { const before = G.ateText(l); arr[a.aj] = null; recAte(p, a.aj, s, before); n++; } }));
+  S.asgMsgNext = `${n} 人を外しました`; afterAsg();
+}
+/* 計画を消したマス（0 か空にした）の当て込みの人を外す。外した人数を返す */
+function asgClearCell(ri, j) {
+  const K = S.K, r = K.rows[ri], aj = ateIdxOfK(K, j); if (aj == null || !K.ate) return 0;
+  let n = 0;
+  K.ate.people.forEach(p => SLOTS.forEach(s => { const arr = slotArr(p, s), l = arr[aj]; if (l && l.xlRow === r.xlRow) { const before = G.ateText(l); arr[aj] = null; recAte(p, aj, s, before); n++; } }));
+  if (n) S.staff = G.staffByRow(ateData());
+  return n;
+}
+function asgCountCell(ri, j) {
+  const K = S.K, r = K.rows[ri], aj = ateIdxOfK(K, j); if (aj == null || !K.ate) return [];
+  return K.ate.people.filter(p => SLOTS.some(s => { const l = slotArr(p, s)[aj]; return l && l.xlRow === r.xlRow; })).map(p => p.name);
 }
 /* 人の 1 日に、この工程を入れる（空いていれば 1 つ目、だめなら 2 つ目）。noAsk のときはふさがっていたら入れない */
 function asgSet(p, aj, r, noAsk) {
   const lb = G.parseLabel(G.labelOf(r));
-  const slot = !p.t1[aj] ? 1 : !p.t2[aj] ? 2 : 0;
+  const slot = SLOTS.find(s => !slotArr(p, s)[aj]) || 0;
   if (!slot) return false;
-  const arr = slot === 1 ? p.t1 : p.t2, before = G.ateText(arr[aj]); arr[aj] = lb; recAte(p, aj, slot, before);
+  const arr = slotArr(p, slot), before = G.ateText(arr[aj]); arr[aj] = lb; recAte(p, aj, slot, before);
   return true;
 }
 document.addEventListener('click', e => {
   if (e.target.closest('#asgPop [data-asgprev]')) asgPrev();
+  else if (e.target.closest('#asgPop [data-asgnone]')) asgNone();
   else if (e.target.closest('#asgPop [data-asgonly]')) { S.asgOnly = !S.asgOnly; const a = S.asg; if (a) openAsg(a.ri, a.j, null); }
   else if (e.target.closest('#asgPop [data-asgclose]')) closeAsg();
   else if (e.target.closest('#asgPop [data-asgfold]') || (S.asgMini && e.target.closest('#asgPop'))) {
