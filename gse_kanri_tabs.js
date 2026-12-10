@@ -654,27 +654,36 @@ function ankenFromTabs() {
     const hv = v(r, 4), hope = parseHope(hv), hcell = S.tj.js.sheets['案件マスタ'].cells['E' + (r + 1)], hopeTxt = hcell ? String(hcell.t == null ? '' : hcell.t) : '';
     /* 仕様に「標準/終了」のように「/終了」と書いた案件は生産終了（仕様は「/」の前だけで管理表とつなぐ） */
     const sp0 = String(v(r, 2) ?? '').trim(), spm = /^(.*?)\s*[\/／]?\s*終了(.*)$/.exec(sp0);
-    list.push({ co, model, spec: spm ? spm[1].trim() : sp0, ended: !!spm, endNote: spm ? spm[2].trim() : '', order: typeof v(r, 3) === 'number' ? v(r, 3) : null, target, no: (x => x ? String(x.t == null ? '' : x.t).trim() : '')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_NO_COL + (r + 1)]), hope, hopeTxt, mrow: r + 1, status: (x => x && String(x.t).trim() === '未受注' ? '未受注' : '受注')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_ST_COL + (r + 1)]) });
+    list.push({ co, model, spec: spm ? spm[1].trim() : sp0, ended: !!spm, endNote: spm ? spm[2].trim() : '', order: typeof v(r, 3) === 'number' ? v(r, 3) : null, target, no: (x => x ? String(x.t == null ? '' : x.t).trim() : '')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_NO_COL + (r + 1)]), hope, hopeTxt, mrow: r + 1, status: (x => x && String(x.t).trim() === '未受注' ? '未受注' : '受注')(S.tj.js.sheets['案件マスタ'].cells[ANKEN_ST_COL + (r + 1)]), kCo: (x => x ? String(x.t == null ? '' : x.t).trim() : '')(S.tj.js.sheets['案件マスタ'].cells['K' + (r + 1)]), kModel: (x => x ? String(x.t == null ? '' : x.t).trim() : '')(S.tj.js.sheets['案件マスタ'].cells['L' + (r + 1)]) });
   }
-  /* 過ぎた月で台数が空の案件は、2026年度計画の表（GSE 決定分）の台数で埋める。名前は（メッキ）などのかっこを外して会社名・機種で合わせる。
-     同じ会社・機種の案件が複数なら No の若い案件だけ */
-  /* 希望納期が来年度以降の案件（次の受注）には付けない：今年度の過ぎた月に作ったのは前の受注の分なので */
-  const fyp = fyPlanPast(), nowYm = spNowYm(), used = new Set(), usedRows = new Set(), fyEnd = new Date(2027, 2, 31);
-  list.slice().sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9)).forEach(a => {
-    const k = fyKey(a.co, a.model), src = fyp[k]; if (!src || used.has(k)) return;
-    if (!a.ended && a.hope instanceof Date && a.hope.getTime() > fyEnd.getTime()) return;
-    used.add(k); ((fyp._info[k] || {}).rows || []).forEach(r => usedRows.add(r));
-    Object.keys(src).forEach(ym => { if (ym.replace('-', '') < nowYm && !a.target[ym]) a.target[ym] = src[ym]; });
+  /* 過ぎた月で台数が空の案件は、2026年度計画の表（GSE 決定分・マテハンG 決定分）の台数で埋める。
+     ① 案件マスタの K・L（販売計画の客先・製品。L の * は前方一致）が入っている案件は、その行から
+     ② ほかは会社名・機種で合わせる（（メッキ）などのかっこは外す）。同じ会社・機種の案件が複数なら No の若い案件だけ
+     希望納期が来年度以降の案件（次の受注）には付けない：今年度の過ぎた月に作ったのは前の受注の分なので */
+  const rowsAll = fyRows(), nowYm = spNowYm(), used = new Set(), usedRows = new Set(), fyEnd = new Date(2027, 2, 31);
+  const fill = (a, rows) => { rows.forEach(row => { usedRows.add(row.r); Object.keys(row.ym).forEach(ym => { if (ym.replace('-', '') < nowYm && row.ym[ym] && !a.fy[ym]) { a.fyAdd[ym] = (a.fyAdd[ym] || 0) + row.ym[ym]; } }); }); };
+  const byNo = list.slice().sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9));
+  const future = a => !a.ended && a.hope instanceof Date && a.hope.getTime() > fyEnd.getTime();
+  byNo.forEach(a => { a.fy = Object.assign({}, a.target); a.fyAdd = {}; });
+  byNo.forEach(a => { if (!a.kCo || future(a)) return; fill(a, rowsAll.filter(row => !usedRows.has(row.r) && klMatch(a, row))); });
+  byNo.forEach(a => {
+    if (a.kCo) return; const k = fyKey(a.co, a.model); if (used.has(k) || future(a)) return;
+    const rows = rowsAll.filter(row => !usedRows.has(row.r) && row.names.some(n => fyKey(n, row.model) === k)); if (!rows.length) return;
+    used.add(k); fill(a, rows);
   });
-  /* 残った過ぎた月の台数（案件マスタにない＝もう終わった前の受注の分）は「前の受注」として出す（販売計画・案件サマリの過ぎた月の合計が 2026年度計画と合うように）。
+  byNo.forEach(a => { Object.keys(a.fyAdd).forEach(ym => { a.target[ym] = a.fyAdd[ym]; }); delete a.fy; delete a.fyAdd; });
+  /* 残った過ぎた月の台数（案件マスタにない＝もう終わった前の受注の分。GSE 決定分だけ）は「前の受注」として出す（販売計画・案件サマリの過ぎた月の合計が 2026年度計画と合うように）。
      同じ機種の案件があれば、その会社名・機種・仕様でまとめる（管理表の完組・中長期の実績は、まずこの前の受注に入る） */
-  const nm = x => String(x || '').normalize('NFKC');
-  Object.keys(fyp).forEach(k => {
-    const inf = fyp._info[k]; if (used.has(k) || !inf || inf.rows.some(r => usedRows.has(r))) return;
-    const past = {}; let tot = 0; Object.keys(fyp[k]).forEach(ym => { const q = fyp[k][ym]; if (q && ym.replace('-', '') < nowYm) { past[ym] = q; tot += q; } }); if (!tot) return;
-    inf.rows.forEach(r => usedRows.add(r));
-    const c = list.filter(a => fyKey(a.co, a.model) === k).sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9)), base = c.find(a => !/メッキ|FM/i.test(nm(a.model + a.spec))) || c[0];
-    list.push({ co: base ? base.co : inf.co, model: base ? base.model : inf.model, spec: base ? base.spec : '', ended: true, prev: true, endNote: '', order: tot, target: past, no: '', hope: null, hopeTxt: '', mrow: null, status: '受注' });
+  const nm = x => String(x || '').normalize('NFKC'), orph = {};
+  rowsAll.forEach(row => {
+    if (row.sec !== 'GSE' || usedRows.has(row.r)) return;
+    const past = {}; let tot = 0; Object.keys(row.ym).forEach(ym => { const q = row.ym[ym]; if (q && ym.replace('-', '') < nowYm) { past[ym] = q; tot += q; } }); if (!tot) return;
+    const k = fyKey(row.names[0], row.model), o = orph[k] || (orph[k] = { co: row.names[0], model: row.model, names: row.names, past: {}, tot: 0 });
+    Object.keys(past).forEach(ym => { o.past[ym] = (o.past[ym] || 0) + past[ym]; }); o.tot += tot;
+  });
+  Object.keys(orph).forEach(k => {
+    const o = orph[k], c = list.filter(a => !a.prev && o.names.some(n => fyKey(a.co, a.model) === fyKey(n, o.model))).sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9)), base = c.find(a => !/メッキ|FM/i.test(nm(a.model + a.spec))) || c[0];
+    list.push({ co: base ? base.co : o.co, model: base ? base.model : o.model, spec: base ? base.spec : '', ended: true, prev: true, endNote: '', order: o.tot, target: o.past, no: '', hope: null, hopeTxt: '', mrow: null, status: '受注' });
   });
   return list;
 }
@@ -683,20 +692,34 @@ function fyKey(co, model) {
   const m = String(model || '').normalize('NFKC').replace(/[(（].*?[)）]/g, '').trim();
   return G.longKey(c, m);
 }
-/* 2026年度計画の表（〇〇 2026年度）の「GSE 決定分」の行から、会社名・機種ごと・月ごとの台数 */
-function fyPlanPast() {
-  const sh = S.tj && S.tj.js.sheets['〇〇 2026年度']; if (!sh) return {};
+/* 2026年度計画の表（〇〇 2026年度）の「GSE 決定分」と「マテハンG 決定分」の行：[{ r, sec: 'GSE'|'MH', names（会社名。（旧○○）の名前も）, model, ym: { 'YYYY-MM': 台数 } }] */
+function fyRows() {
+  const sh = S.tj && S.tj.js.sheets['〇〇 2026年度']; if (!sh) return [];
   const tx = a => { const x = sh.cells[a]; return x ? String(x.t == null ? '' : x.t).trim() : ''; }, num = a => { const x = sh.cells[a]; const v = x ? (x.v != null ? +x.v : +String(x.t).replace(/,/g, '')) : 0; return isFinite(v) ? v : 0; };
   const cols = []; for (let c = 7; c <= 40; c++) { const a = encCol(c), m = /^(\d{1,2})月$/.exec(tx(a + '18').normalize('NFKC')); if (m && tx(a + '19') === '台数') cols.push({ a, ym: (+m[1] >= 4 ? '2026' : '2027') + '-' + m[1].padStart(2, '0') }); }
-  const out = {}, info = {};
-  for (let r = 21; r <= 200; r++) {
-    const co = tx('B' + r), model = tx('C' + r);
-    if (/合計/.test(co)) break;
-    if (!co || !model) continue;
-    const names = [co]; const old = /[(（]旧(.*?)[)）]/.exec(co.normalize('NFKC')); if (old) names.push(old[1]);
-    names.forEach(nm => { const k = fyKey(nm, model), o = out[k] || (out[k] = {}); cols.forEach(c => { const q = num(c.a + r); if (q) o[c.ym] = (o[c.ym] || 0) + q; }); (info[k] || (info[k] = { co: nm, model, rows: [] })).rows.push(r); });
+  const out = []; let sec = '';
+  for (let r = 20; r <= 300; r++) {
+    const A = tx('A' + r).normalize('NFKC'), co = tx('B' + r), model = tx('C' + r), coN = co.normalize('NFKC');
+    if (A) sec = /^GSE/.test(A) ? 'GSE' : /マテハン/.test(A) ? 'MH' : '';
+    if (sec === 'GSE' && /合計/.test(coN)) sec = '';
+    if (sec === 'MH' && /^MHG$|運賃|決定分|見込み|合計/.test(coN)) sec = '';
+    if (!sec || !co || !model || /合計|決定分|計画分|販売計画|ランク|ﾗﾝｸ/.test(coN)) continue;
+    const names = [co.replace(/[(（]旧.*?[)）]/g, '').trim()], old = /[(（]旧(.*?)[)）]/.exec(coN); if (old) names.push(old[1].trim());
+    const ym = {}; cols.forEach(c => { const q = num(c.a + r); if (q) ym[c.ym] = (ym[c.ym] || 0) + q; });
+    out.push({ r, sec, co, names, model, ym });
   }
-  Object.defineProperty(out, '_info', { value: info });
+  return out;
+}
+/* 案件マスタの K（販売計画の客先）・L（販売計画の製品。最後が * なら前方一致）が 2026年度計画の行に当たるか */
+function klMatch(a, row) {
+  const nm = x => String(x || '').normalize('NFKC').replace(/\s+/g, '');
+  if (!a.kCo || !(row.names.some(n => nm(n) === nm(a.kCo)) || nm(row.co) === nm(a.kCo))) return false;
+  const L = nm(a.kModel), m = nm(row.model);
+  return !L || (L.endsWith('*') ? m.startsWith(L.slice(0, -1)) : m === L);
+}
+/* 会社名・機種ごと・月ごと（前と同じ形） */
+function fyPlanPast() {
+  const out = {}; fyRows().forEach(row => row.names.forEach(n => { const k = fyKey(n, row.model), o = out[k] || (out[k] = {}); Object.keys(row.ym).forEach(ym => { o[ym] = (o[ym] || 0) + row.ym[ym]; }); }));
   return out;
 }
 /* 本番：人員タブから、当て込みの人（在籍中だけ） */
@@ -720,7 +743,7 @@ function applyHonban(K) {
     K.rows.forEach(r => { const a = m[key(r.co, r.model, r.spec)]; if (a) { r.order = a.order; r.target = a.target; } });
     /* 仕様が「終了」だけの案件は、管理表の同じ会社・機種の行の仕様でつなぐ */
     list.forEach(a => { if (a.ended && !a.spec) { const x = K.rows.find(y => y.co === a.co && y.model === a.model); if (x) a.spec = x.spec || ''; } });
-    K.anken = list.map(a => ({ co: a.co, model: a.model, spec: a.spec, order: a.order, target: a.target, no: a.no, hope: a.hope, hopeTxt: a.hopeTxt, ended: a.ended || undefined, prev: a.prev || undefined, mrow: a.mrow, status: a.status }));
+    K.anken = list.map(a => ({ co: a.co, model: a.model, spec: a.spec, order: a.order, target: a.target, no: a.no, hope: a.hope, hopeTxt: a.hopeTxt, ended: a.ended || undefined, prev: a.prev || undefined, mrow: a.mrow, status: a.status, kCo: a.kCo || '', kModel: a.kModel || '' }));
   }
   const ppl = peopleFromTabs();
   if (ppl && K.ate) {
@@ -1137,7 +1160,7 @@ function renderSalesPlan(edit) {
   const right = `<div class="spSide"><div class="spSideH">まだ割り当てがある案件 <b>${rest.length}</b> 件<br><small>左の月の枠へドラッグ → 台数を選ぶ</small></div>
     <div class="spF"><input id="spQ" placeholder="No・会社名・機種で絞り込み" value="${esc(F.q)}"><select id="spSt"><option value="">すべて</option><option${F.st === '受注' ? ' selected' : ''}>受注</option><option${F.st === '未受注' ? ' selected' : ''}>未受注</option></select></div>
     ${rest.map(g => `<div class="spCard${g.status === '未受注' ? ' mi' : ''}"${canEd ? ` draggable="true" data-spd="${all.indexOf(g)}"` : ''}><div><b>${lab(g)}</b>${g.status === '未受注' ? ' <span class="stc mi">未受注</span>' : ''}</div><div class="sub">受注 ${fmt(g.order)}・済み ${fmt(g.pastDone)}・<b class="ng">残り ${fmt(g.remain)}</b>${g.hopeTxt ? '・希望 ' + esc(g.hopeTxt) : ''}</div></div>`).join('') || '<div class="sub" style="padding:12px">割り当てが残っている案件はありません</div>'}</div>`;
-  const imp = canEd && fy === 2026 ? `<div class="mfBar"><button class="btn ghost" id="spImp">📥 2026年度計画の台数を入れる（今月〜3月）</button><span class="sub">2026年度計画（GSE 決定分）の台数を、まだ台数が入っていない月に入れます。同じ機種の案件が複数なら No の若い案件から受注数まで</span></div>` : '';
+  const imp = canEd && fy === 2026 ? `<div class="mfBar"><button class="btn ghost" id="spImp">📥 2026年度計画の台数を入れる（今月〜3月）</button><span class="sub">2026年度計画（GSE・マテハンG の決定分）の台数を、まだ台数が入っていない月に入れます。同じ機種の案件が複数なら No の若い案件から受注数まで</span></div>` : '';
   box.innerHTML = `${imp}<div class="spWrap"><div class="spLeft">${left}</div>${right}</div>`;
   $('tbInfo').innerHTML = `${fy < 2026 ? '<b class="ng">この年度は見るだけです。</b>' : ''}右の案件を左の月の枠へドラッグ → 何台入れるか選ぶ（数か月に分けて入れられる）。月の中の札を押すと直せます（0 で取り消し）。過ぎた月は 2026年度計画の台数（割り当て済み）。残り＝受注 − 済み − 今月から先の割り当て。入れたら「💾 マスタを保存」。`;
 }
@@ -1145,19 +1168,8 @@ document.addEventListener('input', e => { if (e.target.id !== 'spQ') return; S.s
 document.addEventListener('change', e => { if (e.target.id !== 'spSt') return; S.spF.st = e.target.value; renderTabs(); });
 /* 2026年度計画の今月〜3月の台数を（中長期は 2026年度計画と機種名・月の分け方が違い二重になるので使わない）、販売計画（案件マスタ Y〜AJ）の空いている月に入れる */
 function spSources() {
-  const nowYm = spNowYm(), out = [], nm = x => String(x || '').normalize('NFKC').replace(/\s+/g, '');
-  const sh = S.tj.js.sheets['〇〇 2026年度'];
-  if (sh) {
-    const tx = a => { const x = sh.cells[a]; return x ? String(x.t == null ? '' : x.t).trim() : ''; }, num = a => { const x = sh.cells[a]; const v = x ? (x.v != null ? +x.v : +String(x.t).replace(/,/g, '')) : 0; return isFinite(v) ? v : 0; };
-    const cols = []; for (let c = 7; c <= 40; c++) { const a = encCol(c), m = /^(\d{1,2})月$/.exec(tx(a + '18').normalize('NFKC')); if (m && tx(a + '19') === '台数') cols.push({ a, ym: (+m[1] >= 4 ? '2026' : '2027') + '-' + m[1].padStart(2, '0') }); }
-    for (let r = 21; r <= 200; r++) {
-      const co = tx('B' + r), model = tx('C' + r); if (/合計/.test(co)) break; if (!co || !model) continue;
-      const names = [co.replace(/[(（]旧.*?[)）]/g, '').trim()], old = /[(（]旧(.*?)[)）]/.exec(co.normalize('NFKC')); if (old) names.push(old[1].trim());
-      const ym = {}; cols.forEach(c => { const q = num(c.a + r); if (q && c.ym.replace('-', '') >= nowYm) ym[c.ym] = (ym[c.ym] || 0) + q; });
-      if (Object.keys(ym).length) out.push({ src: '2026年度計画', names, model: nm(model), ym });
-    }
-  }
-  return out;
+  const nowYm = spNowYm(), nm = x => String(x || '').normalize('NFKC').replace(/\s+/g, '');
+  return fyRows().map(row => { const ym = {}; Object.keys(row.ym).forEach(y => { if (row.ym[y] && y.replace('-', '') >= nowYm) ym[y] = row.ym[y]; }); return { row, sec: row.sec, names: row.names, model: nm(row.model), ym }; }).filter(s => Object.keys(s.ym).length);
 }
 function spImport() {
   const K = S.K; if (!K || !K.anken) return;
@@ -1165,8 +1177,9 @@ function spImport() {
   const groups = {}, miss = [], log = [];
   spSources().forEach(s => {
     /* 会社名は（旧○○）の名前も含めて探す。メッキ（フルメッキ・FM）かどうかが同じ案件を優先 */
-    let c = ank.filter(a => s.names.some(n => fyKey(a.co, a.model) === fyKey(n, s.model)));
-    if (!c.length) { miss.push(`${s.names[0]} ${s.model}`); return; }
+    /* 案件マスタの K・L が当たる案件と、K・L のない案件で会社名・機種が合うもの */
+    let c = ank.filter(a => a.kCo ? klMatch(a, s.row) : s.names.some(n => fyKey(a.co, a.model) === fyKey(n, s.model)));
+    if (!c.length) { if (s.sec === 'GSE') miss.push(`${s.names[0]} ${s.model}`); return; }
     const pl = x => /メッキ|FM/i.test(nm(x)), ex = c.filter(a => pl(a.model + a.spec) === pl(s.model)); if (ex.length) c = ex;
     c.sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9) || a.mrow - b.mrow);
     const gk = c.map(a => a.mrow).join(','), g = groups[gk] || (groups[gk] = { c, ym: {} });
