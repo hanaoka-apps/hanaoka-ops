@@ -705,7 +705,9 @@ function ankenFromTabs() {
   const fill = (a, rows) => {
     rows.forEach(row => touched.add(row.r));
     const yms = [...new Set([].concat(...rows.map(row => Object.keys(row.ym))))].filter(isPast).sort().reverse();
-    let fut = 0; rows.forEach(row => Object.keys(row.ym).forEach(ym => { if (!isPast(ym)) fut += row.ym[ym]; }));
+    /* 今月から先の台数：残っている分から、受注数まで取る（同じ行を次の案件も使えるように） */
+    let fut = 0, room = a.order != null ? a.order : Infinity;
+    rows.forEach(row => Object.keys(left[row.r]).sort().forEach(ym => { if (isPast(ym)) return; const x = Math.min(room, left[row.r][ym] || 0); if (x > 0) { left[row.r][ym] -= x; room -= x; fut += x; } }));
     let have = 0; Object.keys(a.fy).forEach(ym => { if (isPast(ym)) have += a.fy[ym] || 0; });
     let allow = a.order != null ? Math.max(0, a.order - fut - have) : Infinity;
     yms.forEach(ym => { let need = a.fy[ym] || 0; rows.forEach(row => { const x = Math.min(need, left[row.r][ym] || 0); if (x > 0) { left[row.r][ym] -= x; need -= x; } }); });   // Excel で入っている分
@@ -714,7 +716,8 @@ function ankenFromTabs() {
   const byNo = list.slice().sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9));
   const future = a => !a.ended && a.hope instanceof Date && a.hope.getTime() > fyEnd.getTime();
   byNo.forEach(a => { a.fy = Object.assign({}, a.target); a.fyAdd = {}; });
-  byNo.forEach(a => { if (!a.kCo || future(a)) return; fill(a, rowsAll.filter(row => !touched.has(row.r) && klMatch(a, row))); });
+  const hasLeft = row => Object.keys(left[row.r]).some(ym => left[row.r][ym] > 0);
+  byNo.forEach(a => { if (!a.kCo || future(a)) return; fill(a, rowsAll.filter(row => hasLeft(row) && klMatch(a, row))); });
   byNo.forEach(a => {
     if (a.kCo) return; const k = fyKey(a.co, a.model); if (used.has(k) || future(a)) return;
     const rows = rowsAll.filter(row => !touched.has(row.r) && row.names.some(n => fyKey(n, row.model) === k)); if (!rows.length) return;
