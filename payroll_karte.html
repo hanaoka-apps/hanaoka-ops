@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>社員カルテ</title>
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.10.0/lib/msal-browser.min.js" crossorigin="anonymous"></script>
+<script src="hanaoka_auth.js"></script>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f7f7f5; --panel: #ffffff; --border: #e3e2de; --text: #1f1e1c; --muted: #767468; --accent: #b8622f;
+    --ok: #2f6b3a; --warn: #a8712f; --bad: #b03636;
+  }
+  :root[data-theme="dark"] { --bg:#1b1a18; --panel:#242320; --border:#3a3833; --text:#ece9e2; --muted:#a6a296; --accent:#e0925c; --ok:#5fae70; --warn:#e0a95c; --bad:#e07a7a; }
+  * { box-sizing: border-box; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,"Hiragino Sans","Yu Gothic",sans-serif;
+    display:flex; flex-direction:column; overflow:hidden; }
+  #appRoot { display:flex; flex-direction:column; flex:1; min-height:0; }
+  header { padding:12px 24px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:12px; flex-wrap:wrap; flex-shrink:0; }
+  h1 { font-size:16px; margin:0; font-weight:600; }
+  select, input[type="search"] { padding:6px 10px; border-radius:6px; border:1px solid var(--border); background:var(--panel); color:var(--text); font-size:13px; }
+  .grp { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); }
+  .seg { display:flex; gap:0; border:1px solid var(--border); border-radius:6px; overflow:hidden; }
+  .seg button { padding:6px 11px; border:none; border-right:1px solid var(--border); background:var(--panel); color:var(--muted); font-size:12.5px; cursor:pointer; }
+  .seg button:last-child { border-right:none; }
+  .seg button.on { background:var(--accent); color:#fff; }
+  .theme-btn { padding:6px 10px; border-radius:6px; border:1px solid var(--border); background:var(--panel); color:var(--text); font-size:13px; cursor:pointer; }
+  label.chk { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); }
+  .spacer { flex:1; }
+  .warn-banner { background:#7a3b1a22; border:1px solid var(--accent); color:var(--text); padding:8px 24px; font-size:12.5px; flex-shrink:0; }
+  .demo-banner { background:color-mix(in srgb, var(--warn) 18%, var(--panel)); padding:6px 24px; font-size:12.5px; flex-shrink:0; }
+  main { padding:12px 24px 16px; flex:1; min-height:0; display:flex; flex-direction:column; gap:8px; }
+  .note { color:var(--muted); font-size:12px; margin:0; }
+  .scrollx { overflow:auto; border:1px solid var(--border); border-radius:10px; background:var(--panel); }
+  #listWrap { flex:1; min-height:0; }
+  table { border-collapse:collapse; white-space:nowrap; font-size:12.5px; }
+  th, td { padding:5px 8px; border-bottom:1px solid var(--border); text-align:left; }
+  td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
+  thead th { color:var(--muted); font-weight:600; position:sticky; top:0; z-index:3; background:var(--panel); }
+  th[data-sort] { cursor:pointer; user-select:none; }
+  th[data-sort]:hover, th.sorted { color:var(--accent); }
+  /* 左の3列（コード・氏名・所属）は横に動かしても見えたままにする */
+  #listTable .s1, #listTable .s2, #listTable .s3 { position:sticky; background:var(--panel); z-index:2; }
+  #listTable thead .s1, #listTable thead .s2, #listTable thead .s3 { z-index:4; }
+  #listTable .s1 { left:0; min-width:64px; }
+  #listTable .s2 { left:64px; min-width:110px; }
+  #listTable .s3 { left:174px; min-width:120px; max-width:180px; overflow:hidden; text-overflow:ellipsis; border-right:1px solid var(--border); }
+  #listTable tbody tr { cursor:pointer; }
+  #listTable tbody tr:hover td { box-shadow:inset 0 0 0 9999px color-mix(in srgb, var(--accent) 7%, transparent); }
+  #listTable td.none { background:repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--muted) 14%, transparent) 5px 6px); }
+  #listTable td.sum { border-left:1px solid var(--border); font-weight:600; }
+  .up { color:var(--accent); font-size:10px; margin-left:2px; }
+  .down { color:var(--muted); font-size:10px; margin-left:2px; }
+  .gone td.s2 { color:var(--muted); }
+  .tag { display:inline-block; padding:0 6px; margin-left:4px; border-radius:999px; font-size:10.5px; background:color-mix(in srgb, var(--muted) 18%, var(--panel)); color:var(--muted); }
+  #gate { padding:80px 24px; text-align:center; overflow:auto; flex:1; min-height:0; }
+  #gate .btn { font:inherit; font-size:14px; padding:10px 22px; border-radius:6px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  #gateError { color:var(--bad); margin-top:14px; font-size:13px; white-space:pre-wrap; }
+  .hide { display:none !important; }
+
+  /* 個人カルテ（右から出るパネル） */
+  #kBack { position:fixed; inset:0; background:#0006; z-index:50; }
+  #karte { position:fixed; top:0; right:0; bottom:0; width:min(980px, 96vw); background:var(--bg); z-index:51; display:flex; flex-direction:column; box-shadow:-8px 0 24px #0003; }
+  #karte .khead { padding:14px 20px; border-bottom:1px solid var(--border); background:var(--panel); display:flex; gap:12px; align-items:flex-start; flex-wrap:wrap; }
+  #karte .kname { font-size:18px; font-weight:700; }
+  #karte .kmeta { color:var(--muted); font-size:12.5px; margin-top:4px; line-height:1.6; }
+  #karte .knav { display:flex; gap:6px; align-items:center; margin-left:auto; }
+  #karte .knav button { padding:6px 12px; border-radius:6px; border:1px solid var(--border); background:var(--panel); color:var(--text); font-size:13px; cursor:pointer; }
+  #karte .knav button:disabled { opacity:.35; cursor:default; }
+  #karte .kbody { flex:1; overflow:auto; padding:16px 20px 28px; display:flex; flex-direction:column; gap:18px; }
+  #karte h2 { font-size:14px; margin:0 0 8px; }
+  .charts { display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:10px; }
+  .chart { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 12px 6px; }
+  .chart .ct { font-size:12.5px; font-weight:600; display:flex; justify-content:space-between; gap:8px; }
+  .chart .ct span { color:var(--muted); font-weight:400; }
+  .chart svg { display:block; width:100%; height:auto; overflow:visible; }
+  .chart .axis { stroke:var(--border); stroke-width:1; }
+  .chart .grid { stroke:var(--border); stroke-width:1; stroke-dasharray:2 3; }
+  .chart .bar { fill:var(--accent); }
+  .chart .hit { fill:transparent; }
+  .chart .hit:hover + .bar, .chart .bar.hl { fill:color-mix(in srgb, var(--accent) 70%, var(--text)); }
+  .chart text { fill:var(--muted); font-size:10px; }
+  .chart .empty { fill:var(--muted); font-size:11px; }
+  .ktable { font-size:12px; }
+  .ktable th:first-child { position:sticky; left:0; background:var(--panel); z-index:2; }
+  .ktable tbody th { font-weight:600; color:var(--text); }
+  .ktable tr.sec th { color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+  .changes { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:4px; font-size:13px; }
+  .changes li { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:7px 12px; display:flex; gap:12px; flex-wrap:wrap; }
+  .changes .ym { font-weight:700; min-width:70px; }
+  .placeholder { background:var(--panel); border:1px dashed var(--border); border-radius:10px; padding:14px; color:var(--muted); font-size:12.5px; }
+  #tip { position:fixed; z-index:60; pointer-events:none; background:var(--text); color:var(--bg); font-size:12px; padding:5px 8px; border-radius:6px; white-space:nowrap; }
+</style>
+<link rel="stylesheet" href="payroll_theme.css?v=20261004"><!-- ほかのアプリと同じ見た目（色・フォント・左メニュー） -->
+<script src="nav.js?v=20261211" defer></script><!-- 左のサイドバー（メニューは nav.js 1か所で管理） -->
+</head>
+<body>
+<div id="gate">
+  <p data-ha-login id="gateMsg">役員・総務幹部限定のデータです。Microsoftアカウントでサインインしてください。</p>
+  <button data-ha-login class="btn" id="signInBtn">サインイン</button>
+  <div id="gateError"></div>
+</div>
+
+<div id="appRoot" class="hide">
+<div class="warn-banner">⚠ 全社員の勤怠・給与（氏名を含む）です。役員・総務幹部限定での共有・保管としてください。</div>
+<div class="demo-banner hide" id="demoBanner">見本モード：架空のデータを表示しています（本物のデータは読みません）。</div>
+<header>
+  <h1>社員カルテ</h1>
+  <div class="grp">期間
+    <select id="fromSel"></select>〜<select id="toSel"></select>
+  </div>
+  <div class="seg" id="presets">
+    <button data-n="6">6か月</button><button data-n="12">1年</button><button data-n="24">2年</button><button data-n="0">全期間</button>
+  </div>
+  <div class="grp">見る項目 <select id="metricSel"></select></div>
+  <div class="spacer"></div>
+  <button class="theme-btn" id="themeBtn">☀ ライト</button>
+</header>
+<header style="padding-top:8px;padding-bottom:8px;">
+  <div class="seg" id="siteTabs">
+    <button data-site="" class="on">すべて</button><button data-site="本社">本社</button><button data-site="工場">工場</button>
+  </div>
+  <select id="deptSel"></select>
+  <input type="search" id="nameSearch" placeholder="氏名・コードで絞り込む">
+  <label class="chk"><input type="checkbox" id="showGone"> 期間の途中でいなくなった人も含める</label>
+</header>
+<main>
+  <p class="note" id="listNote"></p>
+  <div class="scrollx" id="listWrap"><table id="listTable"></table></div>
+</main>
+</div>
+
+<div id="kBack" class="hide"></div>
+<aside id="karte" class="hide" aria-label="個人カルテ">
+  <div class="khead">
+    <div>
+      <div class="kname" id="kName"></div>
+      <div class="kmeta" id="kMeta"></div>
+    </div>
+    <div class="knav">
+      <button id="kPrev">◀ 前へ</button><span class="note" id="kCount"></span><button id="kNext">次へ ▶</button>
+      <button id="kClose">閉じる</button>
+    </div>
+  </div>
+  <div class="kbody" id="kBody"></div>
+</aside>
+<div id="tip" class="hide"></div>
+
+<script src="payroll_graph.js?v=20261004"></script>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const DEMO = new URLSearchParams(location.search).get('demo') === '1';   // 架空の見本データで画面を確かめる（サインイン不要）
+const SITES = ['本社', '工場'];
+
+(function initTheme() {
+  let saved;
+  try { saved = localStorage.getItem('payrollKarteTheme'); } catch (e) { saved = null; }
+  document.documentElement.setAttribute('data-theme', saved || 'light');
+  const btn = $('#themeBtn');
+  const upd = () => { btn.textContent = document.documentElement.getAttribute('data-theme') === 'dark' ? '🌙 ダーク' : '☀ ライト'; };
+  upd();
+  btn.addEventListener('click', () => {
+    const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('payrollKarteTheme', next); } catch (e) {}
+    upd();
+  });
+})();
+
+/* ---------- 見る項目 ----------
+   f：給与データ（支給控除一覧）の項目名、u：単位、agg：sum＝期間で足す項目 / level＝毎月の水準を見る項目（基本給など） */
+const METRICS = [
+  { g: '勤怠', k: 'abs',   l: '欠勤日数',     f: '勤怠_欠勤日数',     u: 'day',   agg: 'sum' },
+  { g: '勤怠', k: 'paid',  l: '有給日数',     f: '勤怠_有給日数',     u: 'day',   agg: 'sum' },
+  { g: '勤怠', k: 'lc',    l: '遅早回数',     f: '勤怠_遅早回数',     u: 'count', agg: 'sum' },
+  { g: '勤怠', k: 'lt',    l: '遅早時間',     f: '勤怠_遅早時間',     u: 'hour',  agg: 'sum' },
+  { g: '勤怠', k: 'ot',    l: '普通残業（時間）', f: '勤怠_普通残業',  u: 'hour',  agg: 'sum' },
+  { g: '勤怠', k: 'night', l: '深夜残業（時間）', f: '勤怠_深夜残業',  u: 'hour',  agg: 'sum' },
+  { g: '勤怠', k: 'hol',   l: '休日出勤日数', f: '勤怠_休日出勤日数', u: 'day',   agg: 'sum' },
+  { g: '勤怠', k: 'holh',  l: '休日勤務時間', f: '勤怠_休日勤務時間', u: 'hour',  agg: 'sum' },
+  { g: '勤怠', k: 'sub',   l: '代休日数',     f: '勤怠_代休日数',     u: 'day',   agg: 'sum' },
+  { g: '勤怠', k: 'sp',    l: '特別休暇日数', f: '勤怠_特別休暇日数', u: 'day',   agg: 'sum' },
+  { g: '勤怠', k: 'work',  l: '出勤日数',     f: '勤怠_出勤日数',     u: 'day',   agg: 'sum' },
+  { g: '勤怠', k: 'wh',    l: '就労時間',     f: '勤怠_就労時間',     u: 'hour',  agg: 'sum' },
+  { g: '勤怠', k: 'rest',  l: '有給の残り日数', f: '勤怠_有給残日数', u: 'day',   agg: 'level' },
+  { g: '給与', k: 'base',  l: '基本給',       f: '基本給',           u: 'yen',   agg: 'level' },
+  { g: '給与', k: 'skill', l: '職能給',       f: '職能給',           u: 'yen',   agg: 'level' },
+  { g: '給与', k: 'post',  l: '役付手当',     f: '役付手当',         u: 'yen',   agg: 'level' },
+  { g: '給与', k: 'fam',   l: '家族手当',     f: '家族手当',         u: 'yen',   agg: 'level' },
+  { g: '給与', k: 'house', l: '住宅手当',     f: '住宅手当',         u: 'yen',   agg: 'level' },
+  { g: '給与', k: 'otyen', l: '残業代（普通）', f: '普通残業',        u: 'yen',   agg: 'sum' },
+  { g: '給与', k: 'taxed', l: '課税支給合計', f: '課税支給合計',     u: 'yen',   agg: 'sum' },
+  { g: '給与', k: 'gross', l: '支給合計',     f: '支給合計',         u: 'yen',   agg: 'sum' },
+  { g: '給与', k: 'net',   l: '差引支給額',   f: '差引支給額',       u: 'yen',   agg: 'sum' },
+];
+const MK = Object.fromEntries(METRICS.map(m => [m.k, m]));
+/* 個人カルテのグラフに出す項目（1つのグラフに1項目。目盛りは1つだけ） */
+const KARTE_CHARTS = ['abs', 'paid', 'lt', 'ot', 'gross', 'base'];
+/* 個人カルテの表に出す項目 */
+const KARTE_ROWS = { 勤怠: ['work', 'paid', 'rest', 'abs', 'lc', 'lt', 'ot', 'night', 'hol', 'holh', 'sub', 'sp'], 給与: ['base', 'skill', 'post', 'fam', 'house', 'otyen', 'taxed', 'gross', 'net'] };
+
+function fmt(v, u, blankZero) {
+  if (v === null || v === undefined || v === '') return '';
+  const n = Number(v);
+  if (!isFinite(n)) return '';
+  if (blankZero && n === 0) return '';
+  if (u === 'yen') return Math.round(n).toLocaleString('ja-JP');
+  if (u === 'hour') {                       // 時間は「3:30」（3時間30分）で出す
+    const mins = Math.round(Math.abs(n) * 60);
+    return (n < 0 ? '-' : '') + Math.floor(mins / 60) + ':' + String(mins % 60).padStart(2, '0');
+  }
+  return String(Math.round(n * 100) / 100);
+}
+const unitLabel = u => ({ day: '日', count: '回', hour: '時間:分', yen: '円' }[u]);
+
+/* ---------- データ ---------- */
+let MONTHS = [];          // 給与データがある月（古い順）
+const FILES = {};         // 'YYYY-MM_本社' → その月の支給控除一覧（読み込み済みのもの）
+let MASTER = [];          // 人事情報（所属・役職・入社日。2026-07 以降の月だけある）
+let DEMO_DATA = null;
+
+async function readMonthFile(ym, site) {
+  const key = ym + '_' + site;
+  if (FILES[key]) return FILES[key];
+  const data = DEMO ? (DEMO_DATA.files[key] || []) : await payrollGetFile(`history/payroll_detail/${key}.json`, { allow404: true });
+  FILES[key] = data || [];
+  return FILES[key];
+}
+/* 期間の月を、同時に6本ずつ読む */
+async function loadRange(months) {
+  const keys = [];
+  for (const ym of months) for (const s of SITES) if (!FILES[ym + '_' + s]) keys.push([ym, s]);
+  let done = 0;
+  const note = $('#listNote');
+  async function worker() {
+    while (keys.length) {
+      const [ym, s] = keys.shift();
+      await readMonthFile(ym, s);
+      done++;
+      note.textContent = `読み込み中…（${done}ファイル）`;
+    }
+  }
+  await Promise.all(Array.from({ length: 6 }, worker));
+}
+
+/* 期間の中の人をまとめる。本社と工場でコードが重なることがあるので、拠点＋コードで1人とみなす */
+function buildPeople(months) {
+  const P = new Map();
+  for (const ym of months) for (const s of SITES) {
+    for (const r of FILES[ym + '_' + s] || []) {
+      const key = s + '|' + r.従業員コード;
+      let p = P.get(key);
+      if (!p) { p = { key, site: s, code: r.従業員コード, name: r.氏名, dept: r.所属, m: {} }; P.set(key, p); }
+      p.m[ym] = r.内訳 || {};
+      p.name = r.氏名 || p.name; p.dept = r.所属 || p.dept;   // 新しい月の名前・所属で上書き
+    }
+  }
+  const last = months[months.length - 1];
+  for (const p of P.values()) {
+    const ms = months.filter(ym => p.m[ym]);
+    p.first = ms[0]; p.last = ms[ms.length - 1]; p.n = ms.length;
+    p.gone = p.last !== last;                              // 期間の最後の月に給与データがない＝途中でいなくなった
+  }
+  return P;
+}
+function val(p, ym, m) {
+  const r = p.m[ym];
+  if (!r) return null;
+  const v = r[m.f];
+  return v === undefined || v === null || v === '' ? 0 : Number(v);
+}
+function stats(p, months, m) {
+  const vs = months.map(ym => val(p, ym, m)).filter(v => v !== null);
+  if (!vs.length) return { tot: null, avg: null, chg: null };
+  const tot = vs.reduce((a, b) => a + b, 0);
+  return { tot, avg: tot / vs.length, chg: vs[vs.length - 1] - vs[0], lastV: vs[vs.length - 1] };
+}
+
+/* ---------- 一覧 ---------- */
+let PEOPLE = new Map();
+let RANGE = [];
+let SITE = '';
+let SORT = null;          // { k:'code'|'name'|'dept'|'m:YYYY-MM'|'tot'|'avg'|'chg'|'last', dir:1|-1 }
+let LIST = [];            // 今の一覧の並び（カルテの前へ・次へもこの順）
+
+function metric() { return MK[$('#metricSel').value] || METRICS[0]; }
+
+function filteredPeople() {
+  let rows = [...PEOPLE.values()];
+  if (SITE) rows = rows.filter(p => p.site === SITE);
+  if (!$('#showGone').checked) rows = rows.filter(p => !p.gone);
+  const d = $('#deptSel').value;
+  if (d) rows = rows.filter(p => p.dept === d);
+  const q = $('#nameSearch').value.replace(/\s/g, '');
+  if (q) rows = rows.filter(p => (p.name || '').replace(/\s/g, '').includes(q) || String(p.code).includes(q));
+  return rows;
+}
+function sortValue(p, k, m) {
+  if (k === 'code') return Number(p.code) || 0;
+  if (k === 'name') return p.name || '';
+  if (k === 'dept') return p.dept || '';
+  if (k.startsWith('m:')) return val(p, k.slice(2), m);
+  const st = stats(p, RANGE, m);
+  return k === 'tot' ? st.tot : k === 'avg' ? st.avg : k === 'chg' ? st.chg : st.lastV;
+}
+
+function fillDepts() {
+  const keep = $('#deptSel').value;
+  const rows = [...PEOPLE.values()].filter(p => !SITE || p.site === SITE);
+  const depts = [...new Set(rows.map(p => p.dept).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ja'));
+  $('#deptSel').innerHTML = '<option value="">所属：すべて</option>' + depts.map(d => `<option>${esc(d)}</option>`).join('');
+  if (depts.includes(keep)) $('#deptSel').value = keep;
+}
+
+function render() {
+  const m = metric();
+  let rows = filteredPeople();
+  rows.sort((a, b) => a.site.localeCompare(b.site, 'ja') || (a.dept || '').localeCompare(b.dept || '', 'ja') || (Number(a.code) - Number(b.code)));
+  if (SORT) {
+    const keyed = rows.map(p => [sortValue(p, SORT.k, m), p]);
+    keyed.sort((a, b) => {
+      if (a[0] === null || b[0] === null) return (a[0] === null) - (b[0] === null);   // 空欄は常に最後
+      const d = typeof a[0] === 'number' ? a[0] - b[0] : String(a[0]).localeCompare(String(b[0]), 'ja');
+      return d * SORT.dir;
+    });
+    rows = keyed.map(x => x[1]);
+  }
+  LIST = rows.map(p => p.key);
+
+  // 色の濃さ：足す項目（欠勤など）は、表の中の一番大きい数を一番濃くする
+  let max = 0;
+  if (m.agg === 'sum') for (const p of rows) for (const ym of RANGE) { const v = val(p, ym, m); if (v > max) max = v; }
+  const heat = v => {
+    if (m.agg !== 'sum' || !v || max <= 0) return '';
+    const pct = Math.round(10 + 50 * v / max);
+    return ` style="background:color-mix(in srgb, var(--accent) ${pct}%, var(--panel))"`;
+  };
+
+  const sumCols = m.agg === 'sum'
+    ? [{ k: 'tot', l: '期間の合計' }, { k: 'avg', l: '月平均' }]
+    : [{ k: 'last', l: '期間の最後' }, { k: 'chg', l: '期間中の増減' }];
+  const th = (k, l, cls) => `<th data-sort="${k}" class="${cls || ''}${SORT && SORT.k === k ? ' sorted' : ''}" title="クリックで並び替え">${l}${SORT && SORT.k === k ? (SORT.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
+  let h = '<thead><tr>' + th('code', 'コード', 's1') + th('name', '氏名', 's2') + th('dept', '所属', 's3')
+    + RANGE.map(ym => th('m:' + ym, ym.slice(2).replace('-', '/'), 'n')).join('')
+    + sumCols.map((c, i) => th(c.k, c.l, 'n' + (i === 0 ? ' sum' : ''))).join('') + '</tr></thead><tbody>';
+  for (const p of rows) {
+    const st = stats(p, RANGE, m);
+    h += `<tr data-key="${esc(p.key)}" class="${p.gone ? 'gone' : ''}"><td class="s1">${esc(p.code)}</td>`
+      + `<td class="s2">${esc(p.name)}${p.gone ? '<span class="tag">途中まで</span>' : ''}</td>`
+      + `<td class="s3" title="${esc(p.site + '・' + (p.dept || ''))}">${esc(p.dept || '')}</td>`;
+    RANGE.forEach((ym, i) => {
+      const v = val(p, ym, m);
+      if (v === null) { h += '<td class="n none" title="この月の給与データなし"></td>'; return; }
+      let mark = '';
+      if (m.agg === 'level' && i > 0) {           // 基本給などは、前の月から変わったところに印
+        const pv = val(p, RANGE[i - 1], m);
+        if (pv !== null && pv !== v) mark = v > pv ? '<span class="up">▲</span>' : '<span class="down">▼</span>';
+      }
+      h += `<td class="n"${heat(v)}>${fmt(v, m.u, m.agg === 'sum')}${mark}</td>`;
+    });
+    if (m.agg === 'sum') h += `<td class="n sum">${fmt(st.tot, m.u, true)}</td><td class="n">${fmt(st.avg, m.u, true)}</td>`;
+    else h += `<td class="n sum">${fmt(st.lastV, m.u)}</td><td class="n">${st.chg ? (st.chg > 0 ? '+' : '') + fmt(st.chg, m.u) : ''}</td>`;
+    h += '</tr>';
+  }
+  if (!rows.length) h += `<tr><td colspan="${RANGE.length + 5}" class="note" style="padding:16px">該当する人はいません</td></tr>`;
+  $('#listTable').innerHTML = h + '</tbody>';
+
+  $('#listNote').textContent = `${RANGE[0]}〜${RANGE[RANGE.length - 1]}（${RANGE.length}か月）　${rows.length}名　｜　${m.l}（${unitLabel(m.u)}）`
+    + (m.agg === 'sum' ? '　｜　色が濃いほど多い' : '　｜　▲▼＝前の月から変わった月')
+    + '　｜　斜線＝その月の給与データなし　｜　行をクリックすると個人カルテ'
+    + (SORT ? '' : '　｜　見出しをクリックすると並び替え');
+}
+
+$('#listTable').addEventListener('click', e => {
+  const t = e.target.closest('th[data-sort]');
+  if (t) {
+    const k = t.dataset.sort;
+    SORT = !SORT || SORT.k !== k ? { k, dir: k === 'code' || k === 'name' || k === 'dept' ? 1 : -1 } : SORT.dir === (k === 'code' || k === 'name' || k === 'dept' ? 1 : -1) ? { k, dir: -SORT.dir } : null;
+    render(); return;
+  }
+  const tr = e.target.closest('tr[data-key]');
+  if (tr) openKarte(tr.dataset.key);
+});
+
+/* ---------- 期間 ---------- */
+function setRangeSelects(from, to) {
+  $('#fromSel').value = from; $('#toSel').value = to;
+  document.querySelectorAll('#presets button').forEach(b => {
+    const n = Number(b.dataset.n);
+    const f = n ? MONTHS[Math.max(0, MONTHS.indexOf(to) - n + 1)] : MONTHS[0];
+    b.classList.toggle('on', to === MONTHS[MONTHS.length - 1] && from === f);
+  });
+}
+async function applyRange() {
+  let a = MONTHS.indexOf($('#fromSel').value), b = MONTHS.indexOf($('#toSel').value);
+  if (a > b) [a, b] = [b, a];
+  RANGE = MONTHS.slice(a, b + 1);
+  setRangeSelects(RANGE[0], RANGE[RANGE.length - 1]);
+  try { localStorage.setItem('payrollKarteRange', JSON.stringify({ n: Number(document.querySelector('#presets button.on')?.dataset.n ?? -1), from: RANGE[0], to: RANGE[RANGE.length - 1] })); } catch (e) {}
+  await loadRange(RANGE);
+  PEOPLE = buildPeople(RANGE);
+  if (SORT && SORT.k.startsWith('m:') && !RANGE.includes(SORT.k.slice(2))) SORT = null;
+  fillDepts();
+  render();
+  if (KEY && !$('#karte').classList.contains('hide')) openKarte(KEY);
+}
+function preset(n) {
+  const to = MONTHS[MONTHS.length - 1];
+  const from = n ? MONTHS[Math.max(0, MONTHS.length - n)] : MONTHS[0];
+  setRangeSelects(from, to);
+  return applyRange();
+}
+document.querySelectorAll('#presets button').forEach(b => b.addEventListener('click', () => preset(Number(b.dataset.n))));
+$('#fromSel').addEventListener('change', applyRange);
+$('#toSel').addEventListener('change', applyRange);
+document.querySelectorAll('#siteTabs button').forEach(b => b.addEventListener('click', () => {
+  SITE = b.dataset.site;
+  document.querySelectorAll('#siteTabs button').forEach(x => x.classList.toggle('on', x === b));
+  fillDepts(); render();
+}));
+$('#metricSel').addEventListener('change', () => {
+  if (SORT && !['code', 'name', 'dept'].includes(SORT.k) && !SORT.k.startsWith('m:')) SORT = null;   // 合計⇔最後など、列が変わる並びは解く
+  try { localStorage.setItem('payrollKarteMetric', $('#metricSel').value); } catch (e) {}
+  render();
+});
+$('#deptSel').addEventListener('change', render);
+$('#nameSearch').addEventListener('input', render);
+$('#showGone').addEventListener('change', render);
+
+/* ---------- 個人カルテ ---------- */
+let KEY = null;
+function latestMaster(p) {
+  const rows = MASTER.filter(r => r.拠点 === p.site && String(r.従業員コード) === String(p.code));
+  rows.sort((a, b) => String(b.年月).localeCompare(String(a.年月)));
+  return rows[0] || null;
+}
+
+/* 棒グラフ（1項目・目盛り1つ）。値がない月は棒を描かない */
+function barChart(p, m) {
+  const W = 320, H = 120, L = 34, R = 6, T = 10, B = 18;
+  const vals = RANGE.map(ym => val(p, ym, m));
+  const max = Math.max(0, ...vals.filter(v => v !== null));
+  const st = stats(p, RANGE, m);
+  const head = `<div class="ct">${esc(m.l)}<span>${m.agg === 'sum' ? '期間の合計 ' + (fmt(st.tot, m.u) || '0') : '最後の月 ' + fmt(st.lastV, m.u)}${m.u === 'yen' ? '円' : m.u === 'day' ? '日' : m.u === 'count' ? '回' : ''}</span></div>`;
+  if (!(max > 0)) return `<div class="chart">${head}<svg viewBox="0 0 ${W} ${H}"><line class="axis" x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}"/><text class="empty" x="${(W + L) / 2}" y="${H / 2}" text-anchor="middle">この期間はありません</text></svg></div>`;
+  const n = RANGE.length, slot = (W - L - R) / n, bw = Math.max(2, slot - 2);
+  const y = v => T + (H - T - B) * (1 - v / max);
+  let s = `<line class="grid" x1="${L}" y1="${T}" x2="${W - R}" y2="${T}"/><text x="${L - 4}" y="${T + 3}" text-anchor="end">${esc(m.u === 'yen' ? Math.round(max / 1000).toLocaleString() + '千' : fmt(max, m.u))}</text>`
+    + `<line class="axis" x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}"/><text x="${L - 4}" y="${H - B + 3}" text-anchor="end">0</text>`;
+  vals.forEach((v, i) => {
+    const x = L + i * slot + 1;
+    const lab = RANGE[i] + '　' + (v === null ? '給与データなし' : (fmt(v, m.u) || '0') + (m.u === 'yen' ? '円' : m.u === 'day' ? '日' : m.u === 'count' ? '回' : ''));
+    s += `<rect class="hit" x="${x - 1}" y="${T}" width="${slot}" height="${H - T - B}" data-tip="${esc(lab)}"/>`;
+    if (v !== null && v > 0) {
+      const top = y(v), r = Math.min(2, bw / 2, (H - B) - top);
+      // 上の角だけ丸くした棒（下は0の線にそろえる）
+      s += `<path class="bar" d="M${x},${H - B} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${H - B} Z"/>`;
+    } else s += '<g></g>';
+  });
+  const lbl = i => `<text x="${L + i * slot + slot / 2}" y="${H - 4}" text-anchor="middle">${RANGE[i].slice(2).replace('-', '/')}</text>`;
+  s += lbl(0) + (n > 1 ? lbl(n - 1) : '') + (n > 6 ? lbl(Math.floor((n - 1) / 2)) : '');
+  return `<div class="chart">${head}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(m.l)}の推移">${s}</svg></div>`;
+}
+
+/* 基本給・職能給・役付手当が変わった月（昇給・昇格の手がかり） */
+function payChanges(p) {
+  const out = [];
+  const ms = MONTHS.filter(ym => RANGE.includes(ym) && p.m[ym]);
+  for (let i = 1; i < ms.length; i++) {
+    const parts = [];
+    for (const k of ['base', 'skill', 'post']) {
+      const m = MK[k], a = val(p, ms[i - 1], m), b = val(p, ms[i], m);
+      if (a !== b) parts.push(`${m.l} ${fmt(a, 'yen') || '0'} → ${fmt(b, 'yen') || '0'}（${b > a ? '+' : ''}${fmt(b - a, 'yen')}）`);
+    }
+    if (parts.length) out.push({ ym: ms[i], parts });
+  }
+  return out.reverse();
+}
+
+function openKarte(key) {
+  const p = PEOPLE.get(key);
+  if (!p) return;
+  KEY = key;
+  const ms = latestMaster(p);
+  $('#kName').textContent = p.name;
+  $('#kMeta').innerHTML = [
+    `コード ${esc(p.code)}`, esc(p.site), esc(p.dept || ''),
+    ms && ms.役職 ? '役職 ' + esc(ms.役職) : '',
+    ms && ms.入社年月日 ? '入社 ' + esc(ms.入社年月日) + (ms.勤続年数 ? '（' + esc(ms.勤続年数) + '）' : '') : '',
+  ].filter(Boolean).join('　') + `<br>この期間（${RANGE[0]}〜${RANGE[RANGE.length - 1]}）の給与データ：${p.n}か月` + (p.gone ? `（${p.last} まで）` : '');
+
+  const i = LIST.indexOf(key);
+  $('#kCount').textContent = i >= 0 ? `${i + 1} / ${LIST.length}` : '';
+  $('#kPrev').disabled = i <= 0;
+  $('#kNext').disabled = i < 0 || i >= LIST.length - 1;
+
+  let b = `<section><h2>推移</h2><div class="charts">${KARTE_CHARTS.map(k => barChart(p, MK[k])).join('')}</div></section>`;
+
+  const ch = payChanges(p);
+  b += `<section><h2>基本給・職能給・役付手当が変わった月</h2>` + (ch.length
+    ? `<ul class="changes">${ch.map(c => `<li><span class="ym">${esc(c.ym)}</span><span>${c.parts.map(esc).join('　／　')}</span></li>`).join('')}</ul>`
+    : `<p class="note">この期間に変わった月はありません。</p>`) + '</section>';
+
+  b += `<section><h2>辞令の履歴（昇給・昇格・異動）</h2><div class="placeholder">次の段階で、辞令通達一覧から表示します。それまでは、上の「変わった月」が昇給・昇格の手がかりになります。</div></section>`;
+
+  // 月ごとの表（縦＝項目、横＝月）
+  let t = `<thead><tr><th>項目</th>${RANGE.map(ym => `<th class="n">${ym.slice(2).replace('-', '/')}</th>`).join('')}<th class="n">合計・最後</th></tr></thead><tbody>`;
+  for (const g of ['勤怠', '給与']) {
+    t += `<tr class="sec"><th colspan="${RANGE.length + 2}">${g}</th></tr>`;
+    for (const k of KARTE_ROWS[g]) {
+      const m = MK[k];
+      const st = stats(p, RANGE, m);
+      if (!st.tot && !st.lastV && m.agg === 'sum' && k !== 'abs' && k !== 'paid') continue;   // ずっと0の項目は省く（欠勤・有給は0でも出す）
+      if (m.agg === 'level' && !RANGE.some(ym => val(p, ym, m))) continue;
+      t += `<tr><th>${esc(m.l)}</th>` + RANGE.map(ym => { const v = val(p, ym, m); return v === null ? '<td class="n none"></td>' : `<td class="n">${fmt(v, m.u, m.agg === 'sum')}</td>`; }).join('')
+        + `<td class="n" style="font-weight:600">${m.agg === 'sum' ? fmt(st.tot, m.u, true) : fmt(st.lastV, m.u)}</td></tr>`;
+    }
+  }
+  b += `<section><h2>月ごとの数字</h2><p class="note" style="margin-bottom:6px">時間は「時間:分」。空欄は0、斜線はその月の給与データなし。</p><div class="scrollx"><table class="ktable">${t}</tbody></table></div></section>`;
+
+  $('#kBody').innerHTML = b;
+  $('#kBack').classList.remove('hide');
+  $('#karte').classList.remove('hide');
+}
+function closeKarte() { $('#kBack').classList.add('hide'); $('#karte').classList.add('hide'); $('#tip').classList.add('hide'); }
+function moveKarte(d) {
+  const i = LIST.indexOf(KEY) + d;
+  if (i >= 0 && i < LIST.length) { openKarte(LIST[i]); $('#kBody').scrollTop = 0; }
+}
+$('#kClose').addEventListener('click', closeKarte);
+$('#kBack').addEventListener('click', closeKarte);
+$('#kPrev').addEventListener('click', () => moveKarte(-1));
+$('#kNext').addEventListener('click', () => moveKarte(1));
+document.addEventListener('keydown', e => {
+  if ($('#karte').classList.contains('hide')) return;
+  if (e.key === 'Escape') closeKarte();
+  else if (e.key === 'ArrowLeft' && !e.target.closest('input,select')) moveKarte(-1);
+  else if (e.key === 'ArrowRight' && !e.target.closest('input,select')) moveKarte(1);
+});
+/* グラフの棒に乗せたら、月と数字を出す */
+document.addEventListener('mousemove', e => {
+  const t = e.target.closest && e.target.closest('[data-tip]');
+  const tip = $('#tip');
+  if (!t) { tip.classList.add('hide'); return; }
+  tip.textContent = t.dataset.tip;
+  tip.classList.remove('hide');
+  const w = tip.offsetWidth;
+  tip.style.left = Math.min(window.innerWidth - w - 8, e.clientX + 12) + 'px';
+  tip.style.top = (e.clientY - 34) + 'px';
+});
+
+/* ---------- 起動 ---------- */
+async function loadDataAndShow() {
+  $('#gateMsg').textContent = '読み込み中…';
+  $('#signInBtn').disabled = true;
+  if (DEMO) {
+    DEMO_DATA = await (await fetch('sample/karte_demo.json', { cache: 'reload' })).json();
+    MONTHS = DEMO_DATA.months.slice().sort();
+    MASTER = DEMO_DATA.master || [];
+    $('#demoBanner').classList.remove('hide');
+  } else {
+    const history = await payrollGetFile('history/payroll_history.json');
+    MONTHS = [...new Set(history.map(r => r.年月))].sort();
+    try { MASTER = (await payrollGetFile('history/employee_master.json', { allow404: true })) || []; } catch (e) { MASTER = []; }
+  }
+  if (!MONTHS.length) throw new Error('給与データの月が見つかりません。');
+  const opts = MONTHS.map(m => `<option value="${m}">${m}</option>`).join('');
+  $('#fromSel').innerHTML = opts; $('#toSel').innerHTML = opts;
+  let g = '';
+  for (const grp of ['勤怠', '給与']) g += `<optgroup label="${grp}">` + METRICS.filter(m => m.g === grp).map(m => `<option value="${m.k}">${esc(m.l)}</option>`).join('') + '</optgroup>';
+  $('#metricSel').innerHTML = g;
+  try { const k = localStorage.getItem('payrollKarteMetric'); if (k && MK[k]) $('#metricSel').value = k; } catch (e) {}
+
+  $('#gate').classList.add('hide');
+  $('#appRoot').classList.remove('hide');
+
+  // 前に見ていた期間（「1年」などのボタンなら最新の月に合わせて）。初めては直近1年
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('payrollKarteRange') || 'null'); } catch (e) {}
+  if (saved && saved.n >= 0) await preset(saved.n);
+  else if (saved && MONTHS.includes(saved.from) && MONTHS.includes(saved.to)) { setRangeSelects(saved.from, saved.to); await applyRange(); }
+  else await preset(12);
+
+  const who = new URLSearchParams(location.search).get('who');   // 例：?who=工場|123（ほかの画面から1人を開く）
+  if (who && PEOPLE.has(who)) openKarte(who);
+}
+
+async function boot() {
+  if (DEMO) { try { await loadDataAndShow(); } catch (e) { showGateError(e); } return; }
+  const signedIn = await payrollInitAuth();
+  if (signedIn) { try { await loadDataAndShow(); } catch (e) { showGateError(e); } }
+}
+function showGateError(e) {
+  $('#gateError').textContent = e.message || String(e);
+  $('#gateMsg').textContent = '役員・総務幹部限定のデータです。Microsoftアカウントでサインインしてください。';
+  $('#signInBtn').disabled = false;
+}
+$('#signInBtn').addEventListener('click', async () => {
+  $('#gateError').textContent = '';
+  try { await payrollSignIn(); await loadDataAndShow(); } catch (e) { showGateError(e); }
+});
+boot();
+</script>
+</body>
+</html>
