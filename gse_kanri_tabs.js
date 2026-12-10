@@ -1123,16 +1123,16 @@ function renderSalesPlan(edit) {
   const right = `<div class="spSide"><div class="spSideH">まだ割り当てがある案件 <b>${rest.length}</b> 件<br><small>左の月の枠へドラッグ → 台数を選ぶ</small></div>
     <div class="spF"><input id="spQ" placeholder="No・会社名・機種で絞り込み" value="${esc(F.q)}"><select id="spSt"><option value="">すべて</option><option${F.st === '受注' ? ' selected' : ''}>受注</option><option${F.st === '未受注' ? ' selected' : ''}>未受注</option></select></div>
     ${rest.map(g => `<div class="spCard${g.status === '未受注' ? ' mi' : ''}"${canEd ? ` draggable="true" data-spd="${all.indexOf(g)}"` : ''}><div><b>${lab(g)}</b>${g.status === '未受注' ? ' <span class="stc mi">未受注</span>' : ''}</div><div class="sub">受注 ${fmt(g.order)}・済み ${fmt(g.pastDone)}・<b class="ng">残り ${fmt(g.remain)}</b>${g.hopeTxt ? '・希望 ' + esc(g.hopeTxt) : ''}</div></div>`).join('') || '<div class="sub" style="padding:12px">割り当てが残っている案件はありません</div>'}</div>`;
-  const imp = canEd && fy === 2026 ? `<div class="mfBar"><button class="btn ghost" id="spImp">📥 2026年度計画の台数を入れる（今月〜3月）</button><span class="sub">2026年度計画（GSE 決定分）の台数を、まだ台数が入っていない月に入れます。2026年度計画にない機種は中長期販売計画（工場回答）から。同じ機種の案件が複数なら No の若い案件から受注数まで</span></div>` : '';
+  const imp = canEd && fy === 2026 ? `<div class="mfBar"><button class="btn ghost" id="spImp">📥 2026年度計画の台数を入れる（今月〜3月）</button><span class="sub">2026年度計画（GSE 決定分）の台数を、まだ台数が入っていない月に入れます。同じ機種の案件が複数なら No の若い案件から受注数まで</span></div>` : '';
   box.innerHTML = `${imp}<div class="spWrap"><div class="spLeft">${left}</div>${right}</div>`;
   $('tbInfo').innerHTML = `${fy < 2026 ? '<b class="ng">この年度は見るだけです。</b>' : ''}右の案件を左の月の枠へドラッグ → 何台入れるか選ぶ（数か月に分けて入れられる）。月の中の札を押すと直せます（0 で取り消し）。過ぎた月は 2026年度計画の台数（割り当て済み）。残り＝受注 − 済み − 今月から先の割り当て。入れたら「💾 マスタを保存」。`;
 }
 document.addEventListener('input', e => { if (e.target.id !== 'spQ') return; S.spF.q = e.target.value; const pos = e.target.selectionStart; renderTabs(); const q = $('spQ'); if (q) { q.focus(); q.setSelectionRange(pos, pos); } });
 document.addEventListener('change', e => { if (e.target.id !== 'spSt') return; S.spF.st = e.target.value; renderTabs(); });
-/* 2026年度計画（なければ中長期販売計画）の今月〜3月の台数を、販売計画（案件マスタ Y〜AJ）の空いている月に入れる */
+/* 2026年度計画の今月〜3月の台数を（中長期は 2026年度計画と機種名・月の分け方が違い二重になるので使わない）、販売計画（案件マスタ Y〜AJ）の空いている月に入れる */
 function spSources() {
   const nowYm = spNowYm(), out = [], nm = x => String(x || '').normalize('NFKC').replace(/\s+/g, '');
-  const sh = S.tj.js.sheets['〇〇 2026年度'], have = new Set();
+  const sh = S.tj.js.sheets['〇〇 2026年度'];
   if (sh) {
     const tx = a => { const x = sh.cells[a]; return x ? String(x.t == null ? '' : x.t).trim() : ''; }, num = a => { const x = sh.cells[a]; const v = x ? (x.v != null ? +x.v : +String(x.t).replace(/,/g, '')) : 0; return isFinite(v) ? v : 0; };
     const cols = []; for (let c = 7; c <= 40; c++) { const a = encCol(c), m = /^(\d{1,2})月$/.exec(tx(a + '18').normalize('NFKC')); if (m && tx(a + '19') === '台数') cols.push({ a, ym: (+m[1] >= 4 ? '2026' : '2027') + '-' + m[1].padStart(2, '0') }); }
@@ -1140,12 +1140,9 @@ function spSources() {
       const co = tx('B' + r), model = tx('C' + r); if (/合計/.test(co)) break; if (!co || !model) continue;
       const names = [co.replace(/[(（]旧.*?[)）]/g, '').trim()], old = /[(（]旧(.*?)[)）]/.exec(co.normalize('NFKC')); if (old) names.push(old[1].trim());
       const ym = {}; cols.forEach(c => { const q = num(c.a + r); if (q && c.ym.replace('-', '') >= nowYm) ym[c.ym] = (ym[c.ym] || 0) + q; });
-      names.forEach(n => have.add(fyKey(n, model)));
       if (Object.keys(ym).length) out.push({ src: '2026年度計画', names, model: nm(model), ym });
     }
   }
-  const lp = longPlanOf(2026);
-  if (lp) Object.keys(lp.by).forEach(k => { const o = lp.by[k]; if (have.has(fyKey(o.co, o.model))) return; const ym = {}; Object.keys(o.ym).forEach(y => { if (y >= nowYm) ym[y.slice(0, 4) + '-' + y.slice(4)] = o.ym[y]; }); if (Object.keys(ym).length) out.push({ src: '中長期', names: [o.co], model: nm(o.model), ym }); });
   return out;
 }
 function spImport() {
@@ -1155,7 +1152,7 @@ function spImport() {
   spSources().forEach(s => {
     /* 会社名は（旧○○）の名前も含めて探す。メッキ（フルメッキ・FM）かどうかが同じ案件を優先 */
     let c = ank.filter(a => s.names.some(n => fyKey(a.co, a.model) === fyKey(n, s.model)));
-    if (!c.length) { if (s.src !== '中長期') miss.push(`${s.names[0]} ${s.model}`); return; }
+    if (!c.length) { miss.push(`${s.names[0]} ${s.model}`); return; }
     const pl = x => /メッキ|FM/i.test(nm(x)), ex = c.filter(a => pl(a.model + a.spec) === pl(s.model)); if (ex.length) c = ex;
     c.sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9) || a.mrow - b.mrow);
     const gk = c.map(a => a.mrow).join(','), g = groups[gk] || (groups[gk] = { c, ym: {} });
