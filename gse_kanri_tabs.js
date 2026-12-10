@@ -76,10 +76,8 @@ function renderAtePick() {
   const opts = all.filter(o => (!q || o.text.includes(q)) && (!F.han || o.han === F.han) && (!F.proc || o.proc === F.proc));
   let lastOwn = null;
   box.innerHTML = `<div class="pkHead"><b>${esc(p.name)}</b>（${esc(p.han)}）・${n}マス選択中</div>
-    <div style="display:flex;gap:6px;margin-bottom:6px"><select id="atFHan" style="flex:1"><option value="">班：すべて</option>${hans.map(h => `<option${h === F.han ? ' selected' : ''}>${esc(h)}</option>`).join('')}</select><select id="atFProc" style="flex:1"><option value="">工程：すべて</option>${procs.map(x => `<option${x === F.proc ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
-    <input id="atQ2" placeholder="機種・工程・会社で絞る" value="${esc(q)}">
-    <button class="btn ghost" data-ateprev style="width:100%;margin:6px 0 0" title="選んだマスに、同じ人の前の稼働日の仕事を入れる">⟲ 前日と同じ作業を入れる</button>
-    <button class="btn ghost" data-pick="" style="width:100%;margin:6px 0">選んだマスを空にする</button>
+    <div class="pkF"><select id="atFHan"><option value="">班</option>${hans.map(h => `<option${h === F.han ? ' selected' : ''}>${esc(h)}</option>`).join('')}</select><select id="atFProc"><option value="">工程</option>${procs.map(x => `<option${x === F.proc ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select><input id="atQ2" placeholder="検索" value="${esc(q)}"></div>
+    <div class="pkB"><button class="btn ghost" data-ateprev title="選んだマスに、同じ人の前の稼働日の仕事を入れる">⟲ 前日と同じ</button><button class="btn ghost" data-pick="" title="選んだマスを空にする">✕ 空にする</button></div>
     <div class="pkList">${opts.map(o => { let sep = ''; if (lastOwn !== o.own) { sep = `<div class="pkSep">${o.own ? '自分の班の工程' : 'ほかの班の工程（応援）'}</div>`; lastOwn = o.own; } return sep + `<button class="pk" data-pick="${esc(o.text + '#' + o.xlRow)}">${esc(o.text)}<small>${esc(o.han)}</small></button>`; }).join('') || '<div class="sub">候補がありません</div>'}</div>`;
   const q2 = $('atQ2'); q2.oninput = () => { $('atQ').value = q2.value; renderAtePick(); const x = $('atQ2'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); };
   $('atFHan').onchange = e => { F.han = e.target.value; F.proc = ''; renderAtePick(); };
@@ -89,7 +87,6 @@ function applyAte(text, prev) {
   const ate = S.K.ate, tday = G.day0(S.today).getTime(), aIdx = {}, K = S.K;
   ate.dates.forEach((d, j) => { aIdx[G.isoDay(d)] = j; });
   let bad = 0, n = 0;
-  undoTouchAte();   // 元に戻す（Ctrl+Z）
   /* 前の稼働日（管理表の休みの印で数える） */
   const prevJ = d => { const kj = K.dates.findIndex(x => G.isoDay(x) === G.isoDay(d)); let pj = kj - 1; while (pj >= 0 && K.off[pj]) pj--; return pj >= 0 ? aIdx[G.isoDay(K.dates[pj])] : null; };
   ateSelCells().forEach(c => {
@@ -98,12 +95,14 @@ function applyAte(text, prev) {
     const p = ate.people[c.p], arr = slotArr(p, c.s), key = G.ateKey(p.name, G.isoDay(d), c.s);
     const before = G.ateText(arr[j]);
     if (prev) { const pj = prevJ(d); if (pj == null) { bad++; return; } text = G.ateText(arr[pj]); }
+    if (G.ateText(text ? G.parseLabel(text) : null) === before) return;   // 同じなら何もしない
+    undoTouchAte();   // 元に戻す（Ctrl+Z）。変えるときだけ
     if (!(key in S.ateOrig)) S.ateOrig[key] = before;
     arr[j] = text ? G.parseLabel(text) : null;
     if (G.ateText(arr[j]) === S.ateOrig[key]) delete S.ateEdits[key]; else S.ateEdits[key] = { from: S.ateOrig[key] };
     n++;
   });
-  if (bad) flash(`過ぎた日・表の外の ${bad} マスは変えていません`);
+  if (bad) flash(`過ぎた日（しま模様）・表の外の ${bad} マスは変えられません。今日から先の日を選んでください`);
   S.staff = G.staffByRow(ateData());
   renderAte(); updTrial();
 }
