@@ -536,6 +536,8 @@ const SCOPES=["User.Read","Sites.Read.All"];
 const GRAPH_BASE="https://graph.microsoft.com/v1.0";
 const SP_HOST="hanaokacorp.sharepoint.com",SP_PATH="/sites/shutsuzu";
 const LIST_SHUTSUZU="出図マスタ",LIST_UNITS="製造番号明細",LIB_DRAWINGS="図面";
+const LIST_ARCHIVE="出荷記録（過去分）";
+let ID_ARCHIVE=null;
 
 let SITE_ID=null,ID_SHUTSUZU=null,ID_UNITS=null,UNITS_URL="",DRIVE_ID=null;
 let ID_SPECS=null,ID_DRAWS=null,ID_REVS=null,URL_SPECS="",URL_DRAWS="",URL_REVS="";
@@ -650,6 +652,8 @@ async function spInit(){
   const a=pick(LIST_SHUTSUZU),b=pick(LIST_UNITS);
   if(!a||!b){const e=new Error("出図マスタ／製造番号明細が見つかりません");e.status=404;throw e}
   ID_SHUTSUZU=a.id; ID_UNITS=b.id; UNITS_URL=b.webUrl||"";
+  /* 技術部の Excel から取り込んだ過去の出荷記録（製造番号 〜81170）。無ければ今の分だけを探す */
+  const ar=pick(LIST_ARCHIVE); ID_ARCHIVE=ar?ar.id:null;
   /* 図面リスト・改訂履歴・仕様マスタ。無ければ3タブが空になるだけで、
      出図・出荷の検索は今までどおり使える */
   const s1=pick(LIST_SPECS), s2=pick(LIST_DRAWS), s3=pick(LIST_REVS);
@@ -707,7 +711,28 @@ async function findUnit(key){
   const base=`/sites/${SITE_ID}/lists/${ID_UNITS}/items?expand=fields&$top=50&$filter=`;
   let v=await gGetAll(base+`fields/Title eq '${encodeURIComponent(key)}'`,H);
   if(!v.length) v=await gGetAll(base+`fields/CarNo eq '${encodeURIComponent(key)}'`,H);
-  return v.map(it=>({id:it.id,...(it.fields||{})}));
+  const now=v.map(it=>({id:it.id,...(it.fields||{})}));
+  return now.concat(await findArchive(key,H));
+}
+/* 過去の出荷記録（3万件を超える）。製造番号に索引があるので1件ずつ引ける。
+   画面では今の明細と同じ項目名にそろえて出す（__archive の印つき） */
+async function findArchive(key,H){
+  if(!ID_ARCHIVE)return [];
+  const base=`/sites/${SITE_ID}/lists/${ID_ARCHIVE}/items?expand=fields&$top=50&$filter=`;
+  let v=[];
+  try{v=await gGetAll(base+`fields/Title eq '${encodeURIComponent(key)}'`,H)}
+  catch(e){console.warn("過去の出荷記録を製造番号で探せませんでした",e)}
+  /* 車体番号（CarNo）は索引なし。Prefer ヘッダで少しずつ全体を見る（3.4万件で7回・約2秒、2026-12 実測）。
+     断られても製造番号の検索は使えるよう、別に受け止める */
+  if(!v.length){
+    try{v=await gGetAll(base+`fields/CarNo eq '${encodeURIComponent(key)}'`,H)}
+    catch(e){console.warn("過去の出荷記録を車体番号で探せませんでした（CarNo の索引を確認）",e)}
+  }
+  return v.map(it=>{const f=it.fields||{};return {id:"arc-"+it.id,__archive:true,
+    Title:f.Title,CarNo:f.CarNo,ShipDate:f.ShipDate,ShipDateRaw:f.ShipDateRaw,
+    Customer:f.Customer,DeliveryCustomer:f.DeliveryCustomer,DeliveryTo:f.DeliveryPlace,Destination:f.Destination,
+    Model:f.Model,ProductName:f.ProductName,DrawingNo:f.DrawingNo,SpecNo:f.ProductCode,
+    SelfWeight:f.SelfWeight,MaxLoad:f.MaxLoad,Remarks:f.Remarks,Kubun:f.Kubun}});
 }
 
 /* ---- 図面の突き合わせ ---- */
@@ -817,7 +842,36 @@ function hideHistory(){document.getElementById("dwSide").classList.remove("on")}
 /* ---- 1台のカルテ ---- */
 const kv=(k,v,cls)=>'<div><span class="k">'+esc(k)+'</span><span class="v '+(trim(v)?(cls||""):"na")+'">'+
   (trim(v)?esc(v):"—")+'</span></div>';
+/* 過去の出荷記録の1台。出図の記録は無いので、Excel の内容をそのまま出す（読むだけ） */
+function archiveCard(u){
+  const zu=u.DrawingNo||"";
+  const d=drawingsFor(zu),total=d.product.length;
+  const voided=u.Kubun==="欠番",shipped=!!u.ShipDate;
+  const trail='<div class="trail">'+
+    '<span class="node hit">製造番号 '+esc(u.Title)+'</span><span>→</span>'+
+    '<span class="node hit">過去の出荷記録</span><span>→</span>'+
+    '<span class="node '+(zu?"hit":"")+'">図番 '+esc(zu||"未登録")+'</span><span>→</span>'+
+    (total?'<span class="node hit">図面 '+total+'点</span>':'<span class="node">図面未登録</span>')+
+    '</div>';
+  const pill=voided?'<span class="pill warn">欠番</span>'
+    :shipped?'<span class="pill ok">出荷済</span>':'<span class="pill warn">出荷日なし</span>';
+  const ship='<div class="blk"><h3>この1台（過去の出荷記録）</h3><div class="body"><div class="kv">'+
+    kv("製造番号",u.Title,"big")+kv("車体番号",u.CarNo)+
+    '<div><span class="k">状態</span><span class="v">'+pill+'</span></div>'+
+    kv("出荷日",(u.ShipDate||"").slice(0,10)||u.ShipDateRaw||"")+
+    kv("客先",u.Customer)+kv("納入客先",u.DeliveryCustomer)+
+    kv("納入先 / 行先",[u.DeliveryTo,u.Destination].filter(Boolean).join(" / "))+
+    kv("型式",u.Model)+kv("品名",u.ProductName)+
+    kv("図番",zu)+kv("商品コード／仕様番号",u.SpecNo)+
+    kv("自重 (kg)",u.SelfWeight)+kv("最大積載 (kg)",u.MaxLoad)+
+    kv("備考",u.Remarks)+
+    '</div></div>'+
+    '<div class="body"><p class="note" style="margin:0">製造番号 〜81170 は、技術部の出荷記録（Excel）から取り込んだものです。'+
+    '中身を直すときは技術部にご相談ください。</p></div></div>';
+  return trail+ship+drawingBlock(zu);
+}
 function unitCard(u){
+  if(u.__archive)return archiveCard(u);
   const reg=SHUTSUZU.find(s=>s.no===u.ShutsuzuNo);
   const zu=u.DrawingNo||(reg&&reg.drawing)||"";
   const d=drawingsFor(zu),total=d.product.length+d.parts.length;
@@ -879,7 +933,8 @@ async function doSearch(q){
       '<div class="body"><p class="note" style="margin:0">車体番号は年度をまたいで重複することがあります。製造番号を選んでください。</p></div>'+
       '<div class="tw"><table><thead><tr><th>製造番号</th><th>車体番号</th><th>出荷日</th><th>受注先</th><th>行先</th><th>図番</th></tr></thead><tbody>'+
       hits.map(h=>'<tr class="click" data-sn="'+esc(h.Title)+'"><td class="m">'+esc(h.Title)+'</td>'+
-        '<td class="m">'+esc(h.CarNo||"")+'</td><td class="m">'+esc((h.ShipDate||"").slice(0,10))+'</td>'+
+        '<td class="m">'+esc(h.CarNo||"")+'</td><td class="m">'+esc((h.ShipDate||"").slice(0,10)||h.ShipDateRaw||"")+
+          (h.__archive?' <span class="faint">過去分</span>':'')+'</td>'+
         '<td>'+esc(h.Customer||"")+'</td><td>'+esc(h.Destination||"")+'</td>'+
         '<td class="m">'+esc(h.DrawingNo||"")+'</td></tr>').join("")+
       '</tbody></table></div></div>';
