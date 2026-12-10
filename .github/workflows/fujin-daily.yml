@@ -2,13 +2,19 @@ name: FUJIN 日次ビルド
 
 # データ作りをどこでするかは、リポジトリの変数 FUJIN_DATA_BUILD で決める（Settings → Secrets and variables → Actions → Variables）。
 #   rpa（ふだん）… データ作りは RPA専用機の常駐スクリプト（scripts/fujin_local_build.py）がする。
-#                  ここ（Actions）は、画面のファイルを変えたとき（push）に FUJIN.html などを作って公開するだけ。
-#                  定時（schedule）は動かさない。データ（JSON）は SharePoint に置かない（専用機とぶつからないように）。
+#                  ここ（Actions）は、下の push の対象ファイルを変えたときに、データ作りの手順が通るかを確かめるだけ
+#                  （データ（JSON）は SharePoint に置かない。専用機とぶつからないように）。定時（schedule）は動かさない。
 #   変数が無い・rpa 以外 … 予備。RPA専用機が止まったときに使う。今までどおり、ここで毎日 03:30 / 16:30 JST に
 #                  データも作って SharePoint に置く（「FUJIN 差し替え検知」も動く）。
 # 手動の実行（Run workflow）は、どちらのときもデータを SharePoint に置く（月次確定値の反映などに使う。
 #   専用機がビルド中でないとき＝毎時0〜10分ごろを避けて押す）。
 # 切り替えの手順は scripts/rpa_setup/新PC引き継ぎ.md の「FUJIN 日次ビルド」。
+#
+# 画面（fujin/）は、ここでは作り直さない・コミットしない（2026-12-11）。
+#   以前は fujin/ を作り直して main に直接コミットしていたが、PR を通らない変更になり、公開を止めていた（12/6 #673）。
+#   HTML には日付・データが入っていないので、作り直しが要るのは画面の元ファイルを変えたときだけ。
+#   それは、その PR で  python scripts/check_fujin_sync.py --fix  を動かして入れる。
+#   ずれていないかは「FUJIN 画面の作り直し漏れの確認」（fujin-sync-check.yml）が PR ごと・マージごとに確かめる。
 on:
   # 付加価値の保護データを作る処理を変えた場合は、次回の予約時刻を待たずに再生成する。
   # 対象を絞り、画面だけの通常更新では業務データのビルドを起動しない。
@@ -46,7 +52,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write # fujin/ をコミット・プッシュするために必要
+  contents: read # fujin/ はコミットしない（2026-12-11）
 
 jobs:
   build:
@@ -114,123 +120,4 @@ jobs:
             python scripts/upload_fujin_data.py
           else
             echo "[WARN] scripts/upload_fujin_data.py が無いためスキップ"
-          fi
-
-      - name: Build auth wrapper (FUJIN.html 認証ゲート挿入)
-        run: |
-          if [ -f scripts/auth_wrapper.py ]; then
-            python scripts/auth_wrapper.py
-          else
-            echo "auth_wrapper.py が見つかりません (スキップ)"
-          fi
-
-      # ── results_production.html を auth_dist/ に配置 ──────────────
-      # 認証ラッパーの後に置くことで非ラップのまま配置(親FUJIN.htmlが認証済みで
-      # iframeは同一オリジン読込のため、results_production側に認証ゲートは不要)。
-      # この後の rsync auth_dist/→fujin/ で配信される。
-      - name: Place results_production.html into auth_dist
-        run: |
-          if [ -f infer/results_production.html ]; then
-            cp infer/results_production.html auth_dist/results_production.html
-            echo "配置完了: auth_dist/results_production.html"
-          else
-            echo "[WARN] infer/results_production.html が無いため配置スキップ(既存版を温存)"
-          fi
-
-      # ── auth_dist/ → fujin/ に同期 ────────────────────────────
-      # auth_dist/ はビルド作業領域。GitHub Pages の実体は fujin/
-      #
-      # 【重要】--delete を使わないこと。
-      # results_production.html は通常この日次ビルドで生成・配置されるが、
-      # 万一 zip 未展開や生成失敗で auth_dist に無い場合でも、--delete だと
-      # コミット済み(=直近成功時)の fujin/results_production.html を削除→push して
-      # しまい、構成ツリー/手配確定タブが File not found 404 になる。
-      # よって --delete は付けず、生成物の上書きコピーに留めて既存版を温存する。
-      - name: Sync auth_dist to fujin/
-        run: rsync -a auth_dist/ fujin/
-
-      # ── 静的タブHTML/JSをfujin/に直接コピー ─────────────────────
-      # static/ はビルドスクリプトが生成しない静的アセット（タブHTML等）
-      # rsync --delete の後に実行することで削除されない
-      # これがないと stock_detective.html 等が 404 になる
-      - name: Copy static assets to fujin/
-        run: |
-          if [ -d static ]; then
-            rsync -a static/ fujin/
-            echo "static/ → fujin/ 直接コピー完了"
-            ls static/ | head -20
-          else
-            echo "static/ フォルダが存在しません (スキップ)"
-          fi
-
-      # ── item_history を公開Pages(fujin/)から除去 ───────────────────
-      # 2026-06-10 セキュリティ移行(段階B): 仕入先名・金額を含む item_history を
-      # 公開しない。SharePoint(認証fetch)経由に移行済みのため fujin/ からは削除する。
-      # rsync は --delete を使わないので、過去にコミットされた版を明示的に消す必要がある。
-      - name: Remove sensitive data from fujin (公開停止・SharePoint認証配信へ移行)
-        run: |
-          # item_history / yama_data: SharePoint認証fetchへ移行済(画面はwindow.top._fujin*で取得)
-          # reverse_data: 逆引きタブは現在非表示のため公開停止のみ(再有効化時に認証fetch化)
-          rm -f fujin/item_history.js fujin/item_history.json \
-                fujin/yama_data.js fujin/yama_data.json \
-                fujin/reverse_data.js \
-                fujin/seiban_progress.js fujin/seiban_progress.json \
-                fujin/seiban_gantt.js fujin/seiban_gantt.json \
-                fujin/work_instructions.js fujin/work_instructions.json \
-                fujin/orphan_items.js fujin/phase2_diff.json \
-                fujin/value_analysis.json \
-                fujin/plan_ledger.json
-          # today.html: 旧ビルダー(build_v16.py)の置き土産で仕入先名を直書き。公開停止 (2026-07 セキュリティ)
-          rm -f fujin/today.html
-          # dev限定ビューの業務データ(倉庫別在庫・仕入先名等)も公開停止 (2026-06 セキュリティ)
-          rm -rf fujin/stock_snapshots
-          echo "fujin/ から item_history / yama_data / reverse_data / seiban_progress / seiban_gantt / work_instructions / orphan_items / phase2_diff / stock_snapshots を削除 (公開停止)"
-
-      # ── 診断: auth_dist/ と fujin/ の内容を確認 ─────────────────
-      - name: Diagnose file placement
-        run: |
-          echo "=== auth_dist/ ==="
-          ls -la auth_dist/ | grep -v "^total" || echo "(空)"
-          echo ""
-          echo "=== fujin/ ==="
-          ls -la fujin/ | grep -v "^total" || echo "(空)"
-          echo ""
-          echo "=== stock_detective.html の場所確認 ==="
-          find . -name "stock_detective.html" 2>/dev/null || echo "見つからない"
-
-      # ── GitHub Pages へコミット＆プッシュ ────────────────────────
-      - name: Commit and push fujin/
-        run: |
-          git config user.email "m.hanaoka@hanaoka-corp.co.jp"
-          git config user.name "FUJIN Auto Build"
-          # リポジトリルートに .nojekyll を配置 (Jekyll無効化)
-          # fujin/ 内だけでは不十分。ルートに置かないと有効にならない
-          touch .nojekyll
-          git add -A fujin/ .nojekyll
-          if git diff --cached --quiet; then
-            echo "変更なし。push をスキップします。"
-          else
-            BUILD_DT=$(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M JST')
-            git commit -m "Auto build ${BUILD_DT}"
-            # 同じタイミングで別の変更が main に入ると push が拒否されるため、
-            # 最新を取り込んで（fujin/ はこのビルドの出力を優先）最大5回やり直す
-            for i in 1 2 3 4 5; do
-              if git push; then
-                echo "GitHub Pages へのプッシュ完了: ${BUILD_DT}"
-                break
-              fi
-              if [ "$i" = 5 ]; then echo "[ERROR] push を5回やり直しても失敗"; exit 1; fi
-              echo "[WARN] push が拒否されました。最新を取り込んで再試行します (${i}/5)"
-              sleep $((i * 5))
-              git fetch origin main
-              BUILD_SHA=$(git rev-parse HEAD)
-              if ! git rebase -X theirs origin/main; then
-                # 取り込みで解決できないときは、最新の main にこのビルドの fujin/ だけを載せ直す（他の変更は消さない）
-                git rebase --abort || true
-                git reset --hard origin/main
-                git checkout "$BUILD_SHA" -- fujin/ .nojekyll
-                git add -A fujin/ .nojekyll
-                git diff --cached --quiet || git commit -m "Auto build ${BUILD_DT}"
-              fi
-            done
           fi

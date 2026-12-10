@@ -18,7 +18,9 @@
    直す必要があるときは、作業を頼んだ人に確認してから。
    この2つは共通サインインを使っていないので、利用ログはそれぞれのサインインの後で始めている
    （FUJIN は `scripts/auth_wrapper.py` の showApp、Sales HUB は `startUsageLog`）。サインインの作りを変えるときは消さない。
-   `fujin/FUJIN.html` は毎日 `scripts/fujin_shell.template.html` と `scripts/auth_wrapper.py` から作り直されるので、直すならそちらも直す。
+   `fujin/` は画面の元ファイル（`scripts/fujin_shell.template.html`・`build_shell.py`・`auth_wrapper.py`・`build_enhanced_summary.py` の `html_tpl`・`static/`）から作る。
+   元ファイルを直したら、**同じ PR で `python scripts/check_fujin_sync.py --fix` を動かし、変わった `fujin/` のファイルもコミットする**。
+   日次ビルドは `fujin/` を作り直さない。忘れると PR のチェック「FUJIN 画面の作り直し漏れの確認」が失敗する（2026-12-11）。
 4. **見た目は共通ファイル `hanaoka_theme.css` の変数を使う。** 色を直接書かない。ロゴは紺の角丸＋白い線（`favicon_*.svg`）。
 5. **アプリはリポジトリのルートに置く**（フォルダに入れるとサインインの戻り先 `auth.html` が見つからない）。
 6. **JS・CSS を直したら、読み込んでいる画面の `?v=` を上げる**（ブラウザに古いファイルが残らないように）。
