@@ -1386,7 +1386,7 @@ async function loadPeriod(){
   BOOKITEMS = items.filter(i=>String(i.fields.Title||'').startsWith('BOOK|'));
   // 帳簿（BOOK|）・特採単価（TOKU|）・管理外の明細（GAI|）・ファイルのリンク（CONF|）は期間ではないので除く（2026-12-08）
   // 第二工場（DAI2|）と確定版（FINAL|）も読む。前は DAI2 が抜けていて、保存した第二工場を読めていなかった（2026-12-10 修正）
-  PERDATA = items.filter(i=>/^(TOKU|GAI|CONF|MEMO|DAI2|FINAL)\|/.test(String(i.fields.Title||'')));
+  PERDATA = items.filter(i=>/^(TOKU|GAI|CONF|MEMO|DAI2|FINAL|GCLS)\|/.test(String(i.fields.Title||'')));
   const open = items.filter(i=>!String(i.fields.Title||'').includes('|')).map(i=>({itemId:i.id, id:i.fields.Title, status:i.fields.Status, start:i.fields.StartAt, end:i.fields.EndAt, note:i.fields.Note||'', kind:/^【月次】/.test(i.fields.Note||'')?'月次':'本棚卸'}))
                     .sort((a,b)=>String(b.id).localeCompare(String(a.id)));
   PERIODS = open;
@@ -2032,17 +2032,18 @@ function aggregate(){
 const VAL={ex:null, exName:'', labor:{}, laborName:{}, tokuEdit:null, open:'flag', q:'', loading:false, loadErr:'', autoTried:false};
 const FACTORIES=['第一','第二','第三','その他（デモ機・B品）','その他（本社・支店）','判定できず'];
 const VAL_LO=0.5, VAL_HI=2;   // FUJIN単価がExcel単価の半分以下・2倍以上なら特採の候補（2026-12-08 室長確定）
-function dataSet(prefix){
-  if(!PERIOD) return null;
-  const mine=PERDATA.map(i=>{ const t=String(i.fields.Title||'').split('|'); return {p:t[0], per:t[1], ts:t[2], n:+t[3], data:i.fields.Data||'', note:i.fields.Note||''}; }).filter(x=>x.p===prefix && x.per===PERIOD.id);
+function dataSet(prefix, perId){
+  const pid=perId||(PERIOD&&PERIOD.id); if(!pid) return null;
+  const mine=PERDATA.map(i=>{ const t=String(i.fields.Title||'').split('|'); return {p:t[0], per:t[1], ts:t[2], n:+t[3], data:i.fields.Data||'', note:i.fields.Note||''}; }).filter(x=>x.p===prefix && x.per===pid);
   if(!mine.length) return null;
   const ts=mine.map(x=>x.ts).sort().pop(), parts=mine.filter(x=>x.ts===ts).sort((a,b)=>a.n-b.n);
   try{ return {ts, note:parts[0].note, data:JSON.parse(parts.map(x=>x.data).join('')), versions:[...new Set(mine.map(x=>x.ts))].length}; }catch(e){ return {ts, note:parts[0].note, data:null, err:'保存したデータを読めません（'+e.message+'）', versions:0}; }
 }
-async function saveDataSet(prefix, obj, note){
+async function saveDataSet(prefix, obj, note, perId){
+  const pid=perId||PERIOD.id;
   const s=JSON.stringify(obj), chunks=[]; for(let i=0;i<s.length;i+=80000) chunks.push(s.slice(i,i+80000)); if(!chunks.length) chunks.push('');
   const ts=new Date().toISOString().replace(/[-:.TZ]/g,'').slice(0,14);
-  for(let i=0;i<chunks.length;i++){ const r=await gfetch(`/sites/${TANA.site}/lists/${TANA.periodList}/items`,{method:'POST',body:JSON.stringify({fields:{Title:`${prefix}|${PERIOD.id}|${ts}|${i}`, Status:'準備中', Note:String(note||'').slice(0,250), Data:chunks[i]}})}); if(r.status!==201) throw new Error('保存できません（HTTP '+r.status+'）'); }
+  for(let i=0;i<chunks.length;i++){ const r=await gfetch(`/sites/${TANA.site}/lists/${TANA.periodList}/items`,{method:'POST',body:JSON.stringify({fields:{Title:`${prefix}|${pid}|${ts}|${i}`, Status:'準備中', Note:String(note||'').slice(0,250), Data:chunks[i]}})}); if(r.status!==201) throw new Error('保存できません（HTTP '+r.status+'）'); }
   await loadPeriod();
 }
 // 保存の時刻（ts）は世界標準時（toISOString）で持っているので、日本時間に直して表示する（2026-12-10 修正：前は9時間ずれて表示）
@@ -2336,11 +2337,27 @@ function repChuMap(){ const M=new Map(); for(const x of (VAL.ex||[])){ if(x.kind
 const REP_WORDS=[[/ﾀﾞﾝﾃﾞｨﾘﾌﾄ|ダンディリフト|低床ﾘﾌﾄ|低床リフト|ｽﾃﾝﾘﾌﾄ/,'ダンディリフト'],[/ﾚﾍﾞﾗｰ|レベラー|ﾊﾟﾚｯﾄ/,'レベラー'],[/ﾃｰﾌﾞﾙﾘﾌﾄ|テーブルリフト/,'テーブルリフト'],[/ｵｰﾄﾘﾌﾄ|オートリフト|電動ﾘﾌﾄ|電動リフト|ｵｰﾄｽｰﾊﾟｰ|ｼﾞｪﾆｰ/,'オートリフト'],[/ﾌﾟﾗｽﾁｯｸ|ﾌﾟﾗﾀﾞﾝﾃﾞｨ/,'ﾌﾟﾗﾀﾞﾝﾃﾞｨ'],[/ﾎﾟｰﾀｰ/,'ﾀﾞﾝﾃﾞｨﾎﾟｰﾀｰ'],[/ﾀﾞﾝﾃﾞｨ|ダンディ/,'ダンディ'],[/福祉|ZHW|FLW/,'福祉'],[/AGV|ｵｰﾄﾊﾟｲﾛｯﾄ|DAP-t|無人車/,'DANDY AUTO PILOT'],[/空港|PC-|ﾊﾞｹﾞｰｼﾞ/,'空港用カート'],[/電動車|RIDE/,'電動車'],[/ﾓﾃﾞｱ|モデア/,'モデア'],[/ﾌﾗｯﾄｶｰﾄ|FCART/,'ﾌﾗｯﾄｶｰﾄ']];
 // 名前に「オートパイロット」「DAP-t」などがある管理外は、中分類やほかの言葉（ﾀﾞﾝﾃﾞｨ）より先に DANDY AUTO PILOT にする（2026-12-10 室長指摘：ダンディに入っていた）
 const REP_STRONG=[[/AGV|ｵｰﾄﾊﾟｲﾛｯﾄ|オートパイロット|DAP-t|無人車/,'DANDY AUTO PILOT']];
-function repGaiClass(g, chuMap){ { const t0=String([g.nm,g.cls,g.chu,g.dai].join(' ')).normalize('NFKC'), t1=[g.nm,g.cls,g.chu,g.dai].join(' '); for(const [re,d] of REP_STRONG) if(re.test(t1)||re.test(t0)) return {d, c:'（管理外）'+(g.chu||g.dai||''), s:'（管理外）'+(g.chu||''), how:'管理外：名前の言葉から（優先）'}; }
+function repGaiClass(g, chuMap){ { const lk=gclsMap()[gclsKey(g.nm)]; if(lk&&lk.code){ const c=repClassify(lk.code); return {...c, how:`管理外：紐づけた品目 ${lk.code} の分類`}; } }
+  { const t0=String([g.nm,g.cls,g.chu,g.dai].join(' ')).normalize('NFKC'), t1=[g.nm,g.cls,g.chu,g.dai].join(' '); for(const [re,d] of REP_STRONG) if(re.test(t1)||re.test(t0)) return {d, c:'（管理外）'+(g.chu||g.dai||''), s:'（管理外）'+(g.chu||''), how:'管理外：名前の言葉から（優先）'}; }
   const t=(chuMap||new Map()).get((g.f||'')+'|'+(g.chu||''));
   if(t) return {d:t.d, c:t.c||'（中分類なし）', s:'（管理外）'+(g.chu||''), how:'管理外：同じ中分類のFUJIN品目から'};
   const txt=[g.chu,g.dai,g.nm,g.cls].join(' '); for(const [re,d] of REP_WORDS) if(re.test(txt)) return {d, c:'（管理外）'+(g.chu||g.dai||''), s:'（管理外）'+(g.chu||''), how:'管理外：名前の言葉から'};
   return {d:'（分類できない管理外）', c:'（管理外）'+(g.chu||g.dai||'分類なし'), s:'（管理外）'+(g.chu||''), how:'管理外：決まらない'}; }
+// 並び順：品目マスタの大分類・中分類・小分類のコード順（2026-12-10 室長依頼）。共通部品・補修部品などは最後
+function repOrdMaps(){ if(REPC&&REPC.ord) return REPC.ord; const o={d:{},c:{},s:{}};
+  if(ITEM_MASTER) for(const m of ITEM_MASTER.values()){ const d=m['大分類名'], c=m['中分類名'], sn=m['小分類名'];
+    if(d&&m['大分類ｺｰﾄﾞ']&&!(d in o.d)) o.d[d]=m['大分類ｺｰﾄﾞ']; if(d&&c&&m['中分類ｺｰﾄﾞ']&&!((d+'|'+c) in o.c)) o.c[d+'|'+c]=m['中分類ｺｰﾄﾞ']; if(d&&c&&sn&&m['小分類ｺｰﾄﾞ']&&!((d+'|'+c+'|'+sn) in o.s)) o.s[d+'|'+c+'|'+sn]=m['小分類ｺｰﾄﾞ']; }
+  if(REPC) REPC.ord=o; return o; }
+function repGroupCmp(ord){ const z='~~~~~~'; const p=k=>k.split(' ／ ');
+  const kd=d=>ord.d[d]!=null?String(ord.d[d]).padStart(8,'0'):(/^（|補修・販売部品|共通部品/.test(d)?'~'+({'補修・販売部品':1,'共通部品':2,'（構成に無い）':3,'（分類できない管理外）':4}[d]||5):z);
+  const kc=(d,c)=>c==null?'':(ord.c[d+'|'+c]!=null?String(ord.c[d+'|'+c]).padStart(8,'0'):z+c);
+  const ks=(d,c,sn)=>sn==null?'':(ord.s[d+'|'+c+'|'+sn]!=null?String(ord.s[d+'|'+c+'|'+sn]).padStart(8,'0'):z+sn);
+  const key=k=>{ const [d,c,sn]=p(k); return [kd(d),d,kc(d,c),c||'',ks(d,c,sn),sn||''].join('\u0001'); };
+  return (a,b)=>{ const x=key(a.k), y=key(b.k); return x<y?-1:x>y?1:0; }; }
+const repItemCmp=(a,b)=>(a.code?0:1)-(b.code?0:1)||String(a.code||'').localeCompare(String(b.code||''),'ja',{numeric:true})||String(a.name||'').localeCompare(String(b.name||''),'ja');
+// 管理外の分類の紐づけ（2026-12-10 室長依頼）：管理外の品目名に「同じ製品群のFUJIN品目コード」を紐づけ、その品目の分類を使う。期間に関係なく使う（GCLS|ALL|…）
+const gclsKey=nm=>String(nm||'').normalize('NFKC').replace(/\s+/g,' ').trim();
+function gclsMap(){ if(VAL.gclsEdit) return VAL.gclsEdit; const d=dataSet('GCLS','ALL'); return (d&&d.data)||{}; }
 // 在庫報告の行（第一・第三のFUJIN管理＋管理外を製品群に分けたもの）。確定版にも同じものを残す（2026-12-10）
 function repItemsOf(R){
   const items=[];
@@ -2361,7 +2378,7 @@ function renderRep(B){
   const use=items.filter(o=>facSel==='第一＋第三'||o.f===facSel);
   const keyOf=o=>lv==='d'?o.cl.d:lv==='c'?o.cl.d+' ／ '+o.cl.c:o.cl.d+' ／ '+o.cl.c+' ／ '+o.cl.s;
   const G=new Map(); for(const o of use){ const k=keyOf(o); let g=G.get(k); if(!g){ g={k, st:{}, amt:0, lab:0, n:0, gai:0}; G.set(k,g); } g.st[o.st]=(g.st[o.st]||0)+o.amt; g.amt+=o.amt; g.lab+=o.lab; g.n++; if(o.src==='管理外') g.gai+=o.amt; }
-  const rows=[...G.values()].sort((a,b)=>b.amt-a.amt);
+  const rows=[...G.values()].sort(repGroupCmp(repOrdMaps()));
   const tot={st:{}, amt:0, lab:0, gai:0}; for(const g of rows){ for(const s of REP_STATES) tot.st[s]=(tot.st[s]||0)+(g.st[s]||0); tot.amt+=g.amt; tot.lab+=g.lab; tot.gai+=g.gai; }
   // 各工場在庫詳細（在庫の部分）
   const facs=['第一','第二','第三','その他（デモ機・B品）','その他（本社・支店）','判定できず'].filter(f=>R.S[f]&&(R.S[f].fa+R.S[f].ga+R.S[f].fl+R.S[f].gl));
@@ -2398,7 +2415,7 @@ function renderRep(B){
   <div style="overflow:auto;max-height:65vh"><table><tr><th>製品群</th>${REP_STATES.map(s=>`<th>${s}</th>`).join('')}<th>工数なし 計</th><th>うち管理外</th><th>工数</th><th>品目数</th></tr>
    <tr class="rp-tot"><td>合計（${esc(facSel)}）</td>${REP_STATES.map(s=>`<td class="n">${y(tot.st[s]||0)}</td>`).join('')}<td class="n">${y(tot.amt)}</td><td class="n">${y(tot.gai)}</td><td class="n">${y(tot.lab)}</td><td class="n">${use.length}</td></tr>
    ${rows.map(g=>{ const on=open===g.k; let h=`<tr class="rp-g${on?' on':''}" data-k="${esc(g.k)}"><td>${on?'▾':'▸'} ${esc(g.k)}</td>${REP_STATES.map(s=>`<td class="n">${g.st[s]?y(g.st[s]):''}</td>`).join('')}<td class="n"><b>${y(g.amt)}</b></td><td class="n" style="color:#64748b">${g.gai?y(g.gai):''}</td><td class="n">${y(g.lab)}</td><td class="n">${g.n}</td></tr>`;
-     if(on){ const its=use.filter(o=>keyOf(o)===g.k).sort((a,b)=>b.amt-a.amt); h+=`<tr class="rp-d"><td colspan="${REP_STATES.length+5}"><div style="max-height:45vh;overflow:auto"><table><tr><th>品目</th><th>工場</th><th>状態</th><th>区分</th><th>数量</th><th>工数なし</th><th>工数</th><th>分類の決め方</th></tr>${its.slice(0,500).map(o=>`<tr><td>${o.code?`<span class="rp-link" data-va="${esc(o.code)}">${esc(o.code)}</span> `:''}${esc(o.name)}</td><td>${esc(o.f)}</td><td>${esc(o.st)}</td><td>${esc(o.src)}</td><td class="n">${y(o.qty)}</td><td class="n">${y(o.amt)}</td><td class="n">${y(o.lab)}</td><td>${esc(o.cl.how||'')}${o.cl.used&&o.cl.used.length?'（'+esc(o.cl.used.join('＋'))+'）':''}</td></tr>`).join('')}${its.length>500?`<tr><td colspan="8">ほか ${its.length-500}品目（全部はCSVで）</td></tr>`:''}</table></div></td></tr>`; }
+     if(on){ const its=use.filter(o=>keyOf(o)===g.k).sort(repItemCmp); h+=`<tr class="rp-d"><td colspan="${REP_STATES.length+5}"><div style="max-height:45vh;overflow:auto"><table><tr><th>品目</th><th>工場</th><th>状態</th><th>区分</th><th>数量</th><th>工数なし</th><th>工数</th><th>分類の決め方</th></tr>${its.slice(0,500).map(o=>`<tr><td>${o.code?`<span class="rp-link" data-va="${esc(o.code)}">${esc(o.code)}</span> `:''}${esc(o.name)}</td><td>${esc(o.f)}</td><td>${esc(o.st)}</td><td>${esc(o.src)}</td><td class="n">${y(o.qty)}</td><td class="n">${y(o.amt)}</td><td class="n">${y(o.lab)}</td><td>${esc(o.cl.how||'')}${o.cl.used&&o.cl.used.length?'（'+esc(o.cl.used.join('＋'))+'）':''}${o.src==='管理外'?` <button class="s rp-gl" data-nm="${esc(o.name)}" style="font-size:11px;padding:1px 8px">品目を紐づける</button>`:''}</td></tr>`).join('')}${its.length>500?`<tr><td colspan="8">ほか ${its.length-500}品目（全部はCSVで）</td></tr>`:''}</table></div></td></tr>`; }
      return h; }).join('')}</table></div>
   <h3>共通部品（基準倉庫の工場に入れている部品）</h3>
   <div style="overflow:auto;max-height:40vh"><table><tr><th>品目</th><th>入れている工場</th><th>基準倉庫</th><th>使われている製品群</th><th>数量</th><th>工数なし</th></tr>
@@ -2406,6 +2423,12 @@ function renderRep(B){
   ${R.dai2&&R.dai2.length?`<h3>第二工場（工場のExcelの分類）</h3><div style="overflow:auto"><table><tr><th>種類</th><th>工数なし</th><th>工数</th><th>合計</th><th>行数</th></tr>${(()=>{ const M=new Map(), t={a:0,l:0,n:0}; for(const g of R.dai2){ const k=g.cls||'（分類なし）'; const x=M.get(k)||{a:0,l:0,n:0}; x.a+=g.amt; x.l+=g.labAmt; x.n++; M.set(k,x); t.a+=g.amt; t.l+=g.labAmt; t.n++; } return `<tr class="rp-tot"><td>合計</td><td class="n">${y(t.a)}</td><td class="n">${y(t.l)}</td><td class="n">${y(t.a+t.l)}</td><td class="n">${t.n}</td></tr>`+[...M.entries()].sort((a,b)=>b[1].a-a[1].a).map(([k,x])=>`<tr><td>${esc(k)}</td><td class="n">${y(x.a)}</td><td class="n">${y(x.l)}</td><td class="n">${y(x.a+x.l)}</td><td class="n">${x.n}</td></tr>`).join(''); })()}</table></div>`:''}</div>`;
   B.querySelectorAll('tr.rp-g').forEach(tr=>tr.onclick=()=>{ const k=tr.dataset.k; VAL.repOpen=(VAL.repOpen===k?'':k); renderAdmin(); });
   B.querySelectorAll('[data-va]').forEach(el=>el.onclick=ev=>{ ev.stopPropagation(); openVa(el.dataset.va); });
+  B.querySelectorAll('.rp-gl').forEach(b=>b.onclick=async ev=>{ ev.stopPropagation(); const nm=b.dataset.nm, k=gclsKey(nm), cur=gclsMap()[k];
+    const v=prompt(`管理外「${nm}」と同じ製品群の FUJIN 品目コードを入れてください（その品目の大分類・中分類・小分類を使います。例：同じ機種の完成品のコード）。\n空にすると紐づけを外します。${cur&&cur.code?'\n今の紐づけ：'+cur.code:''}`, cur&&cur.code||''); if(v==null) return;
+    const code=v.trim(); const m=Object.assign({}, gclsMap());
+    if(code){ if(!ITEM_MASTER.get(code)) return toast('品目マスタに無いコードです：'+code, true); const c=repClassify(code); if(!confirm(`「${nm}」を ${code}（${(ITEM_MASTER.get(code)||{})['品目']||''}）に紐づけます。\n製品群：${c.d} ／ ${c.c} ／ ${c.s}\nよろしいですか？`)) return; m[k]={code, at:new Date().toISOString(), by:(me()||{}).name||''}; }
+    else delete m[k];
+    try{ await saveDataSet('GCLS', m, '管理外の分類の紐づけ', 'ALL'); VAL.gclsEdit=null; REPC=null; toast('保存しました（全部の期間で使います。確定版には「確定版を保存」をもう一度押すと入ります）'); }catch(err){ toast(err.message,true); } renderAdmin(); });
   B.querySelectorAll('input[name=rLv]').forEach(r=>r.onchange=()=>{ VAL.repLv=r.value; renderAdmin(); });
   $('rFac').onchange=()=>{ VAL.repFac=$('rFac').value; renderAdmin(); };
   $('rCsv').onclick=()=>{ const q=v=>{ const s=String(v==null?'':v); return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; };
@@ -2547,7 +2570,7 @@ function renderVal(B){
   // 確定版（FINAL|）：押した時点の工場別の合計と全部の明細をそのまま保存する。後からExcel・標準原価・特採が変わっても確定版は変わらない（2026-12-10 室長依頼）
   $('vFinSave').onclick=async()=>{ const so=sumOut(), tot=so.t.fa+so.t.fl+so.t.ga+so.t.gl;
     if(!confirm(`いまの数字を ${PERIOD.id} の確定版として保存します。\nTOTAL：${yen0(tot)}円（工数なし ${yen0(so.t.fa+so.t.ga)}円／工数 ${yen0(so.t.fl+so.t.gl)}円）\n明細も全部残します。前の確定版は消さずに残ります。`)) return;
-    let repSnap=null; try{ if(ITEM_MASTER) repSnap={items:repItemsOf(R).map(o=>[o.f,o.code,o.name,o.st,o.cl.d,o.cl.c,o.cl.s,o.cl.how||'',(o.cl.used||[]).join('＋'),r2(o.qty),Math.round(o.amt),Math.round(o.lab),o.src]), dai2:(R.dai2||[]).map(g=>[g.dai||g.cls||'',g.chu||'',g.nm,r2(g.q),Math.round(g.amt||0),Math.round(g.labAmt||0)]), fac:Object.entries(R.S).filter(([f,x])=>x.fa||x.fl||x.ga||x.gl).map(([f,x])=>[f,Math.round(x.fa+x.ga),Math.round(x.fl+x.gl)]), kojo:(confLinks().kojo||{})}; }catch(_){ repSnap=null; }
+    let repSnap=null; try{ if(ITEM_MASTER) repSnap={ord:repOrdMaps(), items:repItemsOf(R).map(o=>[o.f,o.code,o.name,o.st,o.cl.d,o.cl.c,o.cl.s,o.cl.how||'',(o.cl.used||[]).join('＋'),r2(o.qty),Math.round(o.amt),Math.round(o.lab),o.src]), dai2:(R.dai2||[]).map(g=>[g.dai||g.cls||'',g.chu||'',g.nm,r2(g.q),Math.round(g.amt||0),Math.round(g.labAmt||0)]), fac:Object.entries(R.S).filter(([f,x])=>x.fa||x.fl||x.ga||x.gl).map(([f,x])=>[f,Math.round(x.fa+x.ga),Math.round(x.fl+x.gl)]), kojo:(confLinks().kojo||{})}; }catch(_){ repSnap=null; }
     try{ await saveDataSet('FINAL',{total:tot, sum:so.out, det:detOut(), rep:repSnap, cost:costLabel(), src:{ex:VAL.exName||'', labor:VAL.laborName||{}, dai2:VAL.dai2Name||''}, links:confLinks(), by:(me()||{}).name||'', at:new Date().toISOString()}, `確定版 TOTAL ${Math.round(tot)}`); toast('確定版を保存しました'); }catch(err){ toast(err.message,true); } renderAdmin(); };
   const finCsv=(kind)=>{ const fd=dataSet('FINAL'); if(!fd||!fd.data) return; const head=[['棚卸期間',PERIOD.id],['確定版の保存',fmtTs(fd.ts)+' '+(fd.data.by||'')],['単価',fd.data.cost||''],[]];
     const out=kind==='sum'?head.concat(fd.data.sum||[]):(fd.data.det||[]); download(`棚卸金額_確定版_${kind==='sum'?'工場別':'明細'}_${PERIOD.id}_${fmtTs(fd.ts).slice(0,10).replace(/\//g,'')}.csv`,'﻿'+out.map(r=>r.map(q2).join(',')).join('\r\n'),'text/csv'); };
@@ -2618,7 +2641,7 @@ function renderTanaView(){ const B=$('tvBody'), y=v=>yen0(v), D=TV.data;
   const items=(rp&&rp.items||[]).map(a=>({f:a[0],code:a[1],name:a[2],st:a[3],d:a[4],c:a[5],s:a[6],how:a[7],used:a[8],qty:a[9],amt:a[10],lab:a[11],src:a[12]}));
   const use=items.filter(o=>TV.fac==='第一＋第三'||o.f===TV.fac), keyOf=o=>TV.lv==='d'?o.d:TV.lv==='c'?o.d+' ／ '+o.c:o.d+' ／ '+o.c+' ／ '+o.s;
   const G=new Map(); for(const o of use){ const k=keyOf(o); let g=G.get(k); if(!g){ g={k,st:{},amt:0,lab:0,n:0,gai:0}; G.set(k,g); } g.st[o.st]=(g.st[o.st]||0)+o.amt; g.amt+=o.amt; g.lab+=o.lab; g.n++; if(o.src==='管理外') g.gai+=o.amt; }
-  const rows=[...G.values()].sort((a,b)=>b.amt-a.amt); const tot={st:{},amt:0,lab:0,gai:0}; for(const g of rows){ for(const s of REP_STATES) tot.st[s]=(tot.st[s]||0)+(g.st[s]||0); tot.amt+=g.amt; tot.lab+=g.lab; tot.gai+=g.gai; }
+  const rows=[...G.values()].sort(rp.ord?repGroupCmp(rp.ord):((a,b)=>b.amt-a.amt)); const tot={st:{},amt:0,lab:0,gai:0}; for(const g of rows){ for(const s of REP_STATES) tot.st[s]=(tot.st[s]||0)+(g.st[s]||0); tot.amt+=g.amt; tot.lab+=g.lab; tot.gai+=g.gai; }
   const flag=(lines)=>`<button class="s tv-flag" data-flag="${esc(JSON.stringify(lines))}" title="間違いを知らせる">指摘</button>`;
   const facRows=fac.map(x=>{ const k=kj[x[0]]||{}; const has=k.d!=null; return `<tr><td><b>${esc(x[0])}</b></td><td class="n">${y(x[1])}</td><td class="n">${y(x[2])}</td><td class="n"><b>${y(x[1]+x[2])}</b></td>${has?`<td class="n">${y((k.d||0)+(k.l||0))}</td><td class="n">${y(x[1]+x[2]-(k.d||0)-(k.l||0))}</td>`:`<td style="text-align:center;color:#64748b">表に無い</td><td class="n">${y(x[1]+x[2])}</td>`}<td>${flag(['対象：工場別の金額　'+x[0],'工数なし '+y(x[1])+'円／工数 '+y(x[2])+'円'])}</td></tr>`; }).join('')
     +((kj['購買']||{}).d!=null?`<tr><td><b>購買</b></td><td colspan="3" style="text-align:center;color:#64748b">アプリには「購買」の行が無い</td><td class="n">${y((kj['購買'].d||0)+(kj['購買'].l||0))}</td><td class="n">${y(-((kj['購買'].d||0)+(kj['購買'].l||0)))}</td><td></td></tr>`:'');
@@ -2644,7 +2667,7 @@ function renderTanaView(){ const B=$('tvBody'), y=v=>yen0(v), D=TV.data;
   <div style="overflow:auto;max-height:60vh"><table><tr><th>製品群</th>${REP_STATES.map(s=>`<th>${s}</th>`).join('')}<th>工数なし 計</th><th>うち管理外</th><th>工数</th><th>品目数</th><th></th></tr>
    <tr class="rp-tot"><td>合計（${esc(TV.fac)}）</td>${REP_STATES.map(s=>`<td class="n">${y(tot.st[s]||0)}</td>`).join('')}<td class="n">${y(tot.amt)}</td><td class="n">${y(tot.gai)}</td><td class="n">${y(tot.lab)}</td><td class="n">${use.length}</td><td></td></tr>
    ${rows.map(g=>{ const on=TV.open===g.k; let h=`<tr class="rp-g${on?' on':''}" data-k="${esc(g.k)}"><td>${on?'▾':'▸'} ${esc(g.k)}</td>${REP_STATES.map(s=>`<td class="n">${g.st[s]?y(g.st[s]):''}</td>`).join('')}<td class="n"><b>${y(g.amt)}</b></td><td class="n" style="color:#64748b">${g.gai?y(g.gai):''}</td><td class="n">${y(g.lab)}</td><td class="n">${g.n}</td><td>${flag(['対象：製品群　'+g.k+'（'+TV.fac+'）','工数なし '+y(g.amt)+'円／工数 '+y(g.lab)+'円・'+g.n+'品目'])}</td></tr>`;
-     if(on){ const its=use.filter(o=>keyOf(o)===g.k).sort((a,b)=>b.amt-a.amt); h+=`<tr class="rp-d"><td colspan="${REP_STATES.length+6}"><div style="max-height:45vh;overflow:auto"><table><tr><th>品目</th><th>工場</th><th>状態</th><th>区分</th><th>数量</th><th>工数なし</th><th>工数</th><th>分類の決め方</th><th></th></tr>${its.slice(0,500).map(o=>`<tr><td>${o.code?esc(o.code)+' ':''}${esc(o.name)}</td><td>${esc(o.f)}</td><td>${esc(o.st)}</td><td>${esc(o.src)}</td><td class="n">${y(o.qty)}</td><td class="n">${y(o.amt)}</td><td class="n">${y(o.lab)}</td><td>${esc(o.how)}${o.used?'（'+esc(o.used)+'）':''}</td><td>${flag(['対象：品目　'+(o.code?o.code+' ':'')+o.name+'（'+o.f+'・'+o.src+'）','製品群：'+g.k+'／状態：'+o.st,'数量 '+y(o.qty)+'・工数なし '+y(o.amt)+'円・工数 '+y(o.lab)+'円'])}</td></tr>`).join('')}${its.length>500?`<tr><td colspan="9">ほか ${its.length-500}品目</td></tr>`:''}</table></div></td></tr>`; }
+     if(on){ const its=use.filter(o=>keyOf(o)===g.k).sort(repItemCmp); h+=`<tr class="rp-d"><td colspan="${REP_STATES.length+6}"><div style="max-height:45vh;overflow:auto"><table><tr><th>品目</th><th>工場</th><th>状態</th><th>区分</th><th>数量</th><th>工数なし</th><th>工数</th><th>分類の決め方</th><th></th></tr>${its.slice(0,500).map(o=>`<tr><td>${o.code?esc(o.code)+' ':''}${esc(o.name)}</td><td>${esc(o.f)}</td><td>${esc(o.st)}</td><td>${esc(o.src)}</td><td class="n">${y(o.qty)}</td><td class="n">${y(o.amt)}</td><td class="n">${y(o.lab)}</td><td>${esc(o.how)}${o.used?'（'+esc(o.used)+'）':''}</td><td>${flag(['対象：品目　'+(o.code?o.code+' ':'')+o.name+'（'+o.f+'・'+o.src+'）','製品群：'+g.k+'／状態：'+o.st,'数量 '+y(o.qty)+'・工数なし '+y(o.amt)+'円・工数 '+y(o.lab)+'円'])}</td></tr>`).join('')}${its.length>500?`<tr><td colspan="9">ほか ${its.length-500}品目</td></tr>`:''}</table></div></td></tr>`; }
      return h; }).join('')}</table></div>`:''}
   ${D2.size?`<h3>第二工場（工場のExcelの分類）</h3><div style="overflow:auto"><table><tr><th>種類</th><th>工数なし</th><th>工数</th><th>合計</th><th>行数</th><th></th></tr>${[...D2.entries()].sort((a,b)=>b[1].a-a[1].a).map(([k,x])=>`<tr><td>${esc(k)}</td><td class="n">${y(x.a)}</td><td class="n">${y(x.l)}</td><td class="n">${y(x.a+x.l)}</td><td class="n">${x.n}</td><td>${flag(['対象：第二工場　'+k,'工数なし '+y(x.a)+'円／工数 '+y(x.l)+'円'])}</td></tr>`).join('')}</table></div>`:''}
   </div>`;
