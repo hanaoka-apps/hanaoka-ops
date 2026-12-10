@@ -341,7 +341,9 @@ const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmt = v => v == null ? '—' : Math.round(v).toLocaleString('ja-JP');
-const md = d => d ? `${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）` : '—';
+/* 日付（月/日（曜））。今日から2か月より前・10か月より先の日は、年も出す（年の入れ間違いに気づけるように。2026/12/10 花岡専務：受注28323 の納期が 2026/1/12 になっていた） */
+const farDay = d => { const t = (S && S.today ? S.today : new Date()).getTime(), x = d.getTime(); return x < t - 60 * 864e5 || x > t + 300 * 864e5; };
+const md = d => d ? `${farDay(d) ? d.getFullYear() + '/' : ''}${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）` : '—';
 const mdS = d => d ? `${d.getMonth() + 1}/${d.getDate()}` : '';
 
 let pca = null, account = null;
@@ -751,9 +753,11 @@ function sortList(list, cols) {
 function sortHead(cols) {
   return cols.map(c => `<th class="sortable${c[3] === 'n' ? ' n' : ''}" data-sk="${c[0]}">${c[1]}${S.sort.key === c[0] ? (S.sort.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('');
 }
+/* 納期（なければ出荷予定日）が受注入力日より前＝入れ間違いの見込み */
+function badDue(o) { const j = jdOf(o), od = j.od || o.od, du = j.due || o.due || o.ship; return !!(od && du && day0(du) < day0(od)); }
 function orderTable(p) {
   const rows = sortList(p.orders, OCOLS).map(o => { const j = jdOf(o), late = o.ship && o.ship < day0(S.today); return `<tr><td>${esc(o.no)}</td><td>${md(j.od)}</td><td>${esc(o.cust)}</td><td>${esc(o.model)}</td>
-      <td class="n">${fmt(o.qty)}</td><td class="n">${fmt(o.per)}</td><td class="n">${fmt(o.need != null ? o.need : o.qty * o.per)}</td><td>${md(j.due)}</td><td${late ? ' class="act"' : ''}>${md(o.ship)}${late ? '（期限切れ）' : ''}</td><td>${esc([o.note || '', o.use ? `フレームは ${md(o.use)} から使う（2つ前の完成）` : ''].filter(Boolean).join('　'))}</td></tr>`; }).join('');
+      <td class="n">${fmt(o.qty)}</td><td class="n">${fmt(o.per)}</td><td class="n">${fmt(o.need != null ? o.need : o.qty * o.per)}</td><td>${md(j.due)}</td><td${late ? ' class="act"' : ''}>${md(o.ship)}${late ? '（期限切れ）' : ''}</td><td>${badDue(o) ? '<b class="neg">納期が受注入力日より前（年の入れ間違い？SMILE で確認）</b>　' : ''}${esc([o.note || '', o.use ? `フレームは ${md(o.use)} から使う（2つ前の完成）` : ''].filter(Boolean).join('　'))}</td></tr>`; }).join('');
   const st = S.jdState ? `<div class="sub">受注入力日・納期：SMILE の受注明細を${esc(S.jdState)}</div>` : '';
   return `${st}<div class="scroll"><table><thead><tr>${sortHead(OCOLS)}</tr></thead><tbody>${rows || '<tr><td colspan="10" class="sub">注残はありません</td></tr>'}</tbody></table></div>`;
 }
@@ -1399,7 +1403,7 @@ function salesCheckHtml(frames) {
   const items = [];
   info.forEach(i => {
     if (i.x.short && i.x.first.date) items.push({ k: '1' + iso(i.x.first.date), h: `<span class="tag ng clk" data-od="${esc(i.fn)}|${iso(i.x.first.date)}" title="${md(i.x.first.date)}の見込み在庫が ${fmt(i.x.first.stock)}＝この日の出荷予定のうち ${fmt(-i.x.first.stock)}枚 が出せない。クリックでこの日の注残"><b>${esc(i.fn)}</b> 🚚✕ ${mdS(i.x.first.date)} <b>${fmt(-i.x.first.stock)}枚NG</b></span>` });
-    if (i.late.length) items.push({ k: '0', h: `<span class="tag wn clk" data-late="${esc(i.fn)}" title="出荷予定日を過ぎた注残。クリックで明細"><b>${esc(i.fn)}</b> ⏰ 期限切れ ${i.late.length}件</span>` });
+    if (i.late.length) items.push({ k: '0', h: `<span class="tag wn clk" data-late="${esc(i.fn)}" title="出荷予定日を過ぎた注残。クリックで明細"><b>${esc(i.fn)}</b> ⏰ 期限切れ ${i.late.length}件${i.late.some(o => o && o.model && badDue(o)) ? `（うち ${i.late.filter(o => o && o.model && badDue(o)).length}件は納期の年の入れ間違い？）` : ''}</span>` });
   });
   const tags = items.map((x, n) => Object.assign(x, { n })).sort((a, b) => a.k < b.k ? -1 : a.k > b.k ? 1 : a.n - b.n).map(x => x.h);
   if (!tags.length) return `<div class="chk sal ok"><span class="chk-h">注残が出荷できません</span><span class="tag okt">✓ なし</span></div>`;
