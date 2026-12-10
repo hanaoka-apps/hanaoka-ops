@@ -844,7 +844,8 @@
       /* 案件マスタから来た案件は、その行の希望納期だけを使う（空なら空。同じ機種のほかの行の納期を借りない） */
       items.forEach(function (it) { it.hope = it.a.hope || ('hopeTxt' in it.a ? null : (hope ? hope({ co: it.a.co, model: it.a.model, spec: it.a.spec, no: it.a.no }) : null)); });
       /* 順番は案件 No（なければ案件マスタの上から）。案件マスタは受けた順に並んでいる前提（納期は書き方がまちまちなので使わない） */
-      if (items.length > 1) items.sort(function (x, y) { var nx = +x.a.no || Infinity, ny = +y.a.no || Infinity; return (nx - ny) || (x.idx - y.idx); });
+      /* 前の受注（案件マスタにない、終わった受注）は先に作ったので先頭 */
+      if (items.length > 1) items.sort(function (x, y) { var nx = +x.a.no || Infinity, ny = +y.a.no || Infinity; return ((x.a.prev ? 0 : 1) - (y.a.prev ? 0 : 1)) || (nx - ny) || (x.idx - y.idx); });
       var sumv = function (a) { var s = 0; for (var q = 0; q < a.length; q++) s += a[q]; return s; };
       var lk = items.map(function (it) { return it.a.no && k.link[it.a.no] || null; });
       /* 番号で直接つながった分を受注数から引いた残りを、番号なしの行の割り当ての枠にする */
@@ -853,7 +854,7 @@
       var lkN = { r: 0, e: 0 }; Object.keys(k.link).forEach(function (no) { lkN.r += k.link[no].nRows; lkN.e += k.link[no].nEnded; });
       lk.forEach(function (L, i) { if (!L) return; for (var q = 0; q < n; q++) { aP.out[i][q] += L.P[q]; aA.out[i][q] += L.A[q]; aV.out[i][q] += L.V[q]; } aA.b[i] += L.before; aV.b[i] += L.before; });
       items.forEach(function (it, i) {
-        var a = it.a, g = { co: a.co, model: a.model, spec: a.spec, no: a.no || '', mIdx: it.idx, mrow: a.mrow || null, status: a.status || '受注', hopeTxt: a.hopeTxt || '', order: a.order != null ? a.order : k.rowOrder, before: aA.b[i], prevFy: aV.b[i], months: z12(), nextFy: 0, total: 0, finish: null, hope: it.hope || null,
+        var a = it.a, g = { co: a.co, model: a.model, spec: a.spec, no: a.no || '', prev: !!a.prev, mIdx: it.idx, mrow: a.mrow || null, status: a.status || '受注', hopeTxt: a.hopeTxt || '', order: a.order != null ? a.order : k.rowOrder, before: aA.b[i], prevFy: aV.b[i], months: z12(), nextFy: 0, total: 0, finish: null, hope: it.hope || null,
           mPlan: z12(), mAct: z12(), prevPlan: 0, nextPlan: 0, prevAct: aA.b[i], nextAct: 0, actTotal: aA.b[i],
           target: a.target && Object.keys(a.target).length ? a.target : (items.length === 1 ? k.rowTarget : null), nRows: lk[i] ? lk[i].nRows : k.nRows - lkN.r, nEnded: lk[i] ? lk[i].nEnded : k.nEnded - lkN.e, split: items.length > 1, linked: !!lk[i] };
         var cum = aV.b[i];

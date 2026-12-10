@@ -659,12 +659,22 @@ function ankenFromTabs() {
   /* 過ぎた月で台数が空の案件は、2026年度計画の表（GSE 決定分）の台数で埋める。名前は（メッキ）などのかっこを外して会社名・機種で合わせる。
      同じ会社・機種の案件が複数なら No の若い案件だけ */
   /* 希望納期が来年度以降の案件（次の受注）には付けない：今年度の過ぎた月に作ったのは前の受注の分なので */
-  const fyp = fyPlanPast(), nowYm = spNowYm(), used = new Set(), fyEnd = new Date(2027, 2, 31);
+  const fyp = fyPlanPast(), nowYm = spNowYm(), used = new Set(), usedRows = new Set(), fyEnd = new Date(2027, 2, 31);
   list.slice().sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9)).forEach(a => {
     const k = fyKey(a.co, a.model), src = fyp[k]; if (!src || used.has(k)) return;
     if (!a.ended && a.hope instanceof Date && a.hope.getTime() > fyEnd.getTime()) return;
-    used.add(k);
+    used.add(k); ((fyp._info[k] || {}).rows || []).forEach(r => usedRows.add(r));
     Object.keys(src).forEach(ym => { if (ym.replace('-', '') < nowYm && !a.target[ym]) a.target[ym] = src[ym]; });
+  });
+  /* 残った過ぎた月の台数（案件マスタにない＝もう終わった前の受注の分）は「前の受注」として出す（販売計画・案件サマリの過ぎた月の合計が 2026年度計画と合うように）。
+     同じ機種の案件があれば、その会社名・機種・仕様でまとめる（管理表の完組・中長期の実績は、まずこの前の受注に入る） */
+  const nm = x => String(x || '').normalize('NFKC');
+  Object.keys(fyp).forEach(k => {
+    const inf = fyp._info[k]; if (used.has(k) || !inf || inf.rows.some(r => usedRows.has(r))) return;
+    const past = {}; let tot = 0; Object.keys(fyp[k]).forEach(ym => { const q = fyp[k][ym]; if (q && ym.replace('-', '') < nowYm) { past[ym] = q; tot += q; } }); if (!tot) return;
+    inf.rows.forEach(r => usedRows.add(r));
+    const c = list.filter(a => fyKey(a.co, a.model) === k).sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9)), base = c.find(a => !/メッキ|FM/i.test(nm(a.model + a.spec))) || c[0];
+    list.push({ co: base ? base.co : inf.co, model: base ? base.model : inf.model, spec: base ? base.spec : '', ended: true, prev: true, endNote: '', order: tot, target: past, no: '', hope: null, hopeTxt: '', mrow: null, status: '受注' });
   });
   return list;
 }
@@ -678,14 +688,15 @@ function fyPlanPast() {
   const sh = S.tj && S.tj.js.sheets['〇〇 2026年度']; if (!sh) return {};
   const tx = a => { const x = sh.cells[a]; return x ? String(x.t == null ? '' : x.t).trim() : ''; }, num = a => { const x = sh.cells[a]; const v = x ? (x.v != null ? +x.v : +String(x.t).replace(/,/g, '')) : 0; return isFinite(v) ? v : 0; };
   const cols = []; for (let c = 7; c <= 40; c++) { const a = encCol(c), m = /^(\d{1,2})月$/.exec(tx(a + '18').normalize('NFKC')); if (m && tx(a + '19') === '台数') cols.push({ a, ym: (+m[1] >= 4 ? '2026' : '2027') + '-' + m[1].padStart(2, '0') }); }
-  const out = {};
+  const out = {}, info = {};
   for (let r = 21; r <= 200; r++) {
     const co = tx('B' + r), model = tx('C' + r);
     if (/合計/.test(co)) break;
     if (!co || !model) continue;
     const names = [co]; const old = /[(（]旧(.*?)[)）]/.exec(co.normalize('NFKC')); if (old) names.push(old[1]);
-    names.forEach(nm => { const k = fyKey(nm, model), o = out[k] || (out[k] = {}); cols.forEach(c => { const q = num(c.a + r); if (q) o[c.ym] = (o[c.ym] || 0) + q; }); });
+    names.forEach(nm => { const k = fyKey(nm, model), o = out[k] || (out[k] = {}); cols.forEach(c => { const q = num(c.a + r); if (q) o[c.ym] = (o[c.ym] || 0) + q; }); (info[k] || (info[k] = { co: nm, model, rows: [] })).rows.push(r); });
   }
+  Object.defineProperty(out, '_info', { value: info });
   return out;
 }
 /* 本番：人員タブから、当て込みの人（在籍中だけ） */
@@ -705,11 +716,11 @@ function applyHonban(K) {
   const list = ankenFromTabs();
   if (list) {
     const key = (a, b, c) => [G.norm(a), G.norm(b), G.norm(c)].join('|'), m = {};
-    list.forEach(a => { m[key(a.co, a.model, a.spec)] = a; });
+    list.forEach(a => { if (!a.prev) m[key(a.co, a.model, a.spec)] = a; });
     K.rows.forEach(r => { const a = m[key(r.co, r.model, r.spec)]; if (a) { r.order = a.order; r.target = a.target; } });
     /* 仕様が「終了」だけの案件は、管理表の同じ会社・機種の行の仕様でつなぐ */
     list.forEach(a => { if (a.ended && !a.spec) { const x = K.rows.find(y => y.co === a.co && y.model === a.model); if (x) a.spec = x.spec || ''; } });
-    K.anken = list.map(a => ({ co: a.co, model: a.model, spec: a.spec, order: a.order, target: a.target, no: a.no, hope: a.hope, hopeTxt: a.hopeTxt, ended: a.ended || undefined, mrow: a.mrow, status: a.status }));
+    K.anken = list.map(a => ({ co: a.co, model: a.model, spec: a.spec, order: a.order, target: a.target, no: a.no, hope: a.hope, hopeTxt: a.hopeTxt, ended: a.ended || undefined, prev: a.prev || undefined, mrow: a.mrow, status: a.status }));
   }
   const ppl = peopleFromTabs();
   if (ppl && K.ate) {
@@ -1103,7 +1114,7 @@ function renderSalesPlan(edit) {
   if ([...$('tbFy').options].map(o => +o.value).join() !== want.join()) $('tbFy').innerHTML = want.map(y => `<option value="${y}"${y === fy0 ? ' selected' : ''}>${y}年度（${y}/4〜${y + 1}/3）</option>`).join('');
   const fy = +$('tbFy').value, mons = []; for (let i = 0; i < 12; i++) mons.push(((3 + i) % 12) + 1);
   const past = i => spYm(fy, i) < nowYm, canEd = edit && fy >= 2026 && fy <= SP_FY_MAX;
-  const all = G.ankenSummary(K, fy, S.today, hopeOf).filter(g => g.mrow && g.order != null);
+  const all = G.ankenSummary(K, fy, S.today, hopeOf).filter(g => (g.mrow || g.prev) && g.order != null);
   all.forEach(g => {
     const tg = g.target || {}; let pastSum = 0, futSum = 0;
     Object.keys(tg).forEach(k => { if (k.replace('-', '') < nowYm) pastSum += tg[k]; else futSum += tg[k]; });
@@ -1111,7 +1122,7 @@ function renderSalesPlan(edit) {
     g.m = mons.map((_, i) => { const k = spYm(fy, i); return tg[k.slice(0, 4) + '-' + k.slice(4)] || 0; });
   });
   S.spList = all; S.spFy = fy;
-  const lab = g => `${g.no ? 'No.' + esc(g.no) + ' ' : ''}${esc(g.co)} ${esc(g.model)}${g.spec && g.spec !== '標準' ? ' ' + esc(g.spec) : ''}`;
+  const lab = g => `${g.prev ? '前の受注 ' : g.no ? 'No.' + esc(g.no) + ' ' : ''}${esc(g.co)} ${esc(g.model)}${g.spec && g.spec !== '標準' ? ' ' + esc(g.spec) : ''}`;
   /* 左：月の枠（上から下へ） */
   const left = mons.map((m, i) => {
     const items = all.filter(g => g.m[i] > 0).sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9));
@@ -1262,7 +1273,7 @@ function renderAnkenSum() {
     lpUsed.add(lk);
     let room = g.order != null ? Math.max(0, g.order - g.actTotal) : Infinity;
     mons.forEach((_, i) => { const ym = ymOf(i); if (room > 0 && ym < nowYm && !g.mAct[i] && lo.ym[ym]) { const x = Math.min(room, lo.ym[ym]); g.lpm[i] = x; room -= x; } });
-    const add = sum(g.lpm); if (add) { g.mAct = g.mAct.map((x, i) => x + g.lpm[i]); g.actTotal += add; }
+    const add = sum(g.lpm); if (add) { g.mAct = g.mAct.map((x, i) => x + g.lpm[i]); g.actTotal += add; g.months = g.months.map((x, i) => x + g.lpm[i]); g.total += add; }   // 工場計画（着地）も過ぎた月は実績
   });
   /* 絞り込み・並べ替え */
   const AS = S.as || (S.as = { co: '', model: '', spec: '', st: '', ended: true, sort: 'no', dir: 1, month: null });
@@ -1281,7 +1292,7 @@ function renderAnkenSum() {
     const pTot = g.total, cross = g.prevFy > 0 || g.nextFy > 0;
     const remain = g.order != null ? g.order - g.actTotal : 0;
     const judge = g.order == null ? '' : g.sold ? '<span class="ok">売上済み（生産終了）</span>' : g.ended && remain > 0 ? `<span class="ng">生産終了なのに<br>残 ${fmt(remain)} 台</span>` : g.ended ? '<span class="ok">生産終了</span>' : g.nRows && g.nEnded === g.nRows ? '<span class="ng">管理表に工程がない（工程を足す）</span>' : g.diff < 0 ? `<span class="ng">計画が ${fmt(-g.diff)} 台足りない</span>` : g.diff > 0 ? `<span class="ng">受注より ${fmt(g.diff)} 台多い</span>` : g.late > 0 ? `<span class="ng">希望納期より ${g.late} 日遅れ</span>` : g.hope && g.finish ? '<span class="ok">間に合う</span>' : '<span class="ok">受注どおり</span>';
-    const L = `<td rowspan="${RS}" class="ankNo">${esc(g.no || '')}${g.split ? '<sup class="sub" title="同じ会社・機種の案件が複数あるので、管理表の完組を案件 No の若い順に受注数まで割り当て（管理表の行に No を付ければその案件に入る）">分</sup>' : ''}</td><td rowspan="${RS}" class="stc ${g.status === '未受注' ? 'mi' : 'ju'}">${esc(g.status)}</td><td rowspan="${RS}">${esc(g.co)}</td><td rowspan="${RS}">${esc(g.model)}</td><td rowspan="${RS}">${esc(g.spec || '')}</td><td class="n" rowspan="${RS}">${fmt(g.order)}</td><td rowspan="${RS}">${esc(g.hopeTxt) || ds(g.hope)}</td><td rowspan="${RS}">${ds(g.finish)}</td><td rowspan="${RS}">${judge}</td>`;
+    const L = `<td rowspan="${RS}" class="ankNo">${g.prev ? '<small title="案件マスタにない、もう終わった受注。2026年度計画の過ぎた月の台数">前の受注</small>' : esc(g.no || '')}${g.split ? '<sup class="sub" title="同じ会社・機種の案件が複数あるので、管理表の完組を案件 No の若い順に受注数まで割り当て（管理表の行に No を付ければその案件に入る）">分</sup>' : ''}</td><td rowspan="${RS}" class="stc ${g.status === '未受注' ? 'mi' : 'ju'}">${esc(g.status)}</td><td rowspan="${RS}">${esc(g.co)}</td><td rowspan="${RS}">${esc(g.model)}</td><td rowspan="${RS}">${esc(g.spec || '')}</td><td class="n" rowspan="${RS}">${fmt(g.order)}</td><td rowspan="${RS}">${esc(g.hopeTxt) || ds(g.hope)}</td><td rowspan="${RS}">${ds(g.finish)}</td><td rowspan="${RS}">${judge}</td>`;
     const dif = `<td class="n ${g.diff === 0 ? 'ok' : 'ng'}" rowspan="${RS}" title="見込み（今日までの実績＋明日からの計画）− 受注">${g.diff == null ? '' : (g.diff > 0 ? '+' : '') + fmt(g.diff)}</td>`;
     const vTot = sum(g.sPlan);
     body += `<tr class="asV">${L}<td><span class="kb kbV" title="営業がこの月に何台ほしいか（「販売計画」で入れた台数）">販売計画</span></td><td class="n"></td>${g.sPlan.map(x => `<td class="n">${n0(x)}</td>`).join('')}<td class="n"><b>${n0(vTot)}</b></td>${dif}<td class="n"><b>${n0(vTot)}</b></td><td class="n"></td></tr>`;
