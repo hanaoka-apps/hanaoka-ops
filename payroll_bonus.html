@@ -225,6 +225,7 @@
     <label class="note"><input type="checkbox" id="onlyNotOk"> 未確認だけ</label>
     <div class="spacer"></div>
     <button id="csvBtn">社労士に渡す一覧（CSV）</button>
+    <button id="pdfBtn" class="hide" title="FIX した内容を A4 横で印刷します。印刷の画面で「PDF に保存」を選ぶと PDF になります">控えを印刷（PDF）</button>
     <button id="fixBtn" class="hide">FIX</button>
   </div>
   <div class="legend"><span><i class="sw sw-changed"></i>考課の結果から変えたランク</span><span><i class="sw sw-jump"></i>前回から2段以上動いたランク</span><span class="money"><i class="sw sw-diff"></i>評価額と違う支給額（欠勤・日割り）</span><span class="muted">行をクリックすると詳しい中身</span></div>
@@ -511,6 +512,7 @@ function renderBanners() {
   const fixBtn = $('#fixBtn');
   fixBtn.classList.toggle('hide', !isAdmin());
   fixBtn.textContent = DEC.FIX ? 'FIX を外す' : 'FIX（確定）';
+  $('#pdfBtn').classList.toggle('hide', !DEC.FIX);   // 控えは FIX した後だけ
 }
 const fmtDate = s => s ? new Date(s).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
 const shortName = s => String(s || '').split('@')[0];   // メールアドレスは @ の前だけ出す
@@ -931,6 +933,92 @@ $('#csvBtn').onclick = () => {
   a.download = `賞与_${SEASON}_${DEC.FIX ? '確定' : '途中'}.csv`;
   a.click();
   if (typeof UsageLog !== 'undefined' && UsageLog.log) UsageLog.log('賞与CSV', DEC.FIX ? '確定' : '途中');
+};
+/**
+ * FIX した内容の控え（A4 横）。新しいタブに印刷用のページを作り、印刷の画面を出す（「PDF に保存」で PDF）。
+ * 金額は FIX のときに記録した計算ルールで出す。並びは一覧の部署順
+ */
+$('#pdfBtn').onclick = () => {
+  if (!DEC.FIX) { toast('FIX した後に出せます'); return; }
+  const S = Object.assign({}, SET, DEC.FIX.計算ルール || {});
+  const keep = [sortKey, sortDir];
+  sortKey = '部署'; sortDir = 1;
+  const list = sorted(DATA.対象者);
+  [sortKey, sortDir] = keep;
+  const rows = list.map(p => ({ p, rk: rankOf(p), r: calc(p, rankOf(p), S) }));
+  const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
+  const dist = {};
+  rows.forEach(x => { const k = x.rk || '未'; dist[k] = (dist[k] || 0) + 1; });
+  const okN = rows.filter(x => DEC.OK[x.p.社員番号]).length;
+  const full = d => d ? new Date(d).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  const rr = rankRates(S);
+  const pct = v => (Math.round(v * 1000) / 10) + '%';
+
+  // 部署ごとに見出しと小計
+  let body = '', group = null, gRows = [];
+  const flush = () => {
+    if (!group) return;
+    body += `<tr class="sub"><td colspan="8">${esc(group)}　${gRows.length}人</td><td class="num">${yen(sum(gRows, x => x.r.hyoka))}</td><td></td><td></td><td class="num">${yen(sum(gRows, x => x.r.pay))}</td><td></td></tr></tbody>`;
+  };
+  rows.forEach(x => {
+    const g = x.p.拠点 + '｜' + x.p.部署;
+    if (g !== group) { flush(); group = g; gRows = []; body += `<tbody class="g"><tr class="grp"><td colspan="13">${esc(g)}</td></tr>`; }
+    gRows.push(x);
+    const p = x.p, r = x.r, changed = x.rk && x.rk !== p.部門評価;
+    body += `<tr><td>${esc(p.社員番号)}</td><td>${esc(p.氏名)}</td><td>${esc(gradeLabel(p.等級))}</td><td class="c">${esc(p.部門評価 || '—')}</td><td class="c">${esc(prevRank(p) || '—')}</td>
+      <td class="c"><b>${esc(x.rk || '—')}</b>${changed ? '<span class="mk">変更</span>' : ''}</td><td class="num">${yen(p.基準内)}</td><td class="num">${yen(r.fix)}</td><td class="num">${yen(r.hyoka)}</td>
+      <td class="num">${r.genka ? yen(r.genka) + '<small>（' + r.days + '日）</small>' : ''}</td><td class="num">${p.支給率 < 1 ? pct(p.支給率) : ''}</td><td class="num"><b>${yen(r.pay)}</b></td><td class="c">${DEC.OK[p.社員番号] ? 'OK' : ''}</td></tr>`;
+  });
+  flush();
+
+  const comments = rows.filter(x => (DEC.社長コメント[x.p.社員番号] || '').trim()).map(x =>
+    `<div class="cm"><div class="cmh"><b>${esc(x.p.氏名)}</b>　${esc(x.p.拠点)}｜${esc(x.p.部署)}　${esc(gradeLabel(x.p.等級))}　決定ランク <b>${esc(x.rk || '—')}</b></div><div class="cmb">${esc(DEC.社長コメント[x.p.社員番号])}</div></div>`).join('');
+  const excluded = (DATA.対象外 || []).map(o => `<tr><td>${esc(o.社員番号)}</td><td>${esc(o.氏名)}</td><td>${esc(o.拠点)}</td><td>${esc(o.部署 || '')}</td><td>${esc(o.理由)}</td></tr>`).join('');
+  const title = `賞与_${SEASON}_控え`;
+  const html = `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>${esc(title)}</title><style>
+    @page { size:A4 landscape; margin:12mm 10mm 14mm;
+      @bottom-left { content:"${esc(SEASON)} 賞与 決定の控え（FIX ${esc(full(DEC.FIX.日時))}）"; font-size:8pt; color:#666; }
+      @bottom-right { content:counter(page) " / " counter(pages); font-size:8pt; color:#666; } }
+    body { font-family:"Yu Gothic UI","Meiryo",sans-serif; font-size:8.5pt; color:#111; margin:0; }
+    h1 { font-size:15pt; margin:0 0 2mm; } h2 { font-size:11pt; margin:6mm 0 2mm; border-bottom:1px solid #999; padding-bottom:1mm; }
+    .meta { display:grid; grid-template-columns:repeat(4, auto); gap:1mm 8mm; justify-content:start; margin:2mm 0 3mm; font-size:9pt; }
+    .meta b { font-size:11pt; }
+    table { border-collapse:collapse; width:100%; } th, td { border:1px solid #bbb; padding:1mm 1.5mm; vertical-align:top; }
+    th { background:#eee; font-weight:600; white-space:nowrap; } thead { display:table-header-group; } tr { break-inside:avoid; } tbody.g { break-inside:avoid; }
+    .num { text-align:right; white-space:nowrap; } .c { text-align:center; } small { color:#555; font-size:7pt; margin-left:1mm; }
+    .grp td { background:#f4f4f4; font-weight:700; } .sub td { font-weight:600; border-top:1.5px solid #666; }
+    .mk { font-size:6.5pt; border:1px solid #2b5fb4; color:#2b5fb4; border-radius:2px; padding:0 1mm; margin-left:1mm; }
+    .rates td, .rates th { text-align:center; } .rule { font-size:8.5pt; line-height:1.7; margin:1mm 0 2mm; }
+    .cm { border:1px solid #bbb; border-radius:2mm; padding:2mm 3mm; margin-bottom:2mm; break-inside:avoid; }
+    .cmh { font-size:9pt; margin-bottom:1mm; } .cmb { white-space:pre-wrap; line-height:1.7; }
+    .page { break-before:page; } .note { color:#555; font-size:8pt; }
+  </style></head><body>
+  <h1>${esc(SEASON)} 賞与　決定の控え</h1>
+  <div class="meta">
+    <span>FIX：${esc(full(DEC.FIX.日時))}（${esc(shortName(DEC.FIX.誰))}）</span><span>出力：${esc(full(new Date()))}（${esc(shortName(ME))}）</span><span></span><span></span>
+    <span>対象 <b>${rows.length}</b>人</span><span>支給総額 <b>${yen(sum(rows, x => x.r.pay))}</b>円</span><span>評価額の合計 ${yen(sum(rows, x => x.r.hyoka))}円</span><span>社長OK ${okN} / ${rows.length}人</span>
+  </div>
+  <div class="rule">ランク分布：${RANKS.concat(['未']).filter(r => dist[r]).map(r => esc(r) + ' ' + dist[r] + '人').join('・')}</div>
+  <div class="rule">計算ルール：賞与月数 <b>${S['賞与月数']}か月</b>（固定 ${(S['賞与月数'] * (1 - S['考課の割合'])).toFixed(2)}か月・考課 ${(S['賞与月数'] * S['考課の割合']).toFixed(2)}か月）／
+    評価額 ＝ 固定分（基準内 × 固定の月数、${esc(S['固定分の端数'])}）＋ 考課分（基準内 × ランクの率、${esc(S['考課分の端数'])}）／
+    欠勤減額 ＝ ${esc(S['減額の元'])} ÷ ${S['減額の除数']} ×（欠勤日数 ＋ 遅早回数 ÷ ${S['遅早何回で1日']} の切り捨て）／
+    支給額 ＝（評価額 − 欠勤減額）× 支給率（1円未満は${esc(S['支給額の端数'])}）</div>
+  <table class="rates"><tr><th>ランク</th>${RANKS.map(r => `<th>${r}</th>`).join('')}</tr><tr><td>率（か月）</td>${RANKS.map(r => `<td>${rr[r]}</td>`).join('')}</tr></table>
+
+  <h2>一覧（部署順）</h2>
+  <table><thead><tr><th>社員番号</th><th>氏名</th><th>等級</th><th>考課の結果</th><th>前回</th><th>決定ランク</th><th>基準内</th><th>固定分</th><th>評価額</th><th>欠勤減額</th><th>支給率</th><th>支給額</th><th>社長OK</th></tr></thead>
+  ${body}<tbody><tr class="sub"><td colspan="8">合計　${rows.length}人</td><td class="num">${yen(sum(rows, x => x.r.hyoka))}</td><td></td><td></td><td class="num">${yen(sum(rows, x => x.r.pay))}</td><td></td></tr></tbody></table>
+  <div class="note">「変更」は考課の結果から社長が変えたランク。欠勤減額の（）は減額の日数（遅早を含む）。支給率は試用明け・休職などで100%でない人だけ。</div>
+
+  <h2 class="page">社長コメント（${rows.filter(x => (DEC.社長コメント[x.p.社員番号] || '').trim()).length}人）</h2>
+  ${comments || '<div class="note">コメントはありません。</div>'}
+  ${excluded ? `<h2>対象外の人（${DATA.対象外.length}人）</h2><table><thead><tr><th>社員番号</th><th>氏名</th><th>拠点</th><th>部署</th><th>理由</th></tr></thead><tbody>${excluded}</tbody></table>` : ''}
+  </body></html>`;
+  const w = window.open('', '_blank');
+  if (!w) { toast('新しいタブを開けませんでした。ブラウザのポップアップの許可を確かめてください'); return; }
+  w.document.open(); w.document.write(html); w.document.close();
+  setTimeout(() => { w.focus(); w.print(); }, 300);
+  if (typeof UsageLog !== 'undefined' && UsageLog.log) UsageLog.log('賞与の控え', '印刷');
 };
 $('#fixBtn').onclick = () => {
   if (!isAdmin()) return;
