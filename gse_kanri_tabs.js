@@ -1273,7 +1273,7 @@ function renderAnkenSum() {
     lpUsed.add(lk);
     let room = g.order != null ? Math.max(0, g.order - g.actTotal) : Infinity;
     mons.forEach((_, i) => { const ym = ymOf(i); if (room > 0 && ym < nowYm && !g.mAct[i] && lo.ym[ym]) { const x = Math.min(room, lo.ym[ym]); g.lpm[i] = x; room -= x; } });
-    const add = sum(g.lpm); if (add) { g.mAct = g.mAct.map((x, i) => x + g.lpm[i]); g.actTotal += add; }
+    const add = sum(g.lpm); if (add) { g.mAct = g.mAct.map((x, i) => x + g.lpm[i]); g.actTotal += add; g.months = g.months.map((x, i) => x + g.lpm[i]); g.total += add; }   // 工場計画（着地）も過ぎた月は実績
   });
   /* 絞り込み・並べ替え */
   const AS = S.as || (S.as = { co: '', model: '', spec: '', st: '', ended: true, sort: 'no', dir: 1, month: null });
