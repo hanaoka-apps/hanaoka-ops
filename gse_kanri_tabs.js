@@ -1153,9 +1153,10 @@ function spImport() {
   const nm = x => String(x || '').normalize('NFKC').replace(/\s+/g, ''), ank = K.anken.filter(a => a.mrow && !a.ended);
   const groups = {}, miss = [], log = [];
   spSources().forEach(s => {
-    let c = []; for (const n of s.names) { c = ank.filter(a => fyKey(a.co, a.model) === fyKey(n, s.model)); if (c.length) break; }
-    if (!c.length) { miss.push(`${s.names[0]} ${s.model}`); return; }
-    const ex = c.filter(a => nm(a.model) === s.model); if (ex.length) c = ex;
+    /* 会社名は（旧○○）の名前も含めて探す。メッキ（フルメッキ・FM）かどうかが同じ案件を優先 */
+    let c = ank.filter(a => s.names.some(n => fyKey(a.co, a.model) === fyKey(n, s.model)));
+    if (!c.length) { if (s.src !== '中長期') miss.push(`${s.names[0]} ${s.model}`); return; }
+    const pl = x => /メッキ|FM/i.test(nm(x)), ex = c.filter(a => pl(a.model + a.spec) === pl(s.model)); if (ex.length) c = ex;
     c.sort((a, b) => (+a.no || 9e9) - (+b.no || 9e9) || a.mrow - b.mrow);
     const gk = c.map(a => a.mrow).join(','), g = groups[gk] || (groups[gk] = { c, ym: {} });
     Object.keys(s.ym).forEach(y => { g.ym[y] = (g.ym[y] || 0) + s.ym[y]; });
