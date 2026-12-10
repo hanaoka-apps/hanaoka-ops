@@ -464,6 +464,9 @@ function sorted(rows) {
     return (typeof x === 'string' ? x.localeCompare(y, 'ja') : x - y) * sortDir || deptCmp(a, b);
   });
 }
+/** ポップアップの「前へ・次へ」と「2 / 66人」は、開いたタブ（一覧・勤怠）の並び順に合わせる */
+let POP_FROM = 'list';
+function popList() { return POP_FROM === 'attend' ? attRows().map(x => x.p) : filtered(); }
 function filtered() {
   const dept = $('#deptSel').value, q = $('#nameSearch').value.trim(), only = $('#onlyNotOk').checked;
   return sorted(DATA.対象者.filter(p =>
@@ -548,9 +551,8 @@ function fillAtDepts() {
   const ds = [...new Set(DATA.対象者.filter(p => !atSite || p.拠点 === atSite).map(p => p.部署))];
   $('#atDept').innerHTML = '<option value="">すべての部署</option>' + ds.map(d => `<option ${d === cur ? 'selected' : ''}>${esc(d)}</option>`).join('');
 }
-function renderAttend() {
-  if (!DATA) return;
-  const months = ((DATA.対象者.find(p => (p.月別勤怠 || []).length) || {}).月別勤怠 || []).map(m => m.月);
+/** 勤怠タブに出す人（絞り込み・並べ替えのあと）。ポップアップの前後もこの順 */
+function attRows() {
   const dept = $('#atDept').value, q = $('#atName').value.trim().replace(/\s/g, ''), only = $('#atOnly').checked;
   let rows = DATA.対象者.map(p => ({ p, t: atTotals(p) })).filter(({ p, t }) =>
     (!atSite || p.拠点 === atSite) && (!dept || p.部署 === dept) && (!q || p.氏名.replace(/\s/g, '').includes(q)) && (!only || t.欠勤日数 || t.遅早回数 || t.遅早時間));
@@ -562,6 +564,13 @@ function renderAttend() {
     const x = val(a), y = val(b);
     return (typeof x === 'string' ? x.localeCompare(y, 'ja') : x - y) * atDir || deptCmp(a, b);
   });
+  return rows;
+}
+function renderAttend() {
+  if (!DATA) return;
+  const months = ((DATA.対象者.find(p => (p.月別勤怠 || []).length) || {}).月別勤怠 || []).map(m => m.月);
+  const dept = $('#atDept').value;
+  const rows = attRows();
 
   // 上のまとめ（絞り込んだ人の中で）
   const n = rows.length, sumK = k => rows.reduce((t, x) => t + x.t[k], 0);
@@ -617,7 +626,7 @@ $('#atTable').addEventListener('click', e => {
     renderAttend(); return;
   }
   const tr = e.target.closest('tr.row');
-  if (tr) openPop(tr.dataset.code, false, 'att');
+  if (tr) { POP_FROM = 'attend'; openPop(tr.dataset.code, false, 'att'); }
 });
 
 function renderBanners() {
@@ -670,7 +679,7 @@ $('#listTable').addEventListener('click', e => {
   if (e.target.dataset.ok) { toggleOk(e.target.dataset.ok); return; }
   if (e.target.closest('select')) return;
   const tr = e.target.closest('tr.row');
-  if (tr) openPop(tr.dataset.code);
+  if (tr) { POP_FROM = 'list'; openPop(tr.dataset.code); }
 });
 
 /** 一覧の考課の列：段ごとに「B（78）」。考課アプリで出ていない段があれば「2/3段」 */
@@ -690,7 +699,7 @@ function openPop(code, keepScroll, startTab) {
   const p = DATA.対象者.find(x => x.社員番号 === code);
   const rk = rankOf(p), r = calc(p, rk, SET), k = p.考課;
   const pct = v => (Math.round(v * 10000) / 100) + '%';
-  const list = filtered(), idx = list.findIndex(x => x.社員番号 === code);
+  const list = popList(), idx = list.findIndex(x => x.社員番号 === code);
   const edit = canEditRank();
   const opts = ['<option value="">—</option>'].concat(RANKS.map(x => `<option ${x === rk ? 'selected' : ''}>${x}</option>`)).join('');
   const changed = DEC.ランク[code] && DEC.ランク[code] !== p.部門評価;
@@ -892,9 +901,10 @@ function fitComment(box) {
 }
 function movePop(step, saved) {
   if (!saved) saveCommentIfChanged();
-  const list = filtered(), i = list.findIndex(x => x.社員番号 === POP);
+  const list = popList(), i = list.findIndex(x => x.社員番号 === POP);
   const n = list[i + step];
-  if (n) openPop(n.社員番号);
+  const tab = document.querySelector('#pop .ptab.on');   // 計算・勤怠のどちらを見ていたかは、次の人でもそのまま
+  if (n) openPop(n.社員番号, false, tab && tab.dataset.ptab);
 }
 /** 給与の「6月分」は 5/16〜6/15 の勤怠（締めは15日） */
 function monthNote(ym) {
