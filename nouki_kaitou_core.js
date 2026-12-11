@@ -33,7 +33,10 @@
     /* トレーも構成マスタの品目で数える（DMBT2 は 1 枚、DMBT3 は 2 枚、と構成マスタの取数に入っている） */
     '21062002000': 'DMトレー', '21114502000': 'SMトレー',
     /* 第三工場：リフト・レベラーは完成品（型式）そのものを数える */
-    UDL15: 'UDL15', UDL25: 'UDL25', UDA35W: 'UDA35W', UDA50: 'UDA50', UDA80: 'UDA80', UDS50W: 'UDS50W', UDLV15: 'UDLV15', UDLV25: 'UDLV25', UDLV50: 'UDLV50'
+    UDL15: 'UDL15', UDL25: 'UDL25', UDA35W: 'UDA35W', UDA50: 'UDA50', UDA80: 'UDA80', UDS50W: 'UDS50W', UDLV15: 'UDLV15', UDLV25: 'UDLV25', UDLV50: 'UDLV50',
+    /* 2026/12/11 追加：ステンレスリフト（SMILE の型式は SUS15・SUS25・SUS50）・パレットレベラー・レベルカート。
+       PAL-360L（ライト）は PAL-360 と同じフレームを使うので PAL-360 として数える（輸入品発注計画と同じ）。LVC-75 は前の型式コード */
+    SUS15: 'SUS15', SUS25: 'SUS25', SUS50: 'SUS50', 'PAL-360': 'PAL-360', 'PAL-360L': 'PAL-360', LVC75: 'LVC75', 'LVC-75': 'LVC75'
   };
   /* 納期回答で、どの部品（フレーム・キャスター・ハンドル）も残しておく予備の数。引き当て表の数字は実数のまま */
   var BUFFER = 10, BUFFER_ALL = BUFFER;
@@ -348,7 +351,7 @@
       if (sh) spec = spec.map(function (pr) { return isShibori(pr) ? sh.proc : pr; });
       var mine = rows.filter(function (x) { return x.item === r.item && (spec.indexOf(x.proc) >= 0 || !empty(x)); });
       spec.forEach(function (pr) {
-        if (!mine.some(function (x) { return x.proc === pr; })) mine.push({ item: r.item, proc: pr, note: '', plan: new Array(n).fill(null), rec: new Array(n).fill(null), act: new Array(n).fill(null) });
+        if (!mine.some(function (x) { return x.proc === pr; })) mine.push(newRow(r.item, pr, n));
       });
       var ix = function (x) { var k = spec.indexOf(x.proc); return k < 0 ? 99 : k; };
       mine.map(function (x, i) { return [x, i]; }).sort(function (a, b) { return ix(a[0]) - ix(b[0]) || a[1] - b[1]; }).forEach(function (a) { out.push(a[0]); });
@@ -356,9 +359,15 @@
     /* 行がまだ1つも無い機種（SMトレーなど）も、工程の行を足す */
     Object.keys(PROCS_OF).forEach(function (it) {
       if (placed[it] || !rows.length) return;
-      PROCS_OF[it].forEach(function (pr) { out.push({ item: it, proc: pr, note: '', plan: new Array(n).fill(null), rec: new Array(n).fill(null), act: new Array(n).fill(null) }); });
+      PROCS_OF[it].forEach(function (pr) { out.push(newRow(it, pr, n)); });
     });
     return out;
+  }
+  /* 空の行。初めから外作の工程（ステンレスリフトの部品一式の入荷など）は外作にしておく */
+  function newRow(item, proc, n) {
+    var o = { item: item, proc: proc, note: '', plan: new Array(n).fill(null), rec: new Array(n).fill(null), act: new Array(n).fill(null) };
+    var io = defaultIo(item, proc); if (io) o.io = io;
+    return o;
   }
 
   /* 実績のマスの状態：'miss'＝計画があるのに昨日までに入っていない、'short'＝計画より少ない、'' */
@@ -447,7 +456,8 @@
       var chains = [];
       if (LIFT_MODELS[g]) {                                    // リフト・レベラー：部品ごとに流れ、最後に完組
         var parts = {}, pk = [];
-        rs.forEach(function (r) { var m = /^(テーブル|シザー|下部フレーム)・/.exec(r.proc); if (!m) return; if (!parts[m[1]]) { parts[m[1]] = []; pk.push(m[1]); } parts[m[1]].push(r); });
+        var names = flowOf(g).map(function (f) { return f[0]; });
+        rs.forEach(function (r) { var pt = String(r.proc).split('・')[0]; if (r.proc.indexOf('・') < 0 || names.indexOf(pt) < 0) return; if (!parts[pt]) { parts[pt] = []; pk.push(pt); } parts[pt].push(r); });
         pk.forEach(function (p) { if (parts[p].length) chains.push(Object.assign({ label: g + ' ' + p }, flowChain(dates, hol, st(parts[p]), T))); });
       } else {
         var parent = rs.filter(function (r) { return r.item === g; }), kids = items.filter(function (it) { return it !== g; });
@@ -779,9 +789,33 @@
   var LIFT_STEP = { lift: ['ロボット溶接', '塗装出し', '塗装戻り'], lev: ['入荷', '塗装出し', '塗装戻り'] };
   /* レベラーでも、テーブルは社内でロボット溶接（入荷ではない。2026/12/3 花岡専務） */
   function liftSteps(model, part) { return LIFT_MODELS[model] === 'lev' && part !== 'テーブル' ? LIFT_STEP.lev : LIFT_STEP.lift; }
-  var LIFT_MODELS = { UDL15: 'lift', UDL25: 'lift', UDA35W: 'lift', UDA50: 'lift', UDA80: 'lift', UDS50W: 'lift', UDLV15: 'lev', UDLV25: 'lev', UDLV50: 'lev' };
+  /* 機種 → 分類。lift＝ダンディリフト、lev＝ダンディレベラー、sus＝ステンレスリフト、pal＝パレットレベラー、lvc＝レベルカート（2026/12/11 花岡専務） */
+  var LIFT_MODELS = { UDL15: 'lift', UDL25: 'lift', UDA35W: 'lift', UDA50: 'lift', UDA80: 'lift', UDS50W: 'lift', UDLV15: 'lev', UDLV25: 'lev', UDLV50: 'lev',
+                      SUS15: 'sus', SUS25: 'sus', SUS50: 'sus', 'PAL-360': 'pal', LVC75: 'lvc' };
+  /* リフト・レベラー以外の部品の流れ（[部品, 工程の並び]。最後に完組）。2026/12/11 花岡専務
+     ・ステンレスリフト：部品一式を入荷（外作）→ 完組
+     ・パレットレベラー：フレームを入荷（輸入）して在庫 → 完組。在庫は輸入品発注計画と同じく「実棚 ＋ 入荷 − 使った数」
+     ・レベルカート：メインフレーム・テーブルフレームは溶接（内作）→ 塗装出し → 塗装戻り、バネ回りは入荷（外作）→ 塗装出し → 塗装戻り */
+  var MODEL_FLOW = {
+    sus: [['部品一式', ['入荷']]],
+    pal: [['フレーム', ['入荷']]],
+    lvc: [['メインフレーム', ['溶接', '塗装出し', '塗装戻り']], ['テーブルフレーム', ['溶接', '塗装出し', '塗装戻り']], ['バネ回り', ['入荷', '塗装出し', '塗装戻り']]]
+  };
+  /* 初めから外作の工程（行を足すときの内外作。画面のプルダウンで変えられる） */
+  var DEFAULT_IO = { sus: { '部品一式・入荷': '外作' }, pal: { 'フレーム・入荷': '外作' }, lvc: { 'バネ回り・入荷': '外作' } };
+  function flowOf(model) {
+    var c = LIFT_MODELS[model]; if (!c) return [];
+    if (MODEL_FLOW[c]) return MODEL_FLOW[c];
+    return LIFT_PARTS.map(function (pt) { return [pt, liftSteps(model, pt)]; });
+  }
+  function defaultIo(item, proc) { return (DEFAULT_IO[LIFT_MODELS[item]] || {})[proc] || ''; }
+  /* 部品が完組を待つ在庫になる工程（部品ごとの最後の工程）なら、その部品の名前。その下に在庫（実棚）の行を出す */
+  function stockPart(item, proc) {
+    var f = flowOf(item).filter(function (x) { return x[0] + '・' + x[1][x[1].length - 1] === proc; })[0];
+    return f ? f[0] : '';
+  }
   Object.keys(LIFT_MODELS).forEach(function (m) {
-    var l = []; LIFT_PARTS.forEach(function (pt) { liftSteps(m, pt).forEach(function (st) { l.push(pt + '・' + st); }); });
+    var l = []; flowOf(m).forEach(function (f) { f[1].forEach(function (st) { l.push(f[0] + '・' + st); }); });
     l.push('完組'); PROCS_OF[m] = l;
   });
   /* 工場：'3'＝第三工場（リフト・レベラー）、'1'＝第一工場（台車のフレーム） */
@@ -857,6 +891,7 @@
     });
     /* リフト・レベラー：型式の下の塗装品（テーブル・シザー・下部）と、その下の溶接・入荷の品目。シザーが2つ（内側・外側）なら両方 */
     Object.keys(LIFT_MODELS).forEach(function (m) {
+      if (MODEL_FLOW[LIFT_MODELS[m]]) { info[m] = R[m] ? { '完組': R[m][0] } : {}; return; }   // ステンレスリフト・パレットレベラー・レベルカートは完組だけ（部品の品目はまだ紐付けない）
       var out = {}, nm = function (c) { return R[c] && R[c][0] ? String(R[c][0].item).normalize('NFKC') : ''; };
       var join = function (list) { return list.length ? { code: list.map(function (x) { return x.code; }).join('／'), item: list.map(function (x) { return x.item; }).join('／'), no: list[0].no, proc: list[0].proc, io: list[0].io } : null; };
       LIFT_PARTS.forEach(function (pt) {
@@ -1267,5 +1302,5 @@
            parseKanri: parseKanri, parseHolidays: parseHolidays, isOff: isOff, itemGroup: itemGroup, frameInGroup: frameInGroup,
            kanriCalc: kanriCalc, actState: actState, holidaysFromEvents: holidaysFromEvents, parsePlanCell: parsePlanCell, planText: planText, kanriToJson: kanriToJson, kanriFromJson: kanriFromJson,
            parseCsv: parseCsv, parseBom: parseBom, framesOf: framesOf, ordersFromHistory: ordersFromHistory, buildAlloc: buildAlloc, parseStockCfg: parseStockCfg,
-           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, flowCheck: flowCheck, newSplit: newSplit, isShibori: isShibori, otherShibori: otherShibori, isPrep: isPrep, isToku: isToku, useDays: useDays, TOKU_DAYS: TOKU_DAYS, PREP_BIZ: PREP_BIZ, PREP_DAYS: PREP_DAYS, LIFT_MODELS: LIFT_MODELS, factoryOf: factoryOf, FRAME_ITEM_OF: FRAME_ITEM_OF, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf, PROC_MAP: PROC_MAP };
+           FRAME_CODES: FRAME_CODES, BUFFER: BUFFER, flowCheck: flowCheck, newSplit: newSplit, isShibori: isShibori, otherShibori: otherShibori, isPrep: isPrep, isToku: isToku, useDays: useDays, TOKU_DAYS: TOKU_DAYS, PREP_BIZ: PREP_BIZ, PREP_DAYS: PREP_DAYS, LIFT_MODELS: LIFT_MODELS, flowOf: flowOf, defaultIo: defaultIo, stockPart: stockPart, factoryOf: factoryOf, FRAME_ITEM_OF: FRAME_ITEM_OF, KLAB: KLAB, PROCS_OF: PROCS_OF, finalProc: finalProc, finalProcOf: finalProcOf, alignProcs: alignProcs, buildProcInfo: buildProcInfo, procInfoOf: procInfoOf, PROC_MAP: PROC_MAP };
 });
