@@ -89,6 +89,15 @@
   .changes { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:4px; font-size:13px; }
   .changes li { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:7px 12px; display:flex; gap:12px; flex-wrap:wrap; }
   .changes .ym { font-weight:700; min-width:70px; }
+  ul.jirei { list-style:none; margin:0; padding:0; }
+  ul.jirei li { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; padding:7px 0; border-bottom:1px solid var(--border); font-size:13px; }
+  ul.jirei .ym { font-variant-numeric:tabular-nums; color:var(--muted); min-width:84px; }
+  ul.jirei .grade { font-weight:600; min-width:64px; }
+  ul.jirei .body { flex:1; min-width:200px; }
+  ul.jirei .up { color:#0b7a3e; font-size:12px; font-weight:600; }
+  ul.jirei .down { color:#b42318; font-size:12px; }
+  ul.jirei .tag { font-size:11px; padding:1px 6px; border-radius:8px; border:1px solid var(--border); color:var(--muted); }
+  ul.jirei .src { font-size:11px; color:var(--muted); }
   .placeholder { background:var(--panel); border:1px dashed var(--border); border-radius:10px; padding:14px; color:var(--muted); font-size:12.5px; }
   #tip { position:fixed; z-index:60; pointer-events:none; background:var(--text); color:var(--bg); font-size:12px; padding:5px 8px; border-radius:6px; white-space:nowrap; }
 </style>
@@ -221,7 +230,8 @@ let MONTHS = [];          // 給与データがある月（古い順）
 const FILES = {};         // 'YYYY-MM_本社' → その月の支給控除一覧（読み込み済みのもの）
 let MASTER = [];          // 人事情報（所属・役職・入社日。2026-07 以降の月だけある）
 let DEMO_DATA = null;
-let BONUS = { rounds: [], info: {}, files: {} };   // 賞与（社労士の賞与支給控除一覧）。給与とは別のフォルダ history/bonus_detail
+let BONUS = { rounds: [], info: {}, files: {} };
+let JIREI = {};           // '拠点|コード' → 辞令の一覧（効力日の古い順）。history/jirei.json   // 賞与（社労士の賞与支給控除一覧）。給与とは別のフォルダ history/bonus_detail
 
 /* 賞与の回と一覧を全部読む（回の数は年2回ほどなので、最初にまとめて読む） */
 async function loadBonus() {
@@ -235,6 +245,38 @@ async function loadBonus() {
     BONUS.files[key] = DEMO ? ((DEMO_DATA.bonus_files || {})[key] || [])
       : ((await payrollGetFile(`history/bonus_detail/${key}.json`, { allow404: true }).catch(() => null)) || []);
   })));
+}
+
+/* 辞令の台帳を読む（辞令通達一覧＋過去資料から書き起こしたもの） */
+async function loadJirei() {
+  let rows = [];
+  if (DEMO) rows = DEMO_DATA.jirei || [];
+  else { try { rows = (await payrollGetFile('history/jirei.json', { allow404: true })) || []; } catch (e) { rows = []; } }
+  for (const r of rows) {
+    if (!r.従業員コード) continue;
+    (JIREI[r.拠点 + '|' + r.従業員コード] ||= []).push(r);
+  }
+  for (const k in JIREI) JIREI[k].sort((a, b) => (a.効力日 || '').localeCompare(b.効力日 || ''));
+}
+/* 等級の並び順（R1-1 < R1-2 < … < R2-1。昔の「三級」「主事二級」は比べない） */
+function gradeRank(g) {
+  const m = /^R(\d+)-(\d+)$/.exec(g || '');
+  return m ? Number(m[1]) * 100 + Number(m[2]) : null;
+}
+function jireiHtml(p) {
+  const list = JIREI[p.site + '|' + p.code] || [];
+  if (!list.length) return `<p class="note">この方の辞令はまだ台帳にありません（台帳は 2015年〜。Word・PDF だけの辞令は入っていません）。</p>`;
+  const rows = list.map((r, i) => {
+    let up = '';
+    const a = i > 0 ? gradeRank(list[i - 1].等級) : null, b = gradeRank(r.等級);
+    if (a !== null && b !== null && a !== b) up = b > a ? '<span class="up">▲昇格</span>' : '<span class="down">▼</span>';
+    return `<li><span class="ym">${esc((r.効力日 || '').replace(/-/g, '/'))}</span>`
+      + `<span class="grade">${esc(r.等級 || '')}</span>${up}`
+      + `<span class="body">${esc(r.内容 || '')}</span>`
+      + (r.確認 === '済' ? '' : '<span class="tag">未確認</span>')
+      + `<span class="src" title="${esc(r.出典 || '')}">${esc((r.出典 || '').startsWith('辞令通達一覧') ? '辞令通達一覧' : '過去資料')}</span></li>`;
+  }).reverse().join('');
+  return `<ul class="jirei">${rows}</ul><p class="note">「未確認」は過去資料の辞令書から読み取った下書きです。等級は R○-○ どうしのときだけ上下を出します。</p>`;
 }
 
 async function readMonthFile(ym, site) {
@@ -504,6 +546,7 @@ function openKarte(key) {
   $('#kMeta').innerHTML = [
     `コード ${esc(p.code)}`, esc(p.site), esc(p.dept || ''),
     ms && ms.役職 ? '役職 ' + esc(ms.役職) : '',
+    (() => { const j = (JIREI[p.site + '|' + p.code] || []).filter(r => r.等級); return j.length ? '等級 ' + esc(j[j.length - 1].等級) : ''; })(),
     ms && ms.入社年月日 ? '入社 ' + esc(ms.入社年月日) + (ms.勤続年数 ? '（' + esc(ms.勤続年数) + '）' : '') : '',
   ].filter(Boolean).join('　') + `<br>この期間（${RANGE[0]}〜${RANGE[RANGE.length - 1]}）の給与データ：${p.n}か月` + (p.gone ? `（${p.last} まで）` : '');
 
@@ -529,7 +572,7 @@ function openKarte(key) {
       + `</tbody></table></div>`
     : `<p class="note">${BONUS.rounds.length ? '取り込んだ賞与の回に、この方のデータはありません。' : '賞与のデータはまだ取り込まれていません。'}</p>`) + '</section>';
 
-  b += `<section><h2>辞令の履歴（昇給・昇格・異動）</h2><div class="placeholder">次の段階で、辞令通達一覧から表示します。それまでは、上の「変わった月」が昇給・昇格の手がかりになります。</div></section>`;
+  b += `<section><h2>辞令の履歴（昇格・異動・任命）</h2>${jireiHtml(p)}</section>`;
 
   // 月ごとの表（縦＝項目、横＝月）
   let t = `<thead><tr><th>項目</th>${RANGE.map(ym => `<th class="n">${ym.slice(2).replace('-', '/')}</th>`).join('')}<th class="n">合計・最後</th></tr></thead><tbody>`;
@@ -592,7 +635,7 @@ async function loadDataAndShow() {
     try { MASTER = (await payrollGetFile('history/employee_master.json', { allow404: true })) || []; } catch (e) { MASTER = []; }
   }
   if (!MONTHS.length) throw new Error('給与データの月が見つかりません。');
-  await loadBonus();
+  await Promise.all([loadBonus(), loadJirei()]);
   const opts = MONTHS.map(m => `<option value="${m}">${m}</option>`).join('');
   $('#fromSel').innerHTML = opts; $('#toSel').innerHTML = opts;
   let g = '';
