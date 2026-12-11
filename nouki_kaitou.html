@@ -340,7 +340,8 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261211d"></script>
+<script src="import_planning_core.js?v=20261207d"></script>
+<script src="nouki_kaitou_core.js?v=20261211e"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -429,9 +430,11 @@ async function loadAll() {
         gget(`/drives/${d}/root:/${encodeURIComponent('品目手順マスタ.csv')}:/content`, 'buf').catch(() => null)]);
       await loadKj(d);
       S.auto = { histAt: hm.lastModifiedDateTime, hist, bomText: decodeText(bomBuf), stock, ship, routeText: routeBuf ? decodeText(routeBuf) : null };
-    })().catch(e => { S.auto = null; S.errs.push('注残（FUJIN のデータ）を読めませんでした。工場の計画のファイルにある注残で出しています：' + e.message); })
+    })().catch(e => { S.auto = null; S.errs.push('注残（FUJIN のデータ）を読めませんでした。工場の計画のファイルにある注残で出しています：' + e.message); }),
+    loadImport().catch(e => { S.impRaw = null; S.errs.push('輸入品（PAL・RIDE など）の設定・在庫を読めませんでした：' + e.message); })
   ];
   await Promise.all(jobs);
+  S.IMP = impBuild();
   S.xlKanri = S.FR ? S.FR.kanri : null;
   if (!S.FR && S.kj) {   // Excel が読めなくても、HTML の保存ファイルがあれば動く
     S.FR = { dates: [], frames: {}, frameOrder: [], orders: [], ships: [], models: {}, note: '', kanri: null, hol: null };
@@ -707,6 +710,9 @@ function applyAuto() {
     S.stockFrom = {};
     if (S.src === 'html') Object.keys(NC.LIFT_MODELS).forEach(m => { if (list.some(x => x.name === m)) return;
       const cts = (S.FR.kanri.counts || {})[m] || {}, today = iso(S.today), last = Object.keys(cts).filter(d => d < today && cts[d] != null).sort().pop();
+      /* 輸入品（PAL）：輸入品発注計画の在庫（フレーム＋完成品の合計）を起点にして、完組は足さない。入荷予定（発注済み）を足す（2026/12/11 花岡専務） */
+      const ip = impOf(m);
+      if (ip && ip.stock != null && ip.basis === 'anchor') { list.push({ name: m, start: day0(S.today), stock: ip.stock, noMake: true, inbound: ip.pos }); S.stockFrom[m] = '輸入品発注計画の在庫（フレーム＋完成品）'; return; }
       if (last) { const [y, mo, dd] = last.split('-').map(Number); list.push({ name: m, start: new Date(y, mo - 1, dd + 1), stock: +cts[last], count: true }); S.stockFrom[m] = `実棚（${+mo}/${dd} の夜）`; return; }
       let st = null; if (S.PL) [...new Set([m, ...Object.keys(NC.FRAME_CODES).filter(c => NC.FRAME_CODES[c] === m)])].flatMap(c => [c, c + '/E', c + '/T']).forEach(c => { const it = S.PL.items[c]; if (it && it.stock != null) st = (st || 0) + it.stock; });   // PAL-360L・LVC-75 なども同じ機種の在庫として足す
       S.stockFrom[m] = 'FUJIN の在庫'; list.push({ name: m, start: day0(S.today), stock: st == null ? 0 : st, fujin: true }); });
@@ -716,6 +722,53 @@ function applyAuto() {
     al.orders.forEach(o => { S.jd[NC.jno(o.no)] = { od: o.od, due: o.due }; });
   } catch (e) { S.errs.push('注残の計算ができませんでした。工場の計画のファイルにある注残で出しています：' + e.message); }
 }
+/* ---------- 輸入品（PAL・RIDE など）の在庫（2026/12/11 花岡専務） ----------
+   輸入品発注計画（import_planning.html）と同じ設定（import_planning.json）・同じ考え方で出す。
+   ・在庫：SMILE の有効在庫（有効在庫一覧表.csv を品目名で）。実棚の基準（設定の anchor）がある製品は
+           「実棚＋その後の入荷−売上」（PAL はフレーム＋完成品の合計）。入荷・売上は FUJIN の item_history.json から日付の月で数える
+           （発注計画は売上を年月度で数えるので、月末の数日だけずれることがある。重い売上ファイル 40MB 超を読まないため）
+   ・注残：item_history.json の受注残（remaining_qty）
+   ・入荷予定：確定済_購買発注一覧.csv の未入荷（発注計画と同じ条件） */
+const IP = window.ImportPlanningCore;
+const IMP_FILES = { config: 'import_planning.json', po: '確定済_購買発注一覧.csv', stock: '有効在庫一覧表.csv' };
+async function loadImport() {
+  S.impRaw = null; if (!IP) return;
+  const d = await smDrive(), f = n => `/drives/${d}/root:/${encodeURIComponent(n)}:/content`;
+  const csv = async (n, key) => IP.toObjects(IP.parseCsv(decodeText(await gget(f(n), 'buf'))), key);
+  const [config, stock, po] = await Promise.all([gget(f(IMP_FILES.config)), csv(IMP_FILES.stock, '品目名').catch(() => null), csv(IMP_FILES.po).catch(() => null)]);
+  S.impRaw = { config, stock, po };
+}
+function impBuild() {
+  const D = S.impRaw, H = S.auto && S.auto.hist; if (!D || !IP) return null;
+  const t = IP.todayJst(S.today), curYm = t.y * 100 + t.m, items = (H && H.items) || {}, hnames = (H && H.item_names) || {};
+  const ymOf = s => { const m = /^(\d{4})\D(\d{1,2})/.exec(String(s || '')); return m ? +m[1] * 100 + +m[2] : 0; };
+  const winYm = H ? ymOf(H.window_start) : 0;
+  const byYm = (codes, fld, k) => { const o = {}; codes.forEach(c => ((items[c] || {})[fld] || []).forEach(x => { const ym = ymOf(x.date); if (ym) o[ym] = (o[ym] || 0) + (+x.qty || 0) * (k == null ? 1 : k); })); return o; };
+  const addTo = (a, b) => { Object.keys(b).forEach(ym => { a[ym] = (a[ym] || 0) + b[ym]; }); return a; };
+  const orders = (codes, k) => [].concat(...codes.map(c => ((items[c] || {}).sales_orders || []).filter(o => (+o.remaining_qty || 0) > 0 && !/完納|取消/.test(o.complete || ''))
+    .map(o => ({ no: o.order_no, cust: o.customer || '', item: c, qty: (+o.remaining_qty) * (k == null ? 1 : k), due: o.due || o.shipment_date || '' }))));
+  const stockMap = D.stock ? IP.stockByName(D.stock) : null, out = { products: [], byCode: {} };
+  ((D.config && D.config.products) || []).forEach(p => {
+    const codes = (p.codes || []).map(IP.nk); if (!codes.length) return;
+    const names = {}; codes.forEach(c => { if (hnames[c]) names[c] = hnames[c]; }); Object.assign(names, p.stockNames || {});
+    (p.stockExclude || []).forEach(k => { delete names[k]; });
+    const sales = byYm(codes, 'sales'); let open = orders(codes);
+    (p.consume || []).forEach(cs => { const k = cs.ratio == null ? 1 : +cs.ratio, cc = (cs.codes || []).map(IP.nk); addTo(sales, byYm(cc, 'sales', k)); open = open.concat(orders(cc, k)); });
+    open.sort((a, b) => String(a.due).localeCompare(String(b.due)));
+    const smile = stockMap ? IP.currentStock(stockMap, names).value : null, rcodes = codes.concat((p.rcvCodes || []).map(IP.nk));
+    let stock = smile, basis = 'smile';
+    if (p.anchor && p.anchor.basis !== 'smile' && H && winYm && IP.addMonths(p.anchor.ym, 1) >= winYm) {
+      stock = IP.expectedFromAnchor(p.anchor.ym, p.anchor.qty, sales, byYm(rcodes, 'receipts'), curYm).expected; basis = 'anchor'; }
+    const pos = D.po ? IP.openPurchases(D.po, IP.codeSet({ codes: rcodes }), t).map(x => ({ date: new Date(x.due.y, x.due.m - 1, x.due.d), qty: x.qty })).sort((a, b) => a.date - b.date) : [];
+    const x = { key: p.key, name: p.name, codes, stock, basis, smile, anchor: p.anchor || null, open: { usable: !!H, list: open, total: open.reduce((s2, o) => s2 + o.qty, 0) }, pos,
+                alias: p.anchor ? [].concat(...(p.consume || []).map(cs => (cs.codes || []).map(IP.nk))) : [] };   // PAL-360L・/T も PAL として引く
+    out.products.push(x);
+  });
+  out.products.forEach(x => x.codes.forEach(c => { out.byCode[c] = x; }));
+  out.products.forEach(x => x.alias.forEach(c => { if (!out.byCode[c]) out.byCode[c] = x; }));
+  return out;
+}
+const impOf = code => S.IMP ? S.IMP.byCode[IP.nk(code)] || null : null;
 /* FUJIN（SMILE）の在庫：フレームの品目コード（末尾 V も合わせる）の在庫の合計。参考に並べる */
 function fujinStock(frame) {
   if (!S.PL) return null;
@@ -770,6 +823,7 @@ function afterLoad() {
   $('srcInfo').innerHTML = `<span>フレーム：${xl}</span>${note}<span>ハンドル・キャスター：${pl}</span>`;
   $('regenBtn').style.display = S.sample ? 'none' : '';
   const list = NC.modelList(S.FR, S.PL);
+  if (S.IMP) S.IMP.products.forEach(x => x.codes.forEach(c => { if (!list.some(m => NC.norm(m.code) === NC.norm(c))) list.push({ code: c, name: x.name }); }));
   $('modelList').innerHTML = list.map(m => `<option value="${esc(m.code)}">${esc(m.name)}</option>`).join('');
   S.edits = {};
   renderSug(); if ($('qModel').value) ask();
@@ -794,6 +848,7 @@ function ask() {
   if (!m) { $('result').innerHTML = ''; return; }
   const a = NC.answer(S.FR, S.PL, m, qty, S.today);
   S.last = a;
+  if (!a && impOf(m)) { impAnswer(impOf(m), m, qty); return; }
   if (!a) { $('result').innerHTML = `<div class="card"><div class="big ng">「${esc(m)}」が見つかりません</div><div class="sub">入力欄のプルダウンから選ぶか、型式を確かめてください。FUJIN の型式の部品にも、注残にも無い型式は出せません。</div></div>`; return; }
   let head;
   const B = a.BUFFER, bf = a.buf, bnk = bf.neck ? esc(bf.neck.label) : '';
@@ -812,7 +867,7 @@ function ask() {
   const low = a.parts.filter(p => p.units != null && p.units >= a.qty && p.units < LOW_UNITS);
   const rows = a.parts.map((p, i) => `<tr class="${p === a.neck ? 'neck' : ''}">
       <td>${esc(p.label)}${p.stockNote ? `<div class="sub" style="font-size:11px">${esc(p.stockNote)}</div>` : ''}<div class="sub" style="font-size:11px">${nextInText(p)}</div>${p.units != null && p.units < LOW_UNITS ? ` <span class="pill p-wn" title="あと ${LOW_UNITS}台分を切っています">残りわずか</span>` : ''}${p.noStock ? ' <span class="pill p-wn" title="起点在庫（月初などに数えた実在庫）">起点在庫 未入力</span>' : ''}</td>
-      <td><span class="pill ${p.src === 'Excel' ? 'p-x' : 'p-f'}" title="${p.src === 'Excel' ? '工場が入れた計画・実績から計算' : 'FUJIN（SMILE）の計画・手配・在庫から計算'}">${p.src === 'Excel' ? '工場の計画' : 'FUJIN'}</span></td>
+      <td><span class="pill ${p.src === 'Excel' ? 'p-x' : 'p-f'}" title="${p.src === 'Excel' ? '工場が入れた計画・実績から計算' : p.src === 'IMP' ? '輸入品発注計画と同じ在庫（実棚＋入荷−売上）と入荷予定（発注済み）から計算' : 'FUJIN（SMILE）の計画・手配・在庫から計算'}">${p.src === 'Excel' ? '工場の計画' : p.src === 'IMP' ? '発注計画' : 'FUJIN'}</span></td>
       <td class="n">${fmt(p.per)}</td><td class="n">${fmt(p.need)}</td>
       <td class="n">${p.avail != null && p.avail < 0 ? `<span class="act">${fmt(p.avail)}</span><div class="sub" style="font-size:11px">${fmt(-p.avail)}枚 不足</div>` : fmt(p.avail)}</td><td class="n"><b>${p.units == null ? '—' : fmt(p.units)}</b></td>
       <td>${p.whenBuf ? (p.whenBuf.after ? esc(p.whenBuf.label) : inStock(p.whenBuf.date) ? '<span class="pill p-ok">在庫あり</span>' : md(p.whenBuf.date) + (p.when && !p.when.after && inStock(p.when.date) ? ' <span class="pill p-wn" title="今ある数でも足りますが、予備を残すとこの日">ギリギリ</span>' : '')) : '<span class="pill p-ng">期間内なし</span>'}</td>
@@ -823,12 +878,37 @@ function ask() {
     ${a.notes.map(n => `<div class="warn">${esc(n)}</div>`).join('')}
     ${a.parts.filter(p => p.kind === 'frame').map(p => { const n = lateOrders(p.frame).length; return n ? `<div class="warn">フレーム ${esc(p.frame)}：出荷予定日を過ぎてまだ出ていない注残が ${n} 件あります（③引き当てで赤字の日）。見込み在庫では今日の時点で引いています。</div>` : ''; }).join('')}
     ${a.parts.filter(p => p.kind === 'frame').map(p => { const x = NC.frameShort(S.FR, p.frame, S.today); if (!x) return ''; const dt = x.first && x.first.date ? md(x.first.date) : (x.first ? esc(x.first.label) : '');
+      if (p.src === 'IMP') return x.totalShort ? `<div class="warn" style="background:var(--red-soft);color:var(--red-ink)"><b>${esc(p.frame)}：今の在庫と入荷予定では注残を全部は出せません。</b>全注残が 在庫＋入荷予定 より <b>${fmt(x.totalShort)}台</b> 多い → 発注が必要です。</div>` : x.short ? `<div class="warn"><b>${esc(p.frame)}：${dt}から見込み在庫がマイナスになります。</b>いちばん多いときで ${fmt(x.short)}台 足りません → 納期の相談か、入荷を早める必要があります。</div>` : '';
       return x.totalShort ? `<div class="warn" style="background:var(--red-soft);color:var(--red-ink)"><b>フレーム ${esc(p.frame)}：今の計画の数では注残を全部は出せません。</b>全注残が 在庫＋全計画 より <b>${fmt(x.totalShort)}枚</b> 多い → 工場に計画（${esc(NC.finalProcOf(p.frame))}）を増やしてもらう必要があります。</div>`
         : x.short ? `<div class="warn"><b>フレーム ${esc(p.frame)}：計画の数は足りていますが、${dt}から見込み在庫がマイナスになります。</b>このままだと、いちばん多いときで ${fmt(x.short)}枚 出荷できない日があります → 納期の変更（または計画を前倒し）の相談が必要です。</div>` : ''; }).join('')}
     ${a.parts.some(p => p.noStock) ? '<div class="warn">フレームの起点在庫（月初などに数えた実在庫）が入っていません。在庫 0 として計算しています。</div>' : ''}
     <div class="scroll"><table><thead><tr><th>部品</th><th>数字の出どころ</th><th class="n">取数</th><th class="n">必要数</th><th class="n">新規で出せる枚数</th><th class="n">あと何台分</th><th>${a.qty}台分がそろう日（予備 ${a.BUFFER}個を残す）</th><th>注残</th><th>詳細</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="sub" style="margin-top:8px">「新規で出せる枚数」＝今日から先で見込み在庫がいちばん少なくなるところ（その数までなら、ほかの注残に迷惑をかけずに出せる）。「あと何台分」＝それ ÷ 取数。マイナスは、今の計画では注残も出しきれないということ（工場に計画の追加を相談）。</div></div>`;
   enrichDates([].concat(...a.parts.map(p => p.orders.map(o => o.no))));
+}
+
+/* 輸入品（RIDE など、工場で作らないもの）の納期回答：輸入品発注計画の在庫 − 注残 で出せる台数。足りなければ入荷予定（発注済み）で */
+function impAnswer(x, input, qty) {
+  const o = x.open, ord = o.usable ? o.total : 0, stk = x.stock == null ? null : Math.floor(x.stock), free = stk == null ? null : stk - ord;   // RIDE はセット品で 0.5 台の在庫が出ることがあるので切り捨て
+  let cum = free == null ? null : free, when = null;
+  if (cum != null && cum < qty) for (const po of x.pos) { cum += po.qty; if (cum >= qty) { when = po.date; break; } }
+  const fromTxt = x.basis === 'anchor' ? `実棚 ${fmt(x.anchor.qty)}（${esc(x.anchor.label || '')}）＋その後の入荷−売上` : 'SMILE の有効在庫';
+  let head;
+  if (free == null) head = `<div class="big ng">${esc(x.name)}：在庫が分かりません</div><div class="sub">輸入品発注計画の在庫（有効在庫一覧表）にこの品目がありません。</div>`;
+  else if (free >= qty) head = `<div class="big ok">在庫あり：${qty}台なら 受注後すぐ出荷できます</div><div class="sub">在庫 ${fmt(stk)} − 注残 ${fmt(ord)} ＝ あと ${fmt(free)}台。</div>`;
+  else if (when) head = `<div class="big wn">${qty}台は、${md(when)} 入荷予定のあとになります</div><div class="sub">今の在庫から注残を引くと あと ${fmt(Math.max(0, free))}台。入荷予定（発注済み）を足すと ${md(when)} にそろいます。入荷が遅れることもあるので、仕入先の連絡で確かめてください。</div>`;
+  else head = `<div class="big ng">${qty}台は、今の在庫と入荷予定では足りません</div><div class="sub">あと ${fmt(Math.max(0, free))}台。発注が必要です（輸入品発注計画で確認）。</div>`;
+  const kp = `<div class="kpis">
+    <div class="kpi"><div class="l">在庫</div><div class="v">${fmt(stk)}<small> 台</small></div></div>
+    <div class="kpi"><div class="l">注残</div><div class="v">${o.usable ? fmt(ord) : '—'}<small> 台</small></div></div>
+    <div class="kpi"><div class="l">引き当て後（あと）</div><div class="v">${free == null ? '—' : fmt(free)}<small> 台</small></div></div>
+    <div class="kpi"><div class="l">品目</div><div class="v" style="font-size:15px">${esc(x.name)}</div></div></div>`;
+  const pos = x.pos.length ? `<table><thead><tr><th>入荷予定日（発注の納期）</th><th class="n">数量</th></tr></thead><tbody>${x.pos.map(p => `<tr><td>${md(p.date)}</td><td class="n">${fmt(p.qty)}</td></tr>`).join('')}</tbody></table>` : '<div class="sub">入荷予定（発注済みでまだ入っていないもの）はありません。</div>';
+  const ol = o.usable ? (o.list.length ? `<table><thead><tr><th>受注No</th><th>得意先</th><th>品目</th><th class="n">数量</th><th>納期</th></tr></thead><tbody>${o.list.map(r => `<tr><td>${esc(r.no)}</td><td>${esc(r.cust)}</td><td>${esc(r.item)}</td><td class="n">${fmt(r.qty)}</td><td>${esc(String(r.due || '—').replace(/^\d{4}\//, ''))}</td></tr>`).join('')}</tbody></table>` : '<div class="sub">注残はありません。</div>') : `<div class="warn">${esc(o.reason || '注残を判定できません')}</div>`;
+  $('result').innerHTML = `<div class="card">${head}${kp}
+    <div class="sub" style="margin:6px 0">在庫の出どころ：輸入品発注計画と同じ（${fromTxt}）。${x.basis === 'anchor' && x.smile != null ? `SMILE の数は ${fmt(x.smile)}。` : ''}</div>
+    <h3 style="margin:10px 0 4px;font-size:14px">入荷予定</h3><div class="scroll">${pos}</div>
+    <h3 style="margin:10px 0 4px;font-size:14px">注残（${o.usable ? o.list.length + '件' : '—'}）</h3><div class="scroll">${ol}</div></div>`;
 }
 
 /* ---------- 注残・出荷実績の明細（見出しを押すと並び替え） ---------- */
@@ -1803,7 +1883,7 @@ function allocHtml() {
       ['差（実棚−計算）', sl(dif), 'dif', null]];
     rows.forEach(([l, vals, k, aft], ri) => {
       const lab = ri === 0 ? `<td class="fx f1" rowspan="${rows.length}" id="fr-${esc(fn)}" style="vertical-align:top"><b>${esc(dn(fn))}</b>
-          <div class="sub" style="font-weight:400;font-size:10.5px;line-height:1.4;margin-top:2px">起点 ${f.start ? mdS(f.start) : '—'}<br><span title="${esc((S.stockFrom || {})[fn] ? '起点在庫は ' + S.stockFrom[fn] : '起点在庫')}">在庫 ${f.stock0 == null ? '未入力' : fmt(f.stock0)}${(S.stockFrom || {})[fn] ? `<small>（${(S.stockFrom || {})[fn].startsWith('実棚') ? '実棚' : 'FUJIN'}）</small>` : ''}</span>${sh && sh.total != null ? `<br><span class="${sh.total < 0 ? 'neg2' : 'pos'}" style="font-weight:700" title="全体の余裕＝在庫＋全計画−全注残。マイナスは計画の数では注残を出しきれない（増産が必要）">全体 ${sh.total < 0 ? '−' + fmt(-sh.total) : '＋' + fmt(sh.total)}</span>` : ''}${late ? `<br><span style="color:var(--red-ink);font-weight:700">期限切れ ${late}件</span>` : ''}</div></td>` : '';
+          <div class="sub" style="font-weight:400;font-size:10.5px;line-height:1.4;margin-top:2px">起点 ${f.start ? mdS(f.start) : '—'}<br><span title="${esc((S.stockFrom || {})[fn] ? '起点在庫は ' + S.stockFrom[fn] : '起点在庫')}">在庫 ${f.stock0 == null ? '未入力' : fmt(f.stock0)}${(S.stockFrom || {})[fn] ? `<small>（${(S.stockFrom || {})[fn].startsWith('実棚') ? '実棚' : (S.stockFrom || {})[fn].startsWith('輸入品') ? '発注計画' : 'FUJIN'}）</small>` : ''}</span>${sh && sh.total != null ? `<br><span class="${sh.total < 0 ? 'neg2' : 'pos'}" style="font-weight:700" title="全体の余裕＝在庫＋全計画−全注残。マイナスは計画の数では注残を出しきれない（増産が必要）">全体 ${sh.total < 0 ? '−' + fmt(-sh.total) : '＋' + fmt(sh.total)}</span>` : ''}${late ? `<br><span style="color:var(--red-ink);font-weight:700">期限切れ ${late}件</span>` : ''}</div></td>` : '';
       body += `<tr class="${k}${ri === 0 ? ' blk' : ''}">${lab}<td class="fx f2w">${l}</td><td class="fx fsum">${sums[ri]}</td>` + vals.map((v, i) => {
         const d = ds[i]; let cls = 'c ' + dayCls(d), attr = '';
         if (k === 'ord' && v > 0) { cls += ' clk' + (d < t0 ? ' late' : ''); attr = ` data-od="${esc(fn)}|${iso(d)}" title="クリックで明細"`; }
