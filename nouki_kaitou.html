@@ -1170,19 +1170,19 @@ async function loadFj() {
   out.range = rng;   // ファイルに入っている日の範囲（範囲の外の日は比べない）
   return out;
 }
-/* 行ごとに、FUJIN のどの数と比べるか（計画は最後の工程だけ）。2026/12/11 室長の決定：内作でも外注でも同じ行に FUJIN の実績を入れる
-   ・出しの行（メッキ出し）       → 支給（子品目ｺｰﾄﾞ）
-   ・戻り・入荷・社外の行          → 受入
-   ・社内の工程の行                → 製造実績（品目コード＋手順№）＋ 外注に出したときの受入（その品目コード）
-   ・手順№が無い社内の工程        → 紐付けなし（比べない。全手順を足すと多く数えるため） */
+/* 行ごとに、FUJIN のどの数と比べるか（計画は最後の工程だけ）。2026/12/11 室長の決定
+   ・出しの行（工程名に「出し」。メッキ出し）→ 支給（子品目ｺｰﾄﾞ）
+   ・それ以外で手順№がある行 → 製造実績（品目コード＋手順№）＋ 受入（その品目コード）。品目手順マスタの内外区分（社内／社外）は見ない（⑧）
+     DA の絞りのように、マスタは社外でも社内でやる日があり、内作・外作が都度変わるため。紐付けの品目コードは工程が1つだけなので二重にならない
+   ・手順№が無い行 → 受入だけ */
 function fjSrc(r) {
   const x = NC.procInfoOf(S.procInfo, r.item, r.proc); if (!x || !x.code) return null;
   const codes = String(x.code).split('／').map(c => c.trim()).filter(Boolean), no = String(x.no || '').trim();
-  const kind = /出し/.test(r.proc) ? 'ship' : (/戻り|入荷/.test(r.proc) || /外/.test(x.io || '')) ? 'recv' : no ? 'mfg' : 'nomap';
+  const kind = /出し/.test(r.proc) ? 'ship' : no ? 'mfg' : 'recv';
   const F = S.fj || {}, fin = r.proc === NC.finalProc(r.item);
   /* 計画は、FUJIN にその品目の計画が1件でもあるときだけ比べる（まだ FUJIN に計画を入れていない品目を赤だらけにしない） */
   const plan = fin && !!F.plan && codes.some(c => F.plan[c] && Object.keys(F.plan[c]).length);
-  return { codes, no, kind, plan, fin, files: kind === 'mfg' ? ['mfg', 'recv'] : kind === 'nomap' ? [] : [kind] };
+  return { codes, no, kind, plan, fin, files: kind === 'mfg' ? ['mfg', 'recv'] : [kind] };
 }
 /* ファイルが比べられる日か。ファイルに入っている日の範囲の中で、しかも書き出した日の前日まで（書き出した日はその日の途中までしか入っていない） */
 function fjInRange(f, dd) {
@@ -1202,7 +1202,7 @@ function fjVal(src, k, dd) {
   const F = S.fj; if (!F || F.err || !src) return null;
   const sum = (M, key) => src.codes.reduce((t, c) => t + ((M[key(c)] || {})[dd] || 0), 0);
   if (k === 'p') { if (!src.plan || !F.ok.plan) return null; return { v: sum(F.plan, c => c), stale: fjStale('plan'), used: ['plan'] }; }
-  /* 社内の工程は製造実績が比べられる日だけ。受入（外注に出した分）が比べられない日は、足せていないので古いデータと同じ扱い（灰色） */
+  /* 製造実績＋受入で数える行は、製造実績が比べられる日だけ。受入が比べられない日は、足せていないので古いデータと同じ扱い（灰色） */
   if (src.kind === 'mfg' && !fjInRange('mfg', dd)) return null;
   const used = src.files.filter(f => fjInRange(f, dd)); if (!used.length) return null;
   let v = 0;
@@ -1244,7 +1244,7 @@ function fjCheckHtml() {
   const noPlan = [...new Set(K.rows.filter(r => inSel(r) && inFac(r.item)).map(r => ({ r, s: fjSrc(r) })).filter(x => x.s && x.s.fin && !x.s.plan).map(x => dn(x.r.item)))];
   const ok = !pl.length && !ac.length, nRed = l => l.filter(x => !x.stale).length;
   return `<details class="chk fjc${ok ? ' ok' : ''}"${S.fjOpen ? ' open' : ''}><summary><span class="chk-h">FUJIN との照合</span>${ok ? '<span class="tag okt">✓ 今日の前後2週間は計画・実績とも同じ</span>' : `<span class="tag wn">計画 ${pl.length}か所・実績 ${ac.length}か所 違う（うち古いデータでない所 計画 ${nRed(pl)}・実績 ${nRed(ac)}＝マスの赤い F○）</span>`}<span class="chk-n">押すと一覧</span></summary>
-    <div class="sub" style="margin:6px 0">マスの右上の <b>F○</b> が FUJIN の数（赤＝アプリと違う）。計画＝FUJIN の生産計画（K製番。全周ゴム・完組の行だけ）、実績＝社内の工程は FUJIN の製造実績＋外注に出したときの受入、メッキ出しは支給、メッキ戻り・入荷は受入（消費税の行は除き、返品は引く）。書き出した日はその日の途中までしか入っていないので、比べるのは書き出した日の前日まで。灰色の F○＝古いデータ。FUJIN の書き出し：計画 ${st(S.fj.at.plan)}・製造実績 ${st(S.fj.at.mfg)}・支給 ${st(S.fj.at.ship)}・受入 ${st(S.fj.at.recv)} 時点（最新は右下の「↻ 最新にする」）</div>
+    <div class="sub" style="margin:6px 0">マスの右上の <b>F○</b> が FUJIN の数（赤＝アプリと違う）。計画＝FUJIN の生産計画（K製番。全周ゴム・完組の行だけ）、実績＝メッキ出しは支給、それ以外は FUJIN の製造実績（品目コード＋手順№）＋受入（手順№が無い行は受入だけ。マスタの社内・社外は見ない）（消費税の行は除き、返品は引く）。書き出した日はその日の途中までしか入っていないので、比べるのは書き出した日の前日まで。灰色の F○＝古いデータ。FUJIN の書き出し：計画 ${st(S.fj.at.plan)}・製造実績 ${st(S.fj.at.mfg)}・支給 ${st(S.fj.at.ship)}・受入 ${st(S.fj.at.recv)} 時点（最新は右下の「↻ 最新にする」）</div>
     ${noPlan.length ? `<div class="sub" style="margin-top:6px">FUJIN にまだ計画（K製番）が無い品目（計画は比べていません）：${noPlan.map(esc).join('・')}</div>` : ''}
     ${tbl('計画が違う所', pl)}${tbl('実績が違う所（今日まで）', ac)}</details>`;
 }
