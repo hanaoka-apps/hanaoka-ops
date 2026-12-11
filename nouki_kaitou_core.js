@@ -309,7 +309,7 @@
     return {
       kind: 'frame_kanri', version: 1, procVer: 2, savedAt: meta && meta.savedAt || null, savedBy: meta && meta.savedBy || null,
       from: iso[0], to: iso[iso.length - 1],
-      rows: kanri.rows.map(function (r) { return { item: r.item, proc: r.proc, note: r.note || '', plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act) }; }),
+      rows: kanri.rows.map(function (r) { var o = { item: r.item, proc: r.proc, note: r.note || '', plan: pick(r.plan), rec: pick(r.rec), act: pick(r.act) }; if (r.io) o.io = r.io; return o; }),   // io＝内作／外作（第三工場の工程。2026/12/11）
       caps: (meta && meta.caps) || kanri.caps || {},          // 工程ごとの 1 日の能力（例 { スポット: 100 }）
       counts: (meta && meta.counts) || kanri.counts || {},    // 工場が夜に数えた実棚（例 { DA: { '2026-12-02': 90 } }）
       countCalc: (meta && meta.countCalc) || kanri.countCalc || {},   // 実棚を入れたときの計算上の在庫（あとから違いを見るため）
@@ -327,7 +327,7 @@
       if (items.indexOf(r.item) < 0) items.push(r.item);
       if (LIFT_MODELS[r.item] === 'lev' && r.proc === 'テーブル・入荷') r = Object.assign({}, r, { proc: 'テーブル・ロボット溶接' });   // 12/3 の名前の直し
       var rn = !(js.procVer >= 2) && PROC_RENAME[r.item] && PROC_RENAME[r.item][r.proc]; if (rn) r = Object.assign({}, r, { proc: rn });   // 12/9 の名前の直し（前の形のファイルだけ）
-      return { item: r.item, proc: r.proc, note: r.note || '', plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) };
+      var o = { item: r.item, proc: r.proc, note: r.note || '', plan: arr(r.plan), rec: arr(r.rec), act: arr(r.act) }; if (r.io) o.io = r.io; return o;
     });
     rows = mergeShared(rows, dates.length);
     Object.keys(SHARED).forEach(function (sh) { if (items.indexOf(sh) < 0 && rows.some(function (r) { return r.item === sh; })) items.push(sh); });
@@ -785,7 +785,7 @@
     l.push('完組'); PROCS_OF[m] = l;
   });
   /* 工場：'3'＝第三工場（リフト・レベラー）、'1'＝第一工場（台車のフレーム） */
-  function factoryOf(item) { return LIFT_MODELS[item] ? '3' : '1'; }
+  function factoryOf(item) { return LIFT_MODELS[String(item).split('・')[0]] ? '3' : '1'; }   // 「UDL15・テーブル」（部品の実棚）も第三工場
   /* 「完成」とする最後の工程。指定がなければ全周ゴム */
   function finalProc(item) { var l = PROCS_OF[item]; return l ? l[l.length - 1] : '全周ゴム'; }
   function finalProcOf(frameName) { return finalProc(FRAME_ITEM_OF[frameName] || frameName); }
