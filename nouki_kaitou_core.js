@@ -936,6 +936,8 @@
     if (FRAME_CODES[c]) return FRAME_CODES[c];
     var m = /^(.+)\/(E|T|TEL)$/.exec(String(code || '').trim());          // リフト・レベラーの /E（輸出）・/T（特）は元の型式
     if (m && LIFT_MODELS[m[1]]) return m[1];
+    var j = /^(.+)J$/.exec(c);                                               // ダンディレベラーのジャバラ付き（UDLV15J など）も元の型式で数える（2026/12/11 花岡専務）
+    if (j && LIFT_MODELS[j[1]]) return j[1];
     return null;
   }
   /* CSV の文字列 → 行（配列）の配列。タブ区切りかカンマ区切りかは見出しで決める。"" で囲んだ値も読む */
