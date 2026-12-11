@@ -94,7 +94,7 @@
   .chip:hover,.chip[aria-pressed=true]{background:var(--navy-soft);border-color:var(--navy);color:var(--navy)}
   .chip small{color:var(--sub);margin-left:4px}
   /* 第三工場の品目：選んだシリーズは塗りつぶし。その中身（中分類・機種）は下の段に色付きで出す */
-  .chip.big[aria-pressed=true]{background:var(--navy);border-color:var(--navy);color:#fff}
+  .chip.ser[aria-pressed=true]{background:var(--navy);border-color:var(--navy);color:#fff}
   .grpRow{flex-basis:100%;display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:6px 10px;margin-top:2px;background:var(--navy-soft);border-radius:10px}
   .grpRow .chip{background:var(--surface)} .grpRow .chip[aria-pressed=true]{background:var(--navy);border-color:var(--navy);color:#fff}
   .grpRow.lv2{margin-left:18px;background:#eef1f8}
@@ -340,7 +340,7 @@
 <div id="sheet" role="dialog" aria-modal="true"><div class="card"><div class="hd"><h2 id="sTitle"></h2><button class="btn ghost" id="sClose">閉じる</button></div><div id="sBody"></div></div></div>
 
 <script src="rpa_queue.js"></script>
-<script src="nouki_kaitou_core.js?v=20261211c"></script>
+<script src="nouki_kaitou_core.js?v=20261211d"></script>
 <script>
 const NC = NoukiCore;
 /* 読むファイル（SharePoint）。ID は接続先の設定で、秘密ではない */
@@ -929,12 +929,24 @@ async function showProcInfo(item, proc) {
   if ($('sheet').classList.contains('on') && $('sTitle').textContent.startsWith('FUJIN の番号')) $('sBody').innerHTML = head + body;
 }
 function allProcs(K) { const out = []; (K ? K.rows : []).forEach(r => { if (inGrp(r.item) && !out.includes(r.proc)) out.push(r.proc); }); return out; }
+/* 第三工場の工程の札は、部品ごとに分けず工程の種類でまとめる（2026/12/11 花岡専務）。
+   S.proc が '#溶接' のように # で始まるときは、その種類の工程（全部の部品）を出す。ロボット溶接も「溶接」に入れる */
+const STEP_ORDER = ['溶接', '入荷', '塗装出し', '塗装戻り', '完組'];
+const stepOf = proc => { const s = String(proc).split('・').pop(); return /溶接$/.test(s) ? '溶接' : s; };
+const isStepSel = () => /^#/.test(S.proc || '');
+function procMatch(proc) { return !S.proc || (isStepSel() ? stepOf(proc) === S.proc.slice(1) : proc === S.proc); }
 function renderProcChips() {
   const ps = S.FR && S.FR.kanri ? allProcs(S.FR.kanri) : [];
-  if (S.proc && !ps.includes(S.proc)) S.proc = '';
-  $('procChips').innerHTML = ['', ...ps].map(p => `<button class="chip" data-p="${esc(p)}" aria-pressed="${S.proc === p}">${p ? esc(pn(p)) : '全部'}</button>`).join('');
+  let list = ps, label = p => pn(p);
+  if (S.fac === '3') {
+    const st = []; ps.forEach(p => { const k = stepOf(p); if (!st.includes(k)) st.push(k); });
+    const ix = k => { const i = STEP_ORDER.indexOf(k); return i < 0 ? 99 : i; };
+    list = st.sort((a, b) => ix(a) - ix(b)).map(k => '#' + k); label = p => p.slice(1);
+  }
+  if (S.proc && !list.includes(S.proc)) S.proc = '';
+  $('procChips').innerHTML = ['', ...list].map(p => `<button class="chip" data-p="${esc(p)}" aria-pressed="${S.proc === p}">${p ? esc(label(p)) : '全部'}</button>`).join('');
 }
-function inSel(r) { return inGrp(r.item) && (!S.proc || r.proc === S.proc); }
+function inSel(r) { return inGrp(r.item) && procMatch(r.proc); }
 /* 工場の切り替え（第一工場＝台車のフレーム／第三工場＝リフト・レベラー）。前に選んだ工場を覚える */
 function inFac(item) { return NC.factoryOf(item) === S.fac; }
 function capOf(proc) { if (proc in S.capEdits) return S.capEdits[proc]; const c = S.FR.kanri.caps || {}; return c[proc] != null ? c[proc] : null; }
@@ -966,12 +978,12 @@ function renderGrpChips() {
     const selB = LIFT_BIG.some(x => x[0] === selC) ? selC : bigOf(selC);   // その大分類
     const selS = LIFT_SUB[selC] ? selC : '';                               // その中分類
     const models = cs => gs.filter(g => cs.includes(clsOf(g)));
-    const html = [chip('', '全部', !S.grp, 'big')], rows = [];
+    const html = [chip('', '全部', !S.grp, 'ser')], rows = [];
     /* 1段目＝シリーズ（大分類）。選んだシリーズの中身は2段目、ダンディレベラーの機種は3段目に出す */
     LIFT_BIG.forEach(([k, lab, cs]) => {
       if (!models(cs).length) return;
       const open = selB === k;
-      html.push(chip('@' + k, lab + (open ? ' ▾' : ' ▸'), open, 'cls big'));
+      html.push(chip('@' + k, lab + (open ? ' ▾' : ' ▸'), open, 'cls ser'));
       if (!open) return;
       if (cs.length === 1) { rows.push(`<span class="grpRow">${models(cs).map(m => chip(m, dnLong(m), S.grp === m)).join('')}</span>`); return; }
       let lv2 = '';
@@ -1378,7 +1390,7 @@ function gridHtml(K) {
   const head = `<tr><th class="fx f1">品目</th><th class="fx f2">工程</th><th class="fx f5" title="絞りの外作（入荷）・内作">内外作</th><th class="fx f3">区分</th><th class="fx f4" title="表の始め（${mdS(K.dates[0])}）からの数。計画の行＝実績＋今日からの計画、実績の行＝実績だけ">累計<br><small>${mdS(K.dates[0])}から</small></th><th class="fx f6" title="昨日までの実績−計画。今日の実績を入れた行は、今日の分も入れる">遅延<br><small>実績を入れた日まで</small></th>` +
     ds.map(d => `<th class="${dayCls(d)}">${mdS(d)}<br>${WD[d.getDay()]}</th>`).join('') + '</tr>';
   let prev = '', body = '';
-  const T0 = day0(t), byProc = S.order === 'proc';
+  const T0 = day0(t), byProc = S.order === 'proc' || isStepSel();   // 工程の種類を選んだときも、工程ごとに合計の行を出す
   let order = K.rows.map((r, ri) => ri).filter(ri => inSel(K.rows[ri]));
   if (byProc) { const pl = procList(K); order.sort((x, y) => pl.indexOf(K.rows[x].proc) - pl.indexOf(K.rows[y].proc) || x - y); }
   order.forEach(ri => {
