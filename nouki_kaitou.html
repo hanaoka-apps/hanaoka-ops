@@ -998,7 +998,7 @@ function renderPlan() {
   else {
     const fr = S.FR.frameOrder ? S.FR.frameOrder.filter(f => inFac(f) && (!S.grp || NC.frameInGroup(f, S.grp))) : [];
     const chk = S.view !== 'work' && fr.length && S.FR.autoOrders ? factoryCheckHtml(fr) : '';
-    $('planCheck').innerHTML = tab === 'plan' && chk ? salesCheckHtml(fr) + chk : '';
+    $('planCheck').innerHTML = (tab === 'plan' && chk ? salesCheckHtml(fr) + chk : '') + (tab === 'plan' && (S.view === 'day' || S.view === 'load') ? fjStaleHtml() : '');
     /* 流れのチェック（ロット）と FUJIN との照合は、表の下に置く（表の上を広くする。マスの ⚠・F○ は表に出る。2026/12/11 花岡専務） */
     $('planCheck2').innerHTML = (tab === 'plan' && S.view !== 'work' ? flowCheckHtml() : '') + (tab === 'plan' && S.view === 'day' && S.fjOn ? fjCheckHtml() : '');
     $('planBody').innerHTML = (S.view === 'month' ? monthHtml(K) : S.view === 'load' ? loadHtml(K) : S.view === 'work' ? workHtml(K) : gridHtml(K));
@@ -1113,42 +1113,79 @@ async function loadFj() {
   const rng = {}, add = (M, key, dd, q, nm) => { if (!dd) return; if (nm) { const g = rng[nm] || (rng[nm] = [dd, dd]); if (dd < g[0]) g[0] = dd; if (dd > g[1]) g[1] = dd; } if (!key || !q) return; const o = M[key] || (M[key] = {}); o[dd] = (o[dd] || 0) + q; };
   const out = { plan: {}, mfg: {}, mfgAll: {}, ship: {}, recv: {}, at: { plan: tp, mfg: ta, ship: ts, recv: tr }, ok: { plan: !!P, mfg: !!A, ship: !!Sh, recv: !!R } };
   if (P && P.length) { const h = P[0], iC = col(h, '品目ｺｰﾄﾞ', '品目コード'), iD = col(h, '生産計画日付'), iQ = col(h, '生産計画数量'), iS = col(h, '製番状態区分名');
+    if (iC < 0 || iD < 0 || iQ < 0) out.ok.plan = false;
     P.slice(1).forEach(r => { if (iS >= 0 && /取消|削除/.test(r[iS] || '')) return; add(out.plan, (r[iC] || '').trim(), day(r[iD]), num(r[iQ])); }); }
   if (A && A.length) { const h = A[0], iC = col(h, '品目ｺｰﾄﾞ', '品目コード'), iD = col(h, '伝票日付'), iN = col(h, '手順№', '手順No'), iQ = col(h, '報告数量');
+    if (iC < 0 || iD < 0 || iQ < 0 || iN < 0) out.ok.mfg = false;
     A.slice(1).forEach(r => { const c = (r[iC] || '').trim(), dd = day(r[iD]), q = num(r[iQ]); add(out.mfg, c + '|' + String(r[iN] || '').trim(), dd, q, 'mfg'); add(out.mfgAll, c, dd, q); }); }
   if (Sh && Sh.length) { const h = Sh[0], iC = col(h, '子品目ｺｰﾄﾞ', '子品目コード'), iD = col(h, '伝票日付'), iQ = col(h, '数量');
+    if (iC < 0 || iD < 0 || iQ < 0) out.ok.ship = false;
     Sh.slice(1).forEach(r => add(out.ship, (r[iC] || '').trim(), day(r[iD]), num(r[iQ]), 'ship')); }
-  if (R && R.length) { const h = R[0], iC = col(h, '品目ｺｰﾄﾞ', '品目コード'), iD = col(h, '伝票日付'), iQ = col(h, '受入数量');
-    R.slice(1).forEach(r => add(out.recv, (r[iC] || '').trim(), day(r[iD]), num(r[iQ]), 'recv')); }
+  /* 受入：明細区分名が「消費税」の行は除く。返品（返品区分が 0 以外）は引く（数がプラスで出ていてもマイナスで出ていても引く。2026/12/11 室長） */
+  if (R && R.length) { const h = R[0], iC = col(h, '品目ｺｰﾄﾞ', '品目コード'), iD = col(h, '伝票日付'), iQ = col(h, '受入数量'), iK = col(h, '明細区分名'), iRt = col(h, '返品区分');
+    if (iC < 0 || iD < 0 || iQ < 0) out.ok.recv = false;
+    else R.slice(1).forEach(r => { if (iK >= 0 && /消費税/.test(r[iK] || '')) return; let q = num(r[iQ]);
+      if (iRt >= 0 && String(r[iRt] || '').trim() !== '' && String(r[iRt]).trim() !== '0') q = -Math.abs(q);
+      add(out.recv, (r[iC] || '').trim(), day(r[iD]), q, 'recv'); }); }
   out.range = rng;   // ファイルに入っている日の範囲（範囲の外の日は比べない）
   return out;
 }
-/* 行ごとに、FUJIN のどの数と比べるか（計画は最後の工程だけ） */
+/* 行ごとに、FUJIN のどの数と比べるか（計画は最後の工程だけ）。2026/12/11 室長の決定：内作でも外注でも同じ行に FUJIN の実績を入れる
+   ・出しの行（メッキ出し）       → 支給（子品目ｺｰﾄﾞ）
+   ・戻り・入荷・社外の行          → 受入
+   ・社内の工程の行                → 製造実績（品目コード＋手順№）＋ 外注に出したときの受入（その品目コード）
+   ・手順№が無い社内の工程        → 紐付けなし（比べない。全手順を足すと多く数えるため） */
 function fjSrc(r) {
   const x = NC.procInfoOf(S.procInfo, r.item, r.proc); if (!x || !x.code) return null;
   const codes = String(x.code).split('／').map(c => c.trim()).filter(Boolean), no = String(x.no || '').trim();
-  const kind = /^鍍金出し$/.test(r.proc) ? 'ship' : (/外/.test(x.io || '') || !no || /入荷/.test(r.proc)) ? 'recv' : 'mfg';
+  const kind = /出し/.test(r.proc) ? 'ship' : (/戻り|入荷/.test(r.proc) || /外/.test(x.io || '')) ? 'recv' : no ? 'mfg' : 'nomap';
   const F = S.fj || {}, fin = r.proc === NC.finalProc(r.item);
   /* 計画は、FUJIN にその品目の計画が1件でもあるときだけ比べる（まだ FUJIN に計画を入れていない品目を赤だらけにしない） */
   const plan = fin && !!F.plan && codes.some(c => F.plan[c] && Object.keys(F.plan[c]).length);
-  return { codes, no, kind, plan, fin };
+  return { codes, no, kind, plan, fin, files: kind === 'mfg' ? ['mfg', 'recv'] : kind === 'nomap' ? [] : [kind] };
 }
-function fjVal(src, k, isoDay) {
+/* ファイルが比べられる日か。ファイルに入っている日の範囲の中で、しかも書き出した日の前日まで（書き出した日はその日の途中までしか入っていない） */
+function fjInRange(f, dd) {
+  const F = S.fj, g = (F.range || {})[f]; if (!g || !F.ok[f]) return false;
+  let end = g[1]; const at = F.at[f]; if (at) { const a = new Date(at); const prev = iso(new Date(a.getFullYear(), a.getMonth(), a.getDate() - 1)); if (prev < end) end = prev; }
+  return dd >= g[0] && dd <= end;
+}
+/* FUJIN のデータが古いか：前の出勤日の夜（17:00）より前に書き出したファイル。古いファイルを使うマスは赤にせず灰色 */
+function fjStale(f) {
+  const F = S.fj; if (!F || !F.at || !F.at[f]) return true;
+  const t = day0(S.today); let d = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1);
+  for (let k = 0; k < 10 && NC.isOff(S.FR.hol, d); k++) d = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
+  return new Date(F.at[f]) < new Date(d.getFullYear(), d.getMonth(), d.getDate(), 17, 0);
+}
+/* { v: FUJIN の数, stale: 古いファイルを使ったか, used: 使ったファイル } 。比べられる日でなければ null */
+function fjVal(src, k, dd) {
   const F = S.fj; if (!F || F.err || !src) return null;
-  if (k === 'p') { if (!src.plan) return null; return src.codes.reduce((t, c) => t + ((F.plan[c] || {})[isoDay] || 0), 0); }
-  if (src.kind === 'ship') return src.codes.reduce((t, c) => t + ((F.ship[c] || {})[isoDay] || 0), 0);
-  if (src.kind === 'recv') return src.codes.reduce((t, c) => t + ((F.recv[c] || {})[isoDay] || 0), 0);
-  return src.codes.reduce((t, c) => t + (((src.no ? F.mfg[c + '|' + src.no] : F.mfgAll[c]) || {})[isoDay] || 0), 0);
+  const sum = (M, key) => src.codes.reduce((t, c) => t + ((M[key(c)] || {})[dd] || 0), 0);
+  if (k === 'p') { if (!src.plan || !F.ok.plan) return null; return { v: sum(F.plan, c => c), stale: fjStale('plan'), used: ['plan'] }; }
+  /* 社内の工程は製造実績が比べられる日だけ。受入（外注に出した分）が比べられない日は、足せていないので古いデータと同じ扱い（灰色） */
+  if (src.kind === 'mfg' && !fjInRange('mfg', dd)) return null;
+  const used = src.files.filter(f => fjInRange(f, dd)); if (!used.length) return null;
+  let v = 0;
+  used.forEach(f => { v += f === 'ship' ? sum(F.ship, c => c) : f === 'recv' ? sum(F.recv, c => c) : sum(F.mfg, c => c + '|' + src.no); });
+  return { v, stale: used.some(fjStale) || used.length < src.files.length, used };
 }
-/* マスに付ける FUJIN の数（data-fj）と違うかどうか。実績は今日まで、計画は全部の日 */
+/* マスに付ける FUJIN の数（data-fj）と違うかどうか。実績は今日まで、計画は全部の日。古いデータのマスは赤にしない（stale） */
 function fjCell(ri, k, di, src) {
   if (!S.fjOn || !S.fj || S.fj.err || !src) return null;
   const K = S.FR.kanri, dd = iso(K.dates[di]);
-  if (k === 'a') { if (K.dates[di] > S.today) return null; const g = (S.fj.range || {})[src.kind]; if (!g || dd < g[0] || dd > g[1]) return null; }
-  const f = fjVal(src, k, dd); if (f == null) return null;
-  const v = kval(ri, k, di) || 0;
+  if (k === 'a' && K.dates[di] > S.today) return null;
+  const r = fjVal(src, k, dd); if (!r) return null;
+  const v = kval(ri, k, di) || 0, f = r.v;
   if (!f && !v) return null;
-  return { f, diff: f !== v };
+  return { f, diff: f !== v, stale: r.stale, used: r.used };
+}
+const FJ_NAME = { plan: '計画（生産計画出力）', mfg: '製造実績', ship: '支給', recv: '受入' };
+/* 表の上：FUJIN のデータが古いときだけ大きく知らせる（2026/12/11 室長：データの止まりが「入力の違い」に見えないように） */
+function fjStaleHtml() {
+  if (!S.fjOn || S.sample || !S.fj || S.fj.err) return '';
+  const st = Object.keys(FJ_NAME).filter(f => S.fj.ok[f] && fjStale(f)), bad = Object.keys(FJ_NAME).filter(f => !S.fj.ok[f]);
+  if (!st.length && !bad.length) return '';
+  return `<div class="chk fjstale"><span class="chk-h">⚠ FUJIN のデータが古い</span>${st.map(f => `<span class="tag wn">${FJ_NAME[f]} ${esc(stamp(S.fj.at[f]))} 時点</span>`).join('')}${bad.map(f => `<span class="tag ng">${FJ_NAME[f]}が読めませんでした</span>`).join('')}<span class="chk-n">このデータを使うマスの F○ は赤にせず灰色にしています（違いは入力の違いとは限りません）</span></div>`;
 }
 /* 表の上：FUJIN との照合のまとめ（今日の前後2週間） */
 function fjCheckHtml() {
@@ -1158,16 +1195,16 @@ function fjCheckHtml() {
   const K = S.FR.kanri, T = NC.todayIndex(K.dates, S.today), lo = Math.max(0, T - 14), hi = Math.min(K.dates.length - 1, T + 14), pl = [], ac = [];
   K.rows.forEach((r, ri) => { if (!inSel(r) || !inFac(r.item)) return; const src = fjSrc(r); if (!src) return;
     for (let di = lo; di <= hi; di++) {
-      const p = src.plan ? fjCell(ri, 'p', di, src) : null; if (p && p.diff) pl.push({ r, di, a: kval(ri, 'p', di) || 0, f: p.f });
-      const a = di <= T ? fjCell(ri, 'a', di, src) : null; if (a && a.diff) ac.push({ r, di, a: kval(ri, 'a', di) || 0, f: a.f });
+      const p = src.plan ? fjCell(ri, 'p', di, src) : null; if (p && p.diff) pl.push({ r, di, a: kval(ri, 'p', di) || 0, f: p.f, stale: p.stale });
+      const a = di <= T ? fjCell(ri, 'a', di, src) : null; if (a && a.diff) ac.push({ r, di, a: kval(ri, 'a', di) || 0, f: a.f, stale: a.stale, used: a.used });
     } });
   const st = v => v ? esc(stamp(v)) : '—';
-  const line = x => `<tr><td class="l">${esc(dn(x.r.item))} ${esc(pn(x.r.proc))}</td><td>${mdS(K.dates[x.di])}</td><td class="n">${fmt(x.a)}</td><td class="n"><b>${fmt(x.f)}</b></td><td class="n ${x.f - x.a < 0 ? 'neg' : ''}">${x.f - x.a > 0 ? '+' : ''}${fmt(x.f - x.a)}</td></tr>`;
-  const tbl = (t, list) => `<h3 class="zh">${t} <span class="zn">${list.length}か所</span></h3>` + (list.length ? `<div class="scroll"><table class="mt"><thead><tr><th class="l">品目・工程</th><th>日</th><th class="n">アプリ</th><th class="n">FUJIN</th><th class="n">差</th></tr></thead><tbody>${list.map(line).join('')}</tbody></table></div>` : '<div class="sub zempty">違いはありません</div>');
+  const line = x => `<tr${x.stale ? ' class="sub"' : ''}><td class="l">${esc(dn(x.r.item))} ${esc(pn(x.r.proc))}${x.used ? `<span class="sub">（${x.used.map(f => FJ_NAME[f]).join('＋')}）</span>` : ''}</td><td>${mdS(K.dates[x.di])}</td><td class="n">${fmt(x.a)}</td><td class="n"><b>${fmt(x.f)}</b></td><td class="n ${x.f - x.a < 0 ? 'neg' : ''}">${x.f - x.a > 0 ? '+' : ''}${fmt(x.f - x.a)}</td><td>${x.stale ? 'データが古い' : ''}</td></tr>`;
+  const tbl = (t, list) => `<h3 class="zh">${t} <span class="zn">${list.length}か所</span></h3>` + (list.length ? `<div class="scroll"><table class="mt"><thead><tr><th class="l">品目・工程</th><th>日</th><th class="n">アプリ</th><th class="n">FUJIN</th><th class="n">差</th><th></th></tr></thead><tbody>${list.map(line).join('')}</tbody></table></div>` : '<div class="sub zempty">違いはありません</div>');
   const noPlan = [...new Set(K.rows.filter(r => inSel(r) && inFac(r.item)).map(r => ({ r, s: fjSrc(r) })).filter(x => x.s && x.s.fin && !x.s.plan).map(x => dn(x.r.item)))];
-  const ok = !pl.length && !ac.length;
-  return `<details class="chk fjc${ok ? ' ok' : ''}"${S.fjOpen ? ' open' : ''}><summary><span class="chk-h">FUJIN との照合</span>${ok ? '<span class="tag okt">✓ 今日の前後2週間は計画・実績とも同じ</span>' : `<span class="tag wn">計画 ${pl.length}か所・実績 ${ac.length}か所 違う（マスの右上の赤い F○）</span>`}<span class="chk-n">押すと一覧</span></summary>
-    <div class="sub" style="margin:6px 0">マスの右上の <b>F○</b> が FUJIN の数（赤＝アプリと違う）。計画＝FUJIN の生産計画（K製番。全周ゴム・完組の行だけ）、実績＝FUJIN の製造実績（メッキ出しは支給、メッキ戻り・入荷は受入）。FUJIN の書き出し：計画 ${st(S.fj.at.plan)}・製造実績 ${st(S.fj.at.mfg)}・支給 ${st(S.fj.at.ship)}・受入 ${st(S.fj.at.recv)} 時点（最新は右下の「↻ 最新にする」）</div>
+  const ok = !pl.length && !ac.length, nRed = l => l.filter(x => !x.stale).length;
+  return `<details class="chk fjc${ok ? ' ok' : ''}"${S.fjOpen ? ' open' : ''}><summary><span class="chk-h">FUJIN との照合</span>${ok ? '<span class="tag okt">✓ 今日の前後2週間は計画・実績とも同じ</span>' : `<span class="tag wn">計画 ${pl.length}か所・実績 ${ac.length}か所 違う（うち古いデータでない所 計画 ${nRed(pl)}・実績 ${nRed(ac)}＝マスの赤い F○）</span>`}<span class="chk-n">押すと一覧</span></summary>
+    <div class="sub" style="margin:6px 0">マスの右上の <b>F○</b> が FUJIN の数（赤＝アプリと違う）。計画＝FUJIN の生産計画（K製番。全周ゴム・完組の行だけ）、実績＝社内の工程は FUJIN の製造実績＋外注に出したときの受入、メッキ出しは支給、メッキ戻り・入荷は受入（消費税の行は除き、返品は引く）。書き出した日はその日の途中までしか入っていないので、比べるのは書き出した日の前日まで。灰色の F○＝古いデータ。FUJIN の書き出し：計画 ${st(S.fj.at.plan)}・製造実績 ${st(S.fj.at.mfg)}・支給 ${st(S.fj.at.ship)}・受入 ${st(S.fj.at.recv)} 時点（最新は右下の「↻ 最新にする」）</div>
     ${noPlan.length ? `<div class="sub" style="margin-top:6px">FUJIN にまだ計画（K製番）が無い品目（計画は比べていません）：${noPlan.map(esc).join('・')}</div>` : ''}
     ${tbl('計画が違う所', pl)}${tbl('実績が違う所（今日まで）', ac)}</details>`;
 }
@@ -1259,8 +1296,8 @@ function gridHtml(K) {
       const lk = isLocked(k, K.dates[di]);
       const fw = k === 'p' && FW[ri] && FW[ri].di === di, vo = V[r.item], nw = k === 'p' && vo && vo.nw[ri] ? vo.nw[ri][di] : 0, vs = k === 'p' && vo && vo.first === ri && vo.start === di;
       const fj = fjCell(ri, k, di, FJS[ri]);
-      const xc = (fw ? ' fw' : '') + (nw ? ' nw' : '') + (vs ? ' v27s' : '') + (fj ? ' fjc' + (fj.diff ? ' fjx' : '') : '');
-      const xt = [fw ? FW[ri].tip : '', vs ? 'ここから新品（V27）。変えるときは下の「流れのチェック」のロットの表で' : '', nw ? `新品（V27）${fmt(nw)}台` : '', fj ? `FUJIN の${k === 'p' ? '計画' : '実績'} ${fmt(fj.f)}${fj.diff ? '（アプリと違う）' : ''}` : ''].filter(Boolean).join('／');
+      const xc = (fw ? ' fw' : '') + (nw ? ' nw' : '') + (vs ? ' v27s' : '') + (fj ? ' fjc' + (fj.diff && !fj.stale ? ' fjx' : '') : '');
+      const xt = [fw ? FW[ri].tip : '', vs ? 'ここから新品（V27）。変えるときは下の「流れのチェック」のロットの表で' : '', nw ? `新品（V27）${fmt(nw)}台` : '', fj ? `FUJIN の${k === 'p' ? '計画' : '実績'} ${fmt(fj.f)}${fj.used ? '（' + fj.used.map(f => FJ_NAME[f]).join('＋') + '）' : ''}${fj.diff ? '（アプリと違う' + (fj.stale ? '。ただし FUJIN のデータが古い' : '') + '）' : ''}` : ''].filter(Boolean).join('／');
       const tt = lk ? (k === 'p' ? '今日と過ぎた日の計画は変えられません（翌日以降の計画を直す）' : '過ぎた日の実績は変えられません（実績はその日の夜まで）') : '';
       const title = [tt, xt].filter(Boolean).join('／');
       return `<td class="ec ${dayCls(K.dates[di])}${st}${rcl}${xc}${key in S.edits ? ' chg' : ''}${lk ? ' lk' : ''}"${title ? ` title="${esc(title)}"` : tip} data-k="${key}"${lk ? ' data-lk="1"' : ''}${fw ? ` data-fw="${ri}"` : ''}${fj ? ` data-fj="${fmt(fj.f)}"` : ''}>${txt}</td>`;
@@ -1336,7 +1373,7 @@ function loadHtml(K) {
       body += `<tr class="ld"><td class="fx f1w" style="font-weight:400;padding-left:14px">${esc(dn(x.item))}</td><td class="fx fs"></td><td class="fx fs2"></td><td class="fx fs3"></td>` +
         ds.map((d, i) => { const fj = fp ? fjCell(rows[xi].ri, 'p', from + i, src) : null;
           const t = [x.a[from + i] != null ? '実績' : '', fj ? `FUJIN の計画 ${fmt(fj.f)}${fj.diff ? '（アプリの計画と違う）' : ''}` : ''].filter(Boolean).join('／');
-          return `<td class="c ${dayCls(d)}${x.a[from + i] != null ? ' actv' : ''}${fj ? ' fjc' + (fj.diff ? ' fjx' : '') : ''}"${t ? ` title="${esc(t)}"` : ''}${fj ? ` data-fj="${fmt(fj.f)}"` : ''}>${x.p[from + i] ? fmt(x.p[from + i]) : ''}</td>`; }).join('') + '</tr>';
+          return `<td class="c ${dayCls(d)}${x.a[from + i] != null ? ' actv' : ''}${fj ? ' fjc' + (fj.diff && !fj.stale ? ' fjx' : '') : ''}"${t ? ` title="${esc(t)}"` : ''}${fj ? ` data-fj="${fmt(fj.f)}"` : ''}>${x.p[from + i] ? fmt(x.p[from + i]) : ''}</td>`; }).join('') + '</tr>';
     });
   });
   return `<div class="card"><div class="hd"><b>工程ごとの仕事量（実績を入れた日は実績・ほかは計画の枚数）</b><span class="sub">同じ工程の品目を足した数。計画を立てるときに、仕事がない日・偏っている日を見つける</span></div>
