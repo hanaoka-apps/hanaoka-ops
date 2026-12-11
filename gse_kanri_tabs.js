@@ -346,19 +346,36 @@ const FORM_VIEW = {
       const d = hd && hd.v ? new Date(Math.round((hd.v - 25569) * 864e5)) : null;
       mon.push([man, d ? (d.getMonth() + 1) + '月' : man, show]);
     }
-    const hd = l => l.map(c => `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('');
+    /* 並べ替え（見出しを押す）と絞り込み（会社名・機種・仕様・希望納期）。表示の順を変えるだけで、マスタの行は動かさない */
+    const SORTABLE = { A: 1, B: 1, C: 1, D: 1, E: 1 }, so = S.amS || { k: '', d: 1 };
+    const arrow = k => so.k === k ? (so.d > 0 ? ' ▲' : ' ▼') : '';
+    const hd = l => l.map(c => SORTABLE[c[0]] ? `<th style="min-width:${c[2]}px;cursor:pointer" data-amsort="${c[0]}" title="押すと並べ替え（もう一度で逆順）">${c[1]}${arrow(c[0])}</th>` : `<th style="min-width:${c[2]}px">${c[1]}</th>`).join('');
     /* ひも付け・月目標はふだん隠す（Excel の計算に使う欄。売上の月目標は「2026年度計画」と同じ数）。チェックで出す */
     const more = !!S.amMore; if (!more) { LINK.length = 0; mon.length = 0; }
     const cg = '<colgroup>' + [...IN, ...CALC, ...LINK].map(c => `<col style="width:${c[2]}px">`).join('') + mon.map(() => '<col style="width:46px">').join('') + '</colgroup>';
     const tw = [...IN, ...CALC, ...LINK].reduce((s, c) => s + c[2], 0) + mon.length * 46;
-    let h = `<table class="kg xt tb mf" style="width:${tw + 110}px"><colgroup><col style="width:40px"><col style="width:70px"></colgroup>${cg}<thead><tr><th class="g" rowspan="2" title="案件番号（自動で付く）">No</th><th class="g" rowspan="2" title="受注／未受注 を選ぶ">ステータス</th><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g mfC" colspan="${CALC.length}">計算</th>${more ? '<th class="g" colspan="3">管理表・販売計画とのひも付け</th><th class="g mfM" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th>' : ''}</tr>
+    const tx = a => { const x = sh.cells[a]; return x ? String(x.t == null ? '' : x.t).trim() : ''; };
+    const filled = [], blank = []; for (let r = 5; r <= last; r++) (tx('A' + r) || tx('B' + r) ? filled : blank).push(r);
+    const F = S.amF || (S.amF = { A: '', B: '', C: '', E: '' });
+    const uniq = col => [...new Set(filled.filter(r => Object.keys(F).every(k => k === col || !F[k] || tx(k + r) === F[k])).map(r => tx(col + r)).filter(Boolean))].sort((x, y) => col === 'E' ? ((parseHope(x) || 0) - (parseHope(y) || 0)) : x.localeCompare(y, 'ja'));
+    const sel = (col, lb) => `<select data-amf="${col}"><option value="">${lb}：すべて</option>${uniq(col).map(v => `<option${v === F[col] ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+    let rows = filled.filter(r => Object.keys(F).every(k => !F[k] || tx(k + r) === F[k]));
+    if (so.k) {
+      const key = r => so.k === 'E' ? ((x => x ? x.getTime() : Infinity)(parseHope(sh.cells['E' + r] ? (sh.cells['E' + r].v != null ? sh.cells['E' + r].v : sh.cells['E' + r].t) : ''))) : so.k === 'D' || so.k === ANKEN_NO_COL ? (+tx(so.k + r) || 9e9) : tx(so.k + r);
+      const no = r => +tx(ANKEN_NO_COL + r) || 9e9;
+      rows.sort((x, y) => { const a = key(x), b = key(y); const c = typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b), 'ja'); return (c * so.d) || (no(x) - no(y)); });
+    }
+    const filt = Object.keys(F).some(k => F[k]);
+    rows = rows.concat(filt ? [] : blank);
+    const bar = `<div class="mfBar amF">${sel('A', '会社名')}${sel('B', '機種')}${sel('C', '仕様')}${sel('E', '希望納期')}${filt || so.k ? '<button class="btn ghost" data-amclr>絞り込み・並べ替えをやめる</button>' : ''}<span class="sub">${filt ? `${rows.length} 件` : '見出し（No・会社名・機種・仕様・受注数・希望納期）を押すと並べ替え'}</span></div>`;
+    let h = `<table class="kg xt tb mf" style="width:${tw + 110}px"><colgroup><col style="width:40px"><col style="width:70px"></colgroup>${cg}<thead><tr><th class="g" rowspan="2" title="案件番号（自動で付く）。押すと No 順" style="cursor:pointer" data-amsort="${ANKEN_NO_COL}">No${arrow(ANKEN_NO_COL)}</th><th class="g" rowspan="2" title="受注／未受注 を選ぶ">ステータス</th><th class="g" colspan="${IN.length}">基本（営業が入れる）</th><th class="g mfC" colspan="${CALC.length}">計算</th>${more ? '<th class="g" colspan="3">管理表・販売計画とのひも付け</th><th class="g mfM" colspan="12">月目標（空なら販売計画の台数。違うときだけ入れる）</th>' : ''}</tr>
       <tr>${hd(IN)}${hd(CALC)}${hd(LINK)}${mon.map(m => `<th style="min-width:44px">${m[1]}</th>`).join('')}</tr></thead><tbody>`;
-    for (let r = 5; r <= last; r++) {
+    rows.forEach(r => {
       const stv = sh.cells[ANKEN_ST_COL + r] ? String(sh.cells[ANKEN_ST_COL + r].t) : '', stChg = S.tbEdits[name + '!' + ANKEN_ST_COL + r] ? ' chgd' : '';
       h += '<tr>' + fCell(name, sh, js, ANKEN_NO_COL + r, false, { cls: 'ankNo' }) + (edit && (sh.cells['A' + r] || sh.cells['B' + r]) ? `<td class="stc sts${stChg}"><select data-stt="${ANKEN_ST_COL + r}" class="${stv === '未受注' ? 'mi' : 'ju'}"><option${stv !== '未受注' ? ' selected' : ''}>受注</option><option${stv === '未受注' ? ' selected' : ''}>未受注</option></select></td>` : `<td class="stc ${stv === '未受注' ? 'mi' : 'ju'}">${esc(stv)}</td>`) + IN.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + CALC.map(c => fCell(name, sh, js, c[0] + r, edit, { num: c[3] })).join('') + LINK.map(c => fCell(name, sh, js, c[0] + r, edit)).join('');
       h += mon.map(m => { const man = sh.cells[m[0] + r]; return fCell(name, sh, js, m[0] + r, edit, { num: 1, show: m[2] + r, cls: man && man.t !== '' ? 'man' : 'auto', tip: man && man.t !== '' ? '手で入れた月目標（空にすると販売計画の台数）' : '販売計画の台数（選んで打つと手入力）' }); }).join('') + '</tr>';
-    }
-    return `<div class="mfBar"><label><input type="checkbox" id="amMore"${more ? ' checked' : ''}> 管理表・販売計画とのひも付けと月目標も出す</label><span class="sub">ふだんは隠しています（計算に使う欄）</span></div>` + h + '</tbody></table><div class="sub" style="padding:8px 4px">下の空いている行に入れると、案件が増えます。「💾 マスタを保存」で確定。</div>';
+    });
+    return bar + `<div class="mfBar"><label><input type="checkbox" id="amMore"${more ? ' checked' : ''}> 管理表・販売計画とのひも付けと月目標も出す</label><span class="sub">ふだんは隠しています（計算に使う欄）</span></div>` + h + '</tbody></table><div class="sub" style="padding:8px 4px">下の空いている行に入れると、案件が増えます。「💾 マスタを保存」で確定。</div>';
   },
   /* 〇〇 2026年度（営業の販売計画）：上に予算のまとめ、下に客先・製品ごとの月の台数。金額の列は「金額も出す」で */
   '〇〇 2026年度'(sh, js, edit, name) {
@@ -954,6 +971,12 @@ function afterAsg() {
   if (a) { redrawRow(a.ri); openAsg(a.ri, a.j, document.getElementById(`c-${a.ri}-p-${a.j}`) || document.body); if (msg) { S.asgMsg = msg; const b = $('asgPop').querySelector('.asgNow'); if (b) b.insertAdjacentHTML('afterend', `<div class="asgMsg">${esc(msg)}（保存で確定）</div>`); } }
   updTrial(); paintSel(); markHits();
 }
+document.addEventListener('change', e => { const f = e.target.closest && e.target.closest('select[data-amf]'); if (f) { (S.amF || (S.amF = {}))[f.dataset.amf] = f.value; TG.a = null; renderTabs(); } });
+document.addEventListener('click', e => {
+  const t = e.target.closest && e.target.closest('th[data-amsort]');
+  if (t) { const k = t.dataset.amsort, so = S.amS || { k: '', d: 1 }; S.amS = so.k === k ? { k, d: -so.d } : { k, d: 1 }; TG.a = null; renderTabs(); return; }
+  if (e.target.closest && e.target.closest('[data-amclr]')) { S.amF = { A: '', B: '', C: '', E: '' }; S.amS = null; TG.a = null; renderTabs(); }
+});
 document.addEventListener('change', e => { if (e.target.id === 'mfMoney') { S.mfMoney = e.target.checked; renderTabs(); } if (e.target.id === 'amMore') { S.amMore = e.target.checked; TG.a = null; renderTabs(); } });
 document.addEventListener('change', e => { const c = e.target.closest('#asgPop [data-asgp]'); if (c) asgToggle(+c.dataset.asgp, c.checked); });
 /* 前日と同じ人：前の稼働日にこの工程に入っていた人を、この日にも入れる */
