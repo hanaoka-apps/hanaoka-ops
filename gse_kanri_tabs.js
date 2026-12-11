@@ -1392,7 +1392,7 @@ function renderAnkenSum() {
   shown.sort((a, b) => { const x = sk(a), y = sk(b); return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'ja')) * AS.dir; });
   const nEnd = list.filter(isEnd).length;
   const sel = (id, lb, arr, cur) => `<label>${lb} <select data-asf="${id}"><option value="">すべて</option>${arr.map(x => `<option${x === cur ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>`;
-  const bar = `<div class="asBar">${sel('co', '会社名', uniq(g => g.co), AS.co)}${sel('model', '機種', uniq(g => g.model), AS.model)}${sel('spec', '仕様', uniq(g => g.spec), AS.spec)}${sel('st', 'ステータス', ['受注', '未受注'], AS.st)}<label><input type="checkbox" data-asf="ended"${AS.ended ? ' checked' : ''}> 生産終了も出す（${nEnd}件）</label>${AS.month != null ? `<button class="btn ghost" data-asm="${AS.month}">${mons[AS.month]}月に計画・実績がある案件だけ ✕</button>` : ''}<span class="sub">見出しで並べ替え。月を押すとその月に計画・実績がある案件だけ</span></div>`;
+  const bar = `<div class="asBar">${sel('co', '会社名', uniq(g => g.co), AS.co)}${sel('model', '機種', uniq(g => g.model), AS.model)}${sel('spec', '仕様', uniq(g => g.spec), AS.spec)}${sel('st', 'ステータス', ['受注', '未受注'], AS.st)}<label><input type="checkbox" data-asf="ended"${AS.ended ? ' checked' : ''}> 生産終了も出す（${nEnd}件）</label>${AS.month != null ? `<button class="btn ghost" data-asm="${AS.month}">${mons[AS.month]}月に計画・実績がある案件だけ ✕</button>` : ''}</div>`;
   let body = '';
   shown.forEach(g => {
     const lpm = g.lpm;
