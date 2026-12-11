@@ -2,7 +2,7 @@
    GSE 生産管理（試作）の追加の画面（gse_kanri_tabs.js）
    gse_kanri.html の中の変数・関数（S, G, $, esc, fmt, mdS, WD, flash, updTrial など）を使う。
      ② 当て込み（人 × 日。計画を見ながら仕事を入れる）
-     ④ 管理表印刷（班ごとの掲示用。受注数つき、実績・累計実績は手書き欄）
+     ④ 管理表印刷（班ごとの掲示用・1 週間。受注数・月の計画・先週までの実績の枠、実績・累計実績は手書き欄、備考に理由）
      ⑤ 月次サマリ（完組＝完成台数を月ごとに）
      ⑥ マスタ・営業（人員・案件マスタ・工程一覧・中長期販売計画・〇〇 2026年度。Excel の表のまま入れられる）
      ⑦ 使い方
@@ -119,16 +119,25 @@ document.addEventListener('mouseover', e => {
 document.addEventListener('mouseup', () => { if (S.ateDrag) { S.ateDrag = false; renderAtePick(); } });
 document.addEventListener('click', e => { const b = e.target.closest('#atePick [data-pick]'); if (b) applyAte(b.dataset.pick); else if (e.target.closest('#atePick [data-ateprev]')) applyAte('', true); });
 
-/* ---------- ④ 管理表印刷（班ごとの掲示用） ---------- */
+/* ---------- ④ 管理表印刷（班ごとの掲示用・1 週間） ----------
+   月曜に各班へ渡して、その週の計画を達成するための紙。
+   左の枠に「受注数」「その月の計画」「先週までの実績（その月の累計）」を出し、日ごとの実績・累計実績は現場で手書き。
+   最後の列は備考（達成・未達のどちらでも理由を書く）。
+   その月＝週の木曜がある月（月をまたぐ週は、日が多いほうの月）。 */
+function kpMonday(d) { d = G.day0(d); return G.addDays(d, -((d.getDay() + 6) % 7)); }
 function renderKp() {
   const K = S.K || S.xl, box = $('kpArea');
   if (!K) { box.innerHTML = ''; return; }
   if (!$('kpHan').options.length) $('kpHan').innerHTML = '<option value="">すべての班</option>' + G.HAN_ORDER.map(h => `<option>${esc(h)}</option>`).join('');
-  if (!$('kpStart').value) { const d = G.day0(S.today); $('kpStart').value = G.isoDay(G.addDays(d, -((d.getDay() + 6) % 7))); } /* 今週の月曜から（過ぎた日は実績も出る） */
+  /* 開始日は月曜にそろえる。最初は今週の月曜（土・日に開いたときは次の月曜） */
+  if (!$('kpStart').value) { const t = G.day0(S.today), dw = t.getDay(); $('kpStart').value = G.isoDay(dw === 0 || dw === 6 ? kpMonday(G.addDays(t, 7)) : kpMonday(t)); }
+  const mon = kpMonday(G.fromIso($('kpStart').value)); if (G.isoDay(mon) !== $('kpStart').value) $('kpStart').value = G.isoDay(mon);
   const han = $('kpHan').value, kIdx = {}; K.dates.forEach((d, j) => { kIdx[G.isoDay(d)] = j; });
-  /* 開始日から稼働日 10 日（2 週間） */
-  const ds = []; let d = G.fromIso($('kpStart').value), guard = 0;
-  while (ds.length < 10 && guard++ < 40) { const ki = kIdx[G.isoDay(d)]; if (ki != null && (!K.off[ki] || K.rows.some(r => r.plan[ki] > 0 || r.act[ki] > 0))) ds.push(ki); /* 休みの日でも、計画・実績があれば出す（土曜出勤など） */ d = G.addDays(d, 1); }
+  /* 月曜から日曜までの 7 日。休みの日は、計画・実績があるときだけ出す（土曜出勤など） */
+  const ds = [];
+  for (let i = 0; i < 7; i++) { const ki = kIdx[G.isoDay(G.addDays(mon, i))]; if (ki != null && (!K.off[ki] || K.rows.some(r => r.plan[ki] > 0 || r.act[ki] > 0))) ds.push(ki); }
+  const thu = G.addDays(mon, 3), mo = { y: thu.getFullYear(), m: thu.getMonth() + 1 };
+  const inMo = d => d.getFullYear() === mo.y && d.getMonth() + 1 === mo.m;
   let idx = K.rows.map((r, i) => i).filter(i => {
     const r = K.rows[i]; if (!r.proc || /終了/.test(r.state)) return false;
     if (han && G.norm(r.han) !== G.norm(han)) return false;
@@ -136,18 +145,29 @@ function renderKp() {
   });
   idx = G.sortByHan(K.rows, idx);
   const t0 = G.day0(S.today).getTime(), past = j => K.dates[j].getTime() < t0, cls = j => past(j) ? ' pd' : K.dates[j].getTime() === t0 ? ' td' : ' fd';
-  let h = `<div class="fvHead"><h2>管理表印刷（2週間）　${esc(han || 'すべての班')}</h2><div class="lbl">${ds.length ? mdS(K.dates[ds[0]]) + '〜' + mdS(K.dates[ds[ds.length - 1]]) : ''}　過ぎた日＝計画・実績・累計実績（足りない日は赤）／今日から＝計画（実績・累計は現場で記入）</div></div>
-    <table class="kp"><thead><tr><th>会社名</th><th>機種（受注数）</th><th>班</th><th>工程</th><th>区分</th>${ds.map(j => `<th class="${cls(j)}">${mdS(K.dates[j])}<br>${WD[K.dates[j].getDay()]}${past(j) ? '・済' : K.dates[j].getTime() === t0 ? '・今日' : ''}</th>`).join('')}</tr></thead><tbody>`;
+  const allPast = ds.length && ds.every(past), monT0 = mon.getTime();
+  let h = `<div class="fvHead"><h2>管理表印刷（1週間）　${esc(han || 'すべての班')}</h2><div class="lbl">${ds.length ? mdS(K.dates[ds[0]]) + '〜' + mdS(K.dates[ds[ds.length - 1]]) : ''}　${mo.m}月の計画を達成するために、毎日の実績と累計実績を記入。週の終わりに備考へ理由を書く</div></div>
+    <table class="kp kpW"><thead><tr><th>会社名</th><th>機種</th><th>班</th><th>工程</th><th class="kpF">受注数</th><th class="kpF">${mo.m}月の<br>計画</th><th class="kpF">先週までの<br>実績（${mo.m}月）</th><th>区分</th>${ds.map(j => `<th class="${cls(j)}">${mdS(K.dates[j])}<br>${WD[K.dates[j].getDay()]}${past(j) ? '・済' : K.dates[j].getTime() === t0 ? '・今日' : ''}</th>`).join('')}<th class="kpS">週の計</th><th class="kpR">備考（達成・未達の理由）</th></tr></thead>`;
   let prevHan = null;
   idx.forEach(i => {
     const r = K.rows[i], top = prevHan !== r.han ? ' hanTop' : ''; prevHan = r.han;
-    const cu = G.cumActs(r), v = x => x ? fmt(x) : '';
-    h += `<tr class="kpP${top}"><td>${esc(r.co)}</td><td>${esc(r.model)}${r.order ? `（${fmt(r.order)}台）` : ''}</td><td>${esc(r.han)}</td><td>${esc(r.proc)}</td><td>計画</td>${ds.map(j => `<td class="n${cls(j)}">${v(r.plan[j])}</td>`).join('')}</tr>`;
-    h += `<tr class="kpA"><td></td><td></td><td></td><td class="sub">${esc(r.staff || '')}</td><td>実績</td>${ds.map(j => past(j) ? `<td class="n pd${(r.act[j] || 0) < (r.plan[j] || 0) ? ' short' : ''}">${r.plan[j] || r.act[j] ? fmt(r.act[j] || 0) : ''}</td>` : `<td class="${cls(j)}"></td>`).join('')}</tr>`;
-    h += `<tr class="kpC"><td></td><td></td><td></td><td></td><td>累計実績</td>${ds.map(j => past(j) ? `<td class="n pd">${fmt(cu[j] || 0)}</td>` : `<td class="${cls(j)}"></td>`).join('')}</tr>`;
+    const v = x => x ? fmt(x) : '';
+    let mPlan = 0, prev = 0;
+    K.dates.forEach((d, j) => { if (!inMo(d)) return; mPlan += r.plan[j] || 0; if (d.getTime() < monT0) prev += r.act[j] || 0; });
+    /* 日ごとの累計実績（その月の分）：先週までの実績から積み上げる */
+    let run = prev; const cu = {};
+    ds.forEach(j => { if (inMo(K.dates[j])) run += r.act[j] || 0; cu[j] = run; });
+    const wPlan = ds.reduce((s, j) => s + (r.plan[j] || 0), 0), wAct = ds.reduce((s, j) => s + (r.act[j] || 0), 0);
+    /* 1 工程の 3 行はページの途中で切らない */
+    h += `<tbody class="kpG"><tr class="kpP${top}"><td rowspan="3">${esc(r.co)}</td><td rowspan="3">${esc(r.model)}</td><td rowspan="3">${esc(r.han)}</td><td rowspan="3">${esc(r.proc)}</td>`
+      + `<td rowspan="3" class="n kpF">${r.order != null ? fmt(r.order) : ''}</td><td rowspan="3" class="n kpF">${fmt(mPlan)}</td><td rowspan="3" class="n kpF">${fmt(prev)}</td>`
+      + `<td>計画</td>${ds.map(j => `<td class="n${cls(j)}">${v(r.plan[j])}</td>`).join('')}<td class="n kpS">${fmt(wPlan)}</td>`
+      + `<td rowspan="3" class="kpR"><span class="kpMark">達成 ・ 未達</span></td></tr>`;
+    h += `<tr class="kpA"><td>実績</td>${ds.map(j => past(j) ? `<td class="n pd${(r.act[j] || 0) < (r.plan[j] || 0) ? ' short' : ''}">${r.plan[j] || r.act[j] ? fmt(r.act[j] || 0) : ''}</td>` : `<td class="${cls(j)}"></td>`).join('')}<td class="n kpS">${allPast ? fmt(wAct) : ''}</td></tr>`;
+    h += `<tr class="kpC"><td>累計実績</td>${ds.map(j => past(j) ? `<td class="n pd">${fmt(cu[j])}</td>` : `<td class="${cls(j)}"></td>`).join('')}<td class="n kpS">${allPast ? fmt(cu[ds[ds.length - 1]]) : ''}</td></tr></tbody>`;
   });
-  h += '</tbody></table>';
-  if (!idx.length) h += '<div class="sub" style="padding:10px">この 2 週間に計画がある工程はありません。</div>';
+  h += '</table>';
+  if (!idx.length) h += '<div class="sub" style="padding:10px">この週に計画がある工程はありません。</div>';
   box.innerHTML = h;
 }
 
@@ -622,7 +642,7 @@ function renderHelp() {
 <h3>■ 印刷</h3>
 <ul>
 <li>現場シート印刷：班を選ぶと、人ごとの 1 週間（月〜土）の仕事と台数。個人の週間計画として配る。</li>
-<li>管理表印刷：班ごとの 2 週間の流れ（受注数つき）。実績・累計実績は現場で手書き。掲示用。</li>
+<li>管理表印刷：班ごとの 1 週間（月曜から日曜）。左の枠に受注数・その月の計画・先週までの実績（その月の累計）。日ごとの実績・累計実績は現場で手書き。最後の備考に、達成でも未達でも理由を書いてもらう。月曜に各班へ渡す用。</li>
 </ul>
 <h3>■ マスタ・営業</h3>
 <ul>
