@@ -45,7 +45,7 @@
 | 夜間の出力の確認 | `scripts/check_nightly_outputs.py` | 後処理 `check_nightly_outputs`（ジョブ `nightly_check`、毎日 0:40）。SMILE の業務予定が 0:00 に出すはずの CSV（得意先マスタ・仕入先マスタ・受注明細出力・出荷明細出力・納品先マスタ）が今日の分かを更新時刻で確かめ、古ければ `ALERT_TEAMS_WEBHOOK_URL`（Teams「自動処理アラート」）へ知らせる。中身は読まない。ログは `%USERPROFILE%\nightly_check.log` |
 | 定時の再作成 | `scripts/rpa_jobs.json` の `schedules` | 常駐スクリプトが毎日 **1:00** に `facts_only` を自分で依頼する（SMILEの業務予定「マスタ出力」が毎日 **0:00** に出力したCSVから作り直す）。PCが止まっていて時刻を過ぎても、その日のうちに起動すれば依頼する。依頼済みの記録は `%LOCALAPPDATA%\hanaoka-rpa\schedule_state.json` |
 | （GitHub Actions） | 2026-11-20 に削除 | 以前は `.github/workflows/regenerate-facts.yml`（手動の非常用）があった。この専用機の定時の再作成で足り、2026-10 から使われていなかったため消した。急ぎで作り直すときは、HUB の「更新をリクエスト」か `facts_only` の依頼で行う |
-| FUJIN 日次ビルド（データ作り） | `scripts/fujin_local_build.py` → `scripts/build_fujin_data.py` | ジョブ `fujin_build`（後処理 `fujin_build`）。2026-12 に GitHub Actions から移した。この複製の origin/main を作業フォルダ `%LOCALAPPDATA%\hanaoka-rpa\fujin_build\src` に書き出し、同期フォルダの CSV から FUJIN の JSON（item_history・yama_data・value_analysis・plan_ledger・seiban_* など）を作って同期フォルダへ置く（約3分）。シークレット・GitHub のトークンは使わない。依頼されるのは①定時 03:30・16:30 ②`sales_master`・`fujin_source` のあと（`followUp`）③入力の差し替え（`fujinWatch`。6:00〜22:00 に15分ごとに確かめ、前回から60分たっていれば）。記録は同じフォルダの `state.json`・`logs\`（14日）。失敗は `ALERT_TEAMS_WEBHOOK_URL` へ知らせる。画面（HTML）の公開は今までどおり Actions（下の「FUJIN 日次ビルドの切り替え」） |
+| FUJIN 日次ビルド（データ作り） | `scripts/fujin_local_build.py` → `scripts/build_fujin_data.py` | ジョブ `fujin_build`（後処理 `fujin_build`）。2026-12 に GitHub Actions から移した。この複製の origin/main を作業フォルダ `%LOCALAPPDATA%\hanaoka-rpa\fujin_build\src` に書き出し、同期フォルダの CSV から FUJIN の JSON（item_history・yama_data・value_analysis・plan_ledger・seiban_* など）を作って同期フォルダへ置く（約3分）。シークレット・GitHub のトークンは使わない。依頼されるのは①定時 03:30・16:30 ②`sales_master`・`fujin_source` のあと（`followUp`）③入力の差し替え（`fujinWatch`。6:00〜22:00 に15分ごとに確かめ、前回から60分たっていれば）。記録は同じフォルダの `state.json`・`logs\`（14日）。失敗は `ALERT_TEAMS_WEBHOOK_URL` へ知らせる。画面（`fujin/`）は作らない（元ファイルを変えた PR で入れる。下の「FUJIN 日次ビルドの切り替え」） |
 | 旧方式の合図ファイル | `SharedMasters/_regenerate_request.json` | 移行用。置かれたら常駐スクリプトが `sales_master` の依頼として受け付け、ジョブ完了後に消す |
 
 ## ジョブを追加する
@@ -151,12 +151,12 @@
 
 ## FUJIN 日次ビルドの切り替え（専用機 ⇔ GitHub Actions）
 
-ふだんは、FUJIN のデータ作りをこの専用機がする（`fujin_build`）。GitHub Actions の「FUJIN 日次ビルド」は、画面（HTML）を変えたときに公開するだけ。
+ふだんは、FUJIN のデータ作りをこの専用機がする（`fujin_build`）。GitHub Actions の「FUJIN 日次ビルド」は、データ作りの手順を変えたときに通るかを確かめるだけ。画面（`fujin/`）は、元ファイルを変えた PR で `python scripts/check_fujin_sync.py --fix` を動かして入れる（Actions は作り直さない・コミットしない。2026-12-11）。
 どちらでデータを作るかは、GitHub のリポジトリの変数 **`FUJIN_DATA_BUILD`** で決める。
 
 | 変数 | データ作り | Actions の動き |
 |---|---|---|
-| `rpa`（ふだん） | この専用機 | push のときに画面を公開するだけ。定時・差し替え検知は動かない。データを SharePoint に置かない |
+| `rpa`（ふだん） | この専用機 | push のときに手順が通るかを確かめるだけ。定時・差し替え検知は動かない。データを SharePoint に置かない |
 | 無い（予備） | GitHub Actions | 今までどおり。毎日 03:30・16:30 と差し替え検知でデータも作り、SharePoint に置く |
 
 - 変数の場所：GitHub の hanaoka-ops →「Settings」→「Secrets and variables」→「Actions」→「Variables」タブ
