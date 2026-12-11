@@ -546,14 +546,37 @@ function useKanri() {
   }
   S.FR.kanri = S.xlKanri;
 }
-/* 保存：変えたマスを入れて frame_kanri.json に書く。ほかの人が先に保存していたら止める（上書きしない） */
+/* 保存：変えたマスを入れて frame_kanri.json（第三工場は lift_kanri.json）に書く。
+   ほかの人（または別のタブ）が先に保存していたら、最新のファイルを読み直して自分の入力を重ね、もう一度保存する（2026/12/11 花岡専務：
+   「ほかの人が先に保存しました」で止まり、入れ直しになっていた）。ほかの人の入力は消さない。同じマスをほかの人も変えていたときだけ、どちらにするか聞く */
+const hasEdits = () => !!(Object.keys(S.edits).length || Object.keys(S.capEdits).length || Object.keys(S.cntEdits).length || Object.keys(S.procEdits).length || Object.keys(S.ioEdits).length || Object.keys(S.v27Edits).length);
 async function saveKanri() {
-  if (S.saving) return;
-  const K = S.FR.kanri, keys = Object.keys(S.edits);
-  if (!keys.length && !Object.keys(S.capEdits).length && !Object.keys(S.cntEdits).length && !Object.keys(S.procEdits).length && !Object.keys(S.ioEdits).length && !Object.keys(S.v27Edits).length) return;
+  if (S.saving || !hasEdits()) return;
   S.saving = true; updChg();
   const place = grabPlace();   // 保存して表を作り直しても、表の位置（縦・横）はそのまま（2026/12/11 花岡専務：保存のたびに一番上に戻っていた）
+  let ok = false;
   try {
+    for (let tryNo = 0; tryNo < 4 && !ok; tryNo++) {
+      try { await saveOnce(); ok = true; } catch (e) {
+        if (!e.clash || tryNo === 3) throw e;
+        const keep = keepEdits();                     // 自分の入力を品目・工程・日で覚えて、
+        await loadKj(); useKanri(); applyAuto();      // 最新の保存ファイルを読み直し、
+        const r = restoreEdits(keep);                 // 自分の入力を重ねる（ほかの人が同じ値にしていたマスは外す）
+        if (r.both.length && !confirm(`ほかの人が先に保存していました。同じマスを ${r.both.length} か所、ほかの人も変えています（${r.both.slice(0, 3).map(esc0).join('、')}${r.both.length > 3 ? ' など' : ''}）。\n\nOK＝自分の数字で保存する\nキャンセル＝そのマスはほかの人の数字のままにする（ほかのマスは保存します）`)) r.drop();
+        if (!hasEdits()) ok = true;                   // 重ねるものが残らなかった（全部ほかの人と同じ）
+      }
+    }
+    await loadKj(); useKanri(); applyAuto(); afterLoad(); putPlace(place);
+  } catch (e) {
+    alert('保存できませんでした：' + e.message);
+    if (e.clash) { afterLoad(); putPlace(place); }   // 読み直したあとでも、まだ保存していない入力は画面に残っている
+  }
+  S.saving = false; updChg();
+}
+const esc0 = t => String(t).replace(/[<>&]/g, '');
+async function saveOnce() {
+  const K = S.FR.kanri, keys = Object.keys(S.edits);
+  {
     const by = account ? (account.name || account.username || '') : '', at = new Date().toISOString();
     const rows = K.rows.map(r => Object.assign({ item: r.item, proc: r.proc, note: r.note, plan: r.plan.slice(), rec: (r.rec || []).slice(), act: r.act.slice() }, r.io ? { io: r.io } : {}));   // io（内作・外作）も書く（12/11 まで書いていなかった）
     const log = [];
@@ -591,10 +614,59 @@ async function saveKanri() {
       const old = kj && kj.js.log ? kj.js.log.slice(-1500) : [];
       const rf = rows.filter(r => NC.factoryOf(r.item) === f), cf = capPick(f), co = pick(counts, f), cc = pick(countCalc, f), vf = pick(v27, f);
       await putKj(NC.kanriToJson({ dates: K.dates, rows: rf, caps: cf, counts: co, countCalc: cc, v27: vf }, { savedAt: at, savedBy: by, log: old.concat(mine), caps: cf, counts: co, countCalc: cc, v27: vf }), kj ? kj.etag : null, file);
+      clearFac(f);   // この工場の分は書けた。もう一方でぶつかって読み直しても、二重に書かない
     }
-    await loadKj(); useKanri(); applyAuto(); afterLoad(); putPlace(place);
-  } catch (e) { alert('保存できませんでした：' + e.message); }
-  S.saving = false; updChg();
+  }
+}
+/* 書けた工場の入力を、まだ保存していない入力から外す */
+function clearFac(f) {
+  const K = S.FR.kanri, fr = ri => NC.factoryOf(K.rows[+ri].item) === f;
+  Object.keys(S.edits).forEach(k => { if (fr(k.split(':')[0])) delete S.edits[k]; });
+  [S.procEdits, S.ioEdits].forEach(o => Object.keys(o).forEach(ri => { if (fr(ri)) delete o[ri]; }));
+  Object.keys(S.cntEdits).forEach(k => { if (NC.factoryOf(k.split('|')[0]) === f) delete S.cntEdits[k]; });
+  Object.keys(S.v27Edits).forEach(k => { if (NC.factoryOf(k) === f) delete S.v27Edits[k]; });
+  Object.keys(S.capEdits).forEach(pr => { const lift = K.rows.some(r => r.proc === pr && NC.factoryOf(r.item) === '3'); if ((lift ? '3' : '1') === f) delete S.capEdits[pr]; });
+}
+/* まだ保存していない自分の入力を、品目・工程・日で覚える（行の並びが変わっても戻せるように）。saw＝入れる前に見えていた数 */
+function keepEdits() {
+  const K0 = S.FR.kanri, rid = ri => K0.rows[ri].item + '\u0001' + K0.rows[ri].proc;
+  const cell = (ri, k, di) => { const r = K0.rows[ri]; return k === 'p' ? NC.planText(r.plan[di], (r.rec || [])[di]) : r.act[di] == null ? '' : String(r.act[di]); };
+  return {
+    e: Object.keys(S.edits).map(key => { const [ri, k, di] = key.split(':'); return { id: rid(+ri), k, day: NC.isoDay(K0.dates[+di]), v: S.edits[key], saw: cell(+ri, k, +di), name: dn(K0.rows[+ri].item) + ' ' + pn(K0.rows[+ri].proc) + ' ' + mdS(K0.dates[+di]) + (k === 'p' ? ' 計画' : ' 実績') }; }),
+    p: Object.keys(S.procEdits).map(ri => [K0.rows[+ri].item, S.procEdits[ri]]),
+    io: Object.keys(S.ioEdits).map(ri => [rid(+ri), S.ioEdits[ri]]),
+    cap: Object.assign({}, S.capEdits), cnt: Object.keys(S.cntEdits).map(key => { const [fn, day] = key.split('|'), o = ((K0.counts || {})[fn] || {})[day]; return { key, v: S.cntEdits[key], saw: o == null ? null : o, name: dn(fn) + ' ' + day.slice(5).replace('-', '/') + ' 実棚' }; }),
+    v27: Object.assign({}, S.v27Edits)
+  };
+}
+/* 読み直した表に、覚えておいた自分の入力を戻す。返り値：lost＝行・日が無くなって戻せなかった数、both＝ほかの人も同じマスを別の数に変えていたもの（drop() でほかの人の数に戻す） */
+function restoreEdits(keep) {
+  const K = S.FR.kanri, rix = {}, dix = {}, both = [], undo = [];
+  K.dates.forEach((d, i) => { dix[NC.isoDay(d)] = i; });
+  keep.p.forEach(([it, e]) => {   // 絞りの外作・内作の切り替え：行の名前を戻す
+    const ri = K.rows.findIndex(r => r.item === it && r.proc === e.from);
+    if (ri >= 0 && !K.rows.some(r => r.item === it && r.proc === e.to)) { K.rows[ri].proc = e.to; S.procEdits[ri] = e; }
+  });
+  K.rows.forEach((r, ri) => { rix[r.item + '\u0001' + r.proc] = ri; });
+  keep.io.forEach(([id, e]) => { const ri = rix[id]; if (ri == null) return; if ((K.rows[ri].io || '内作') === e.to) return; K.rows[ri].io = e.to === '内作' ? undefined : e.to; S.ioEdits[ri] = e; });
+  let lost = 0;
+  keep.e.forEach(x => {
+    const ri = rix[x.id], di = dix[x.day]; if (ri == null || di == null) { lost++; return; }
+    const r = K.rows[ri], now = x.k === 'p' ? NC.planText(r.plan[di], (r.rec || [])[di]) : r.act[di] == null ? '' : String(r.act[di]);
+    const mine = x.k === 'p' ? (x.v ? NC.planText(x.v.total, x.v.rec) : '') : x.v == null ? '' : String(x.v);
+    if (now === mine) return;                                   // ほかの人がもう同じ数にしていた
+    const key = ri + ':' + x.k + ':' + di; S.edits[key] = x.v;
+    if (x.saw !== undefined && now !== x.saw) { both.push(x.name); undo.push(() => { delete S.edits[key]; }); }
+  });
+  keep.cnt.forEach(x => {
+    const [fn, day] = x.key.split('|'), o = ((K.counts || {})[fn] || {})[day], now = o == null ? null : o;
+    if (now === x.v) return;
+    S.cntEdits[x.key] = x.v;
+    if (x.saw !== undefined && now !== x.saw) { both.push(x.name); undo.push(() => { delete S.cntEdits[x.key]; }); }
+  });
+  Object.keys(keep.cap).forEach(pr => { if ((K.caps || {})[pr] !== keep.cap[pr]) S.capEdits[pr] = keep.cap[pr]; });
+  Object.keys(keep.v27).forEach(it => { if (((K.v27 || {})[it] || '') !== (keep.v27[it] || '')) S.v27Edits[it] = keep.v27[it]; });
+  return { lost, both, drop: () => undo.forEach(f => f()) };
 }
 async function putKj(js, etag, file) {
   file = file || KANRI_FILE;
@@ -602,7 +674,7 @@ async function putKj(js, etag, file) {
   const h = { Authorization: 'Bearer ' + await wtoken(), 'Content-Type': 'application/json' };
   if (etag) h['If-Match'] = etag; else h['If-None-Match'] = '*';
   const r = await fetch(`https://graph.microsoft.com/v1.0/drives/${d}/root:/${file}:/content`, { method: 'PUT', headers: h, body: JSON.stringify(js) });
-  if (r.status === 412 || r.status === 409) throw new Error('ほかの人が先に保存しました。画面を開き直して（F5）から、もう一度入れてください');
+  if (r.status === 412 || r.status === 409) { const e = new Error('ほかの人が先に保存しました。何度か読み直して重ねましたが書けませんでした。少し待って「保存する」をもう一度押してください（入力は画面に残っています）'); e.clash = true; throw e; }
   if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 403 || r.status === 401 ? '（保存する権限がありません。福田さんに確認）' : ''));
 }
 /* 最初の 1 回：Excel の今の計画・実績から frame_kanri.json を作る */
@@ -2066,28 +2138,12 @@ const onCount = e => {
 async function refreshLatest() {
   const rb = $('refreshBtn'); if (rb.disabled || S.saving) return;
   rb.disabled = true; rb.textContent = '↻ 読み込み中…';
-  const K0 = S.FR.kanri, rid = ri => K0.rows[ri].item + '\u0001' + K0.rows[ri].proc;
-  const keep = {
-    e: Object.keys(S.edits).map(key => { const [ri, k, di] = key.split(':'); return [rid(+ri), k, NC.isoDay(K0.dates[+di]), S.edits[key]]; }),
-    p: Object.keys(S.procEdits).map(ri => [K0.rows[+ri].item, S.procEdits[ri]]),
-    io: Object.keys(S.ioEdits).map(ri => [rid(+ri), S.ioEdits[ri]]),
-    cap: Object.assign({}, S.capEdits), cnt: Object.assign({}, S.cntEdits), v27: Object.assign({}, S.v27Edits)
-  };
+  const keep = keepEdits();
   const ws = [...document.querySelectorAll('.kgwrap')].map(w => [w.closest('#allocBody') ? 'a' : 'p', w.scrollTop, w.scrollLeft]), y = window.scrollY;
   S.fj = null;   // FUJIN の計画・実績も読み直す
   try { await loadAll(); } finally { rb.disabled = false; }
   if (!S.FR || !S.FR.kanri) { updChg(); return; }
-  const K = S.FR.kanri, rix = {}, dix = {};
-  K.dates.forEach((d, i) => { dix[NC.isoDay(d)] = i; });
-  keep.p.forEach(([it, e]) => {   // 絞りの外作・内作の切り替え：行の名前を戻す
-    const ri = K.rows.findIndex(r => r.item === it && r.proc === e.from);
-    if (ri >= 0 && !K.rows.some(r => r.item === it && r.proc === e.to)) { K.rows[ri].proc = e.to; S.procEdits[ri] = e; }
-  });
-  K.rows.forEach((r, ri) => { rix[r.item + '\u0001' + r.proc] = ri; });
-  keep.io.forEach(([id, e]) => { const ri = rix[id]; if (ri == null) return; K.rows[ri].io = e.to === '内作' ? undefined : e.to; S.ioEdits[ri] = e; });
-  let lost = 0;
-  keep.e.forEach(([id, k, day, v]) => { const ri = rix[id], di = dix[day]; if (ri == null || di == null) { lost++; return; } S.edits[ri + ':' + k + ':' + di] = v; });
-  Object.assign(S.capEdits, keep.cap); Object.assign(S.cntEdits, keep.cnt); Object.assign(S.v27Edits, keep.v27);
+  const lost = restoreEdits(keep).lost;   // 同じマスはほかの人の保存より自分の入力が勝つ（保存はまだ）
   if (!$('tab-plan').hidden || !$('tab-alloc').hidden) renderPlan();
   updChg();
   setTimeout(() => {
