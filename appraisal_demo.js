@@ -46,6 +46,11 @@
 
   function payroll(rel) {
     if (rel.startsWith('賞与/')) return { 対象者: ROSTER.map(r => ({ 社員番号: r[0], 氏名: r[1], 拠点: r[2], 部署: r[3], 等級: r[4], 役職: r[5], 入社日: r[6], 年齢: String(r[7]), 支給率: r[0] === '105' ? 0.27 : 1, 支給率の理由: r[0] === '105' ? '試用期間明け（見本）' : '' })), 対象外: [] };
+    if (rel.startsWith('賞与_確定/')) {   // 見本の確定版：社長が FIX したランクとコメント（架空）
+      const rank = { '103': 'A', '104': 'B', '303': 'B', '304': 'C' }, cm = { '103': '見本：後輩の面倒をよく見てくれた。次は段取りを任せたい。', '304': '見本：安全面の声かけを続けてほしい。' };
+      return { 版: 1, 回: rel.slice(6, -5), 対象者: { 対象者: ROSTER.map(r => ({ 社員番号: r[0], 氏名: r[1], 拠点: r[2], 部門評価: 'B' })) },
+        決定: { ランク: rank, OK: {}, 社長コメント: cm, FIX: { 誰: 'shacho' + D, 日時: '2026-06-30T09:00:00Z' } } };
+    }
     const m = /payroll_detail\/(\d{4}-\d{2})_(.+)\.json$/.exec(rel); if (!m) return null;
     const ym = m[1], site = m[2];
     return ROSTER.filter(r => r[2] === site && !(r[0] === '105' && ym < '2026-01')).map((r, n) => {

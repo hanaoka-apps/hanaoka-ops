@@ -73,6 +73,9 @@ table.grid tr.row{cursor:pointer}table.grid tr.row:hover td{background:var(--bg)
 .btabs button[aria-selected="true"]{color:var(--navy);border-bottom-color:var(--navy)}
 .bb{padding:14px 18px;overflow:auto;flex:1}
 .bf{padding:10px 18px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.final{background:var(--green-soft);border-left:4px solid var(--green);padding:8px 12px;border-radius:6px;margin-bottom:12px}
+.final .fr{font-size:20px;font-weight:700;margin-right:8px}
+.final .fc{white-space:pre-wrap;margin-top:4px}
 .vision{background:var(--navy-soft);border-left:4px solid var(--navy);padding:8px 12px;border-radius:6px;margin-bottom:12px;white-space:pre-wrap}
 .layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
 @media (max-width:1000px){.layout{grid-template-columns:1fr}}
@@ -145,9 +148,9 @@ td.fcnt{white-space:nowrap}
 <div class="toast" id="toast" hidden></div>
 
 <script src="org_grade_core.js?v=20261130"></script>
-<script src="appraisal_core.js?v=20261201d"></script>
+<script src="appraisal_core.js?v=20261211a"></script>
 <script src="appraisal_store.js?v=20261202a"></script>
-<script src="appraisal_admin.js?v=20261201b"></script>
+<script src="appraisal_admin.js?v=20261211a"></script>
 <script>
 /* 人事考課（評価の入力・事前準備・設定）。最終評価・賞与の計算は賞与の画面（payroll_bonus.html）で行う。
    ★画面に実データは書かない。データはすべて SharePoint のリストから、サインインした人の権限で読む。 */
@@ -247,10 +250,12 @@ function bindTab() { ({ list: bindList, att: bindAtt, prep: bindPrep, settings: 
 /* ================= 評価一覧 ================= */
 function personRows() {
   const map = {};
-  EVAL.filter(r => r.periodId === PERIOD && r.meta && r.meta.person && !r.meta.removed).forEach(r => {
+  const live = EVAL.filter(r => r.periodId === PERIOD && r.meta && r.meta.person && !r.meta.removed);
+  live.filter(r => r.stage >= 1).forEach(r => {
     const x = map[r.personKey] = map[r.personKey] || { pk: r.personKey, person: r.meta.person, stages: [], route: r.meta.route || [], period: r.meta.period || {} };
     x.stages[r.stage - 1] = r;
   });
+  live.filter(r => r.stage === C.FINAL_STAGE).forEach(r => { if (map[r.personKey]) map[r.personKey].final = r; });   // 社長の最終評価（賞与の確定版から）
   return Object.values(map).map(x => {
     x.mine = x.stages.filter(s => s && s.meta.reviewer.upn === ME.upn);
     x.mineOpen = x.mine.some(s => s.status !== 'submitted') && !x.period.locked;
@@ -273,6 +278,17 @@ function stageCell(r, n, row) {
   if (st.code === 'empty' && row.period.locked) st = { code: 'none', label: '入力なし' };   // 締めたあとは「未入力」（出し忘れ）に見せない
   return '<td' + (mine ? ' class="mycol"' : '') + '>' + rateHtml(r) + '<span class="chip ' + st.code + '">' + st.label + '</span>' + (mine ? ' <span class="chip mine">自分</span>' : '') +
     '<div class="rv">' + esc(raterName(r)) + '</div></td>';
+}
+/* 社長の最終評価（賞与で社長が FIX したランクとコメント） */
+function finalCell(f) {
+  if (!f || !f.entry || !f.entry.rank) return '<td><div class="rate none">—</div><span class="chip none">まだ</span></td>';
+  return '<td><div class="rate">' + esc(f.entry.rank) + '</div><span class="chip ok">確定</span>' + (f.entry.comment ? ' <span class="chip">コメントあり</span>' : '') + '</td>';
+}
+function finalBox(f) {
+  if (!f || !f.entry || !f.entry.rank) return '';
+  const e = f.entry;
+  return '<div class="final"><b>社長の最終評価</b>　<span class="fr">' + esc(e.rank) + '</span><span class="small mut">' + esc(e.season || '') + (e.fixedAt ? '・確定 ' + esc(fmtDate(e.fixedAt)) : '') + '</span>' +
+    (e.comment ? '<div class="fc">' + esc(e.comment) + '</div>' : '<div class="fc small mut">社長のコメントはありません</div>') + '</div>';
 }
 function filterBar(rows, extra) {
   const uniq = k => [...new Set(rows.map(r => r.person[k]).filter(Boolean))].sort((a, b) => k === 'grade' ? gradeSort(a, b) : String(a).localeCompare(String(b), 'ja'));
@@ -298,7 +314,7 @@ function renderList() {
     '<div class="kpi"><div class="n">' + rows.length + '</div><div class="l">見られる人</div></div>' +
     '<div class="kpi"><div class="n">' + (all.length ? Math.round(sub / all.length * 100) : 0) + '%</div><div class="l">提出済み（' + sub + '/' + all.length + '段）</div></div></div>' +
     filterBar(rows, stateSel) +
-    '<div class="tw"><table class="grid"><thead><tr><th>社員／等級</th><th>一次評価</th><th>二次評価</th><th>三次評価</th><th>入力・確認</th></tr></thead><tbody id="lb"></tbody></table></div>' +
+    '<div class="tw"><table class="grid"><thead><tr><th>社員／等級</th><th>一次評価</th><th>二次評価</th><th>三次評価</th><th>社長（最終）</th><th>入力・確認</th></tr></thead><tbody id="lb"></tbody></table></div>' +
     '<p class="small mut">ランクを大きく、合計点をかっこで表示します。下書きの中身は、書いた本人だけに見えます。0点と未入力は分けて表示します。</p>';
 }
 function bindList() {
@@ -307,9 +323,9 @@ function bindList() {
     const rows = personRows().filter(r => C.matchPerson(r, F));
     $('#fcnt').textContent = rows.length + ' 人';
     $('#lb').innerHTML = rows.length ? rows.map(r => '<tr class="row" data-pk="' + esc(r.pk) + '"><td class="who"><b>' + esc(r.person.name) + '</b><div class="sub">' + esc(r.person.code) + '・' + esc(r.person.site) + '・' + esc(r.person.dept) + '</div><div class="sub">' + esc(r.person.grade) + (typeof r.person.age === 'number' ? '・' + r.person.age + '歳' : '') + '</div>' +
-      (r.person.note ? '<span class="note">' + esc(r.person.note) + '</span>' : '') + '</td>' + [0, 1, 2].map(n => stageCell(r.stages[n], n, r)).join('') +
+      (r.person.note ? '<span class="note">' + esc(r.person.note) + '</span>' : '') + '</td>' + [0, 1, 2].map(n => stageCell(r.stages[n], n, r)).join('') + finalCell(r.final) +
       '<td><button class="btn sm' + (r.mineOpen ? ' primary' : '') + '">' + (r.mineOpen ? '入力する' : '見る') + '</button></td></tr>').join('')
-      : '<tr><td colspan="5" class="empty-msg">当てはまる人がいません</td></tr>';
+      : '<tr><td colspan="6" class="empty-msg">当てはまる人がいません</td></tr>';
     $('#lb').querySelectorAll('tr.row').forEach(tr => tr.onclick = () => openPerson(tr.dataset.pk, rows.map(x => x.pk)));
   };
   bindFilters(fill); fill();
@@ -384,7 +400,7 @@ function evalDetail(r) {
   }).join('') + '</tr>';
   const series = cols.map(n => { const s = r.stages[n], e = entryOf(s); return s && e ? { label: C.STAGES[n] + '（' + raterName(s) + '）', values: C.entryRadar(t, e), color: STAGE_COLORS[n] } : null; }).filter(Boolean);
   const fromXl = r.stages.some(s => s && s.status === 'submitted' && s.entry && s.entry.source === 'excel');
-  return (fromXl ? '<div class="vision"><b>エクセルの考課表から取り込んだ評価</b>　点はエクセルのまま（5段階に直していません）。経路の人と実際に付けた人が違う段は、名前の横に「エクセルで記入」と出ます。</div>' : '') +
+  return finalBox(r.final) + (fromXl ? '<div class="vision"><b>エクセルの考課表から取り込んだ評価</b>　点はエクセルのまま（5段階に直していません）。経路の人と実際に付けた人が違う段は、名前の横に「エクセルで記入」と出ます。</div>' : '') +
     (any.meta.vision ? '<div class="vision"><b>部署のビジョン</b>　' + esc(any.meta.vision) + '</div>' : '') +
     '<div class="layout"><div><table class="items"><thead>' + head + '</thead><tbody>' + body + tot + textRow('goodPoints', '良かった点', true) + textRow('improvementPoints', '反省・改善すべき点', true) + textRow('note', '特記事項', false) + '</tbody></table></div>' +
     '<div class="card radar"><h3 style="margin-top:0">項目ごとのバランス</h3>' + radar(t, series) + '<div class="legend">' + series.map(s => '<span><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>').join('') + '</div>' +
@@ -552,7 +568,10 @@ function renderPrep() {
     '<div class="form-row"><button class="btn primary" id="ckrun"' + (m.requestedAt ? '' : ' disabled') + '>確かめる</button><span class="prog" id="ckp"></span></div><div id="ckres">' + (CHECK ? checkResult(CHECK) : '') + '</div>' +
     '<p class="small mut">見られる人：設定する人＝すべて（管理）／全件を見る人＝すべて（見るだけ）／評価者＝担当する人の全段（見るだけ）と、自分の段（書ける）。経路から外れた人の権限は外します。照合が合わない行は、設定する人だけが見られる状態に戻し、ここに残します。</p></div>' +
     (m.requestedAt ? '<div class="card"><h2>⑤ エクセルの考課を取り込む（エクセルで行った回だけ）</h2><p class="small mut">賞与の名簿（エクセルの考課表から読んだもの）の点とコメントを、評価の行に「提出済み」として入れます。点はエクセルのまま（5段階に直しません）。評定者は名前で段を合わせ、合わない段は順番で入れて、実際に付けた人の名前を残します。考課アプリで提出済みの段には入れません。押すと、先に中身を見せます。</p>' +
-      '<div class="form-row"><button class="btn" id="xlimp">取り込む中身を見る</button><span class="prog" id="xp"></span></div></div>' : '');
+      '<div class="form-row"><button class="btn" id="xlimp">取り込む中身を見る</button><span class="prog" id="xp"></span></div></div>' : '') +
+    (m.requestedAt ? '<div class="card"><h2>⑥ 社長の最終評価を入れる（賞与の確定版から）</h2><p class="small mut">賞与の画面で社長が FIX して書き出した確定版から、1人ずつ決定ランクと社長のコメントを入れます。金額は入れません。' +
+      '見られるのは、その人の評価者（一次〜三次）と、設定する人・全件を見る人です。社長のコメントはそのまま評価者に見えます。FIX をやり直したときは、もう一度押すと入れ直します。押すと、先に中身を見せます。</p>' +
+      '<div class="form-row"><button class="btn" id="finimp">入れる中身を見る</button><span class="prog" id="fp"></span></div></div>' : '');
 }
 function syncResult(l) {
   return '<div class="' + (l.ok ? 'okbox' : 'issues') + '">' + esc(fmtDate(l.at)) + '：' + l.rows + ' 行のうち ' + l.checked + ' 行の権限を付けて照合しました' + (l.skipped ? '（変わりのない ' + l.skipped + ' 行は前回の照合のまま）' : '') + '。' +
@@ -860,6 +879,31 @@ function bindPrep() {
       };
     });
   });
+  if ($('#finimp')) $('#finimp').onclick = () => busy('#fp', async say => {
+    say('賞与の確定版を読んでいます…');
+    const folder = (await STORE.bonusSeasons()).find(x => C.seasonPeriod(x) === PERIOD);
+    const doc = folder ? await STORE.payrollFile('賞与_確定/' + folder + '.json') : null;
+    if (!doc) throw new Error('この回の賞与の確定版がまだありません。賞与の画面で社長が FIX したあと、「確定版を書き出す」を押してください');
+    EVAL = await STORE.loadEval();
+    const res = C.finalImportPlan(EVAL.filter(r => r.periodId === PERIOD), doc, new Date().toISOString());
+    say('');
+    const ch = res.plan.filter(x => x.changed), same = res.plan.length - ch.length;
+    openDlg('<div class="box narrow"><div class="bh"><h2>社長の最終評価を入れる（' + esc(folder) + '）</h2></div><div class="bb">' +
+      '<p>確定 ' + esc(fmtDate(res.fixedAt)) + ' の内容です。入れる人：<b>' + ch.length + '</b> 人' + (same ? '（前に入れたものと同じ ' + same + ' 人は、そのままにします）' : '') + '</p>' +
+      (ch.length ? '<table class="grid small" style="min-width:0"><thead><tr><th>社員</th><th>ランク</th><th>コメント</th></tr></thead><tbody>' + ch.map(x => '<tr><td>' + esc(x.person.name) + '</td><td>' + esc(x.entry.rank) + (x.existing && x.existing.entry && x.existing.entry.rank && x.existing.entry.rank !== x.entry.rank ? '<span class="small mut">（前 ' + esc(x.existing.entry.rank) + '）</span>' : '') + '</td><td class="small">' + esc(x.entry.comment.length > 40 ? x.entry.comment.slice(0, 40) + '…' : x.entry.comment) + '</td></tr>').join('') + '</tbody></table>' : '') +
+      (res.problems.length ? '<div class="issues"><b>入れないもの（' + res.problems.length + '）</b><ul>' + res.problems.map(x => '<li>' + esc(x.name) + '：' + esc(x.msg) + '</li>').join('') + '</ul></div>' : '') +
+      '</div><div class="bf"><span class="prog" id="fp2"></span><div style="flex:1"></div><button class="btn" data-close>やめる</button><button class="btn primary" id="fingo"' + (ch.length ? '' : ' disabled') + '>入れる（' + ch.length + '人）</button></div></div>', () => {
+      $('#fingo').onclick = async () => {
+        if (BUSY) return; BUSY = true; $('#fingo').disabled = true;
+        let out;
+        try { out = await A.importFinal(STORE, STATE, ch, { onProgress: t => { $('#fp2').textContent = t; } }); }
+        finally { BUSY = false; }
+        log('社長の最終評価を入れる'); closeDlg();
+        await reload(out.failures.length ? '入れられなかった人がいます（' + out.failures.length + '）' : '社長の最終評価を入れました（' + ch.length + '人）');
+        if (out.failures.length) showIssues('入れられなかった人', out.failures);
+      };
+    });
+  });
   $('#act').onclick = () => run({}, () => confirm(STATE.meta.requestedAt ? '設定の変更を反映します。よろしいですか？' : '評価を依頼します。評価者に権限が付き、評価一覧に担当の人が出ます。よろしいですか？'));
   if ($('#actfull')) $('#actfull').onclick = () => run({ full: true });
   if ($('#lock')) $('#lock').onclick = () => run({}, () => { const to = !STATE.meta.locked; if (!confirm(to ? '締めます。評価者は入力できなくなります（見るのはできます）。よろしいですか？' : '締めを解除します。評価者がまた入力できるようになります。よろしいですか？')) return false; STATE.meta.locked = to; return true; });
@@ -1045,7 +1089,7 @@ function editTemplate(id) {
   mount();
 }
 
-if (DEMO) { const s = document.createElement('script'); s.src = 'appraisal_demo.js?v=20261130o'; s.onload = boot; document.body.appendChild(s); }
+if (DEMO) { const s = document.createElement('script'); s.src = 'appraisal_demo.js?v=20261211a'; s.onload = boot; document.body.appendChild(s); }
 else boot();
 </script>
 </body>

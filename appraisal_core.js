@@ -551,7 +551,7 @@
       const k = p.考課, name = txt(p.氏名);
       if (!k || !Array.isArray(k.総点) || !k.総点.some(v => Number(v) > 0)) return;
       const pk = personKey({ site: p.拠点, code: p.社員番号 });
-      const mine = (rows || []).filter(r => r.personKey === pk && r.meta && !r.meta.removed).sort((a, b) => a.stage - b.stage);
+      const mine = (rows || []).filter(r => r.personKey === pk && r.stage >= 1 && r.meta && !r.meta.removed).sort((a, b) => a.stage - b.stage);
       if (!mine.length) { problems.push({ name, msg: '考課アプリに行がない（対象外か、名簿にいない）' }); return; }
       const cm = (kind, n) => ((k.コメント || {})[kind] || []).filter(c => txt(c.段階) === '第' + STAGES[n]);
       const xs = [0, 1, 2].filter(n => Number(k.総点[n]) > 0).map(n => {
@@ -585,6 +585,33 @@
       });
     });
     return { plan, problems };
+  }
+
+  /* ---------- 社長の最終評価（賞与の確定版から） ---------- */
+  /* 社長の最終評価は、評価の行と同じリストに「段 0」の行として入れる（1人1行）。
+     見られる人はその人の勤怠の行と同じ（設定する人・全件を見る人・経路の評価者）。社長のコメントは評価者にそのまま見せる（2026-12-11 社長・福田決定）。
+     金額（評価額・支給額）は入れない。考課アプリは評価のための画面で、お金は賞与の画面だけに置く。 */
+  const FINAL_STAGE = 0;
+  /* 賞与の確定版（賞与_確定/<回>.json）→ 入れる中身
+     rows: その対象期の評価の行／doc: 確定版／at: 入れた日時
+     戻り値：{ plan:[{pk, person, existing, entry, changed}], problems:[{name, msg}], fixedAt } */
+  function finalImportPlan(rows, doc, at) {
+    const plan = [], problems = [], txt = v => String(v == null ? '' : v).trim();
+    const dec = (doc && doc.決定) || {}, fix = dec.FIX || null;
+    if (!fix) return { plan, problems: [{ name: '', msg: '確定版に FIX がありません（社長が FIX したあとに書き出したものを使ってください）' }], fixedAt: '' };
+    const people = ((doc.対象者 || {}).対象者) || [];
+    people.forEach(p => {
+      const code = txt(p.社員番号), name = txt(p.氏名), pk = personKey({ site: p.拠点, code });
+      const stages = (rows || []).filter(r => r.personKey === pk && r.stage >= 1 && r.meta && r.meta.person && !r.meta.removed);
+      const rank = txt((dec.ランク || {})[code] || p.部門評価);
+      if (!stages.length) { problems.push({ name, msg: '考課アプリに評価の行がない（考課の対象外か、名簿にいない）' }); return; }
+      if (!rank) { problems.push({ name, msg: '確定版に決定ランクがない' }); return; }
+      const existing = (rows || []).find(r => r.personKey === pk && r.stage === FINAL_STAGE) || null;
+      const entry = { rank, comment: txt((dec.社長コメント || {})[code]), season: txt(doc.回), fixedAt: fix.日時 || '', importedAt: at };
+      const old = existing && existing.entry || {};
+      plan.push({ pk, person: stages[0].meta.person, period: stages[0].meta.period, existing, entry, changed: !existing || old.rank !== entry.rank || (old.comment || '') !== entry.comment || old.fixedAt !== entry.fixedAt });
+    });
+    return { plan, problems, fixedAt: fix.日時 || '' };
   }
 
   /* ---------- 部署ごとの評価者（☑の表） ---------- */
@@ -665,7 +692,7 @@
 
   return {
     deptRoute, deptReviewerView, deptBlocks, toggleReviewer, applyDeptReviewers,
-    entryPoint, entryScore, entryRadar, seasonPeriod, excelImportPlan, sameRater,
+    entryPoint, entryScore, entryRadar, seasonPeriod, excelImportPlan, sameRater, FINAL_STAGE, finalImportPlan,
     RANKS, THRESHOLDS, CHOICES, STAGES, MAX_STAGES, REVIEWER_GRADES, ATT_FIELDS, ATT_KEYS, SUM_SKIP, SETTING_FLAGS,
     round, uniformPoints, rankFor, templateIssues, normalizeTemplate, score, itemPoint, radarValues, submitIssues,
     period, payrollMonths, addMonths, personKey, normGrade, normName, canReview, routesFromDirectory, suggestHeads, deptChains, gradeLevel, eligibility, resolveForm, routeIssues,

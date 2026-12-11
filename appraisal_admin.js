@@ -161,8 +161,10 @@
         jobs.push({ list: 'eval', key, spId: evalByKey[key].spId, desired: plan.eval[key] });
       }
     }
+    // 社長の最終評価の行（段 0）：その人の勤怠の行と同じ人が見られるようにする（経路が変わったら付け直す）
+    evalRows.filter(x => x.stage === C.FINAL_STAGE).forEach(r => jobs.push({ list: 'eval', key: r.key, spId: r.spId, desired: plan.attendance[C.attKey(state.periodId, r.personKey)] || base }));
     // 経路から外れた段・対象から外れた人の行：消さずに、管理と指定の人だけが見られる状態にする
-    for (const r of evalRows.filter(x => !plan.eval[x.key])) {
+    for (const r of evalRows.filter(x => x.stage !== C.FINAL_STAGE && !plan.eval[x.key])) {
       if (!r.meta.removed) await store.upsertEvalRow(r, { key: r.key, periodId: r.periodId, personKey: r.personKey, stage: r.stage, meta: Object.assign({}, r.meta, { removed: true }) });
       jobs.push({ list: 'eval', key: r.key, spId: r.spId, desired: base });
     }
@@ -202,7 +204,9 @@
     const plan = C.planAccess(state), out = [];
     const admins = {}; state.access.admins.forEach(a => { admins[a.upn.toLowerCase()] = 'full'; });
     const base = Object.assign({}, admins); state.access.viewers.forEach(v => { if (!base[v.upn.toLowerCase()]) base[v.upn.toLowerCase()] = 'read'; });
-    const rows = (await store.loadEval()).filter(r => r.periodId === state.periodId).map(r => ({ list: 'eval', key: r.key, spId: r.spId, want: plan.eval[r.key] || base, label: (r.meta.person ? r.meta.person.name : r.personKey) + '・' + (C.STAGES[r.stage - 1] || r.stage) }))
+    const rows = (await store.loadEval()).filter(r => r.periodId === state.periodId).map(r => r.stage === C.FINAL_STAGE
+        ? { list: 'eval', key: r.key, spId: r.spId, want: plan.attendance[C.attKey(state.periodId, r.personKey)] || base, label: (r.meta.person ? r.meta.person.name : r.personKey) + '・社長（最終）' }
+        : { list: 'eval', key: r.key, spId: r.spId, want: plan.eval[r.key] || base, label: (r.meta.person ? r.meta.person.name : r.personKey) + '・' + (C.STAGES[r.stage - 1] || r.stage) })
       .concat((await store.loadAttendance()).filter(r => r.periodId === state.periodId).map(r => ({ list: 'attendance', key: r.key, spId: r.spId, want: plan.attendance[r.key] || base, label: (r.data.person ? r.data.person.name : r.personKey) + '・勤怠' })));
     const lists = [['settings', admins], ['eval', null], ['attendance', null]];
     // サイトの管理者は、行の権限に関係なく全部見て書ける。名簿（設定する人・全件を見る人）の人なら、そう印を付けて合否から外す
@@ -237,6 +241,34 @@
     return { at: new Date().toISOString(), rows: rows.length, users: out, ok: out.every(u => !u.bad.length) };
   }
 
+  /* 社長の最終評価を入れる（C.finalImportPlan の plan）。
+     1人ずつ：行を作る（すでにあれば人の情報を直す）→ 中身を書く → その人の勤怠の行と同じ権限を付けて照合する。
+     照合が合わない行は、管理の人だけが見られる状態に戻して、結果に残す。 */
+  async function importFinal(store, state, plan, opts) {
+    opts = opts || {};
+    const say = opts.onProgress || (() => {});
+    const access = C.planAccess(state), admins = {};
+    state.access.admins.forEach(a => { admins[a.upn.toLowerCase()] = 'full'; });
+    const base = Object.assign({}, admins); state.access.viewers.forEach(v => { if (!base[v.upn.toLowerCase()]) base[v.upn.toLowerCase()] = 'read'; });
+    const failures = []; let done = 0;
+    for (const x of plan) {
+      const key = C.evalKey(state.periodId, x.pk, C.FINAL_STAGE), name = x.person ? x.person.name : x.pk;
+      try {
+        const meta = { person: x.person, period: x.period, stage: C.FINAL_STAGE, final: true };
+        const spId = await store.upsertEvalRow(x.existing, { key, periodId: state.periodId, personKey: x.pk, stage: C.FINAL_STAGE, meta });
+        const cur = (await store.loadEval()).find(r => r.spId === spId) || { spId };
+        await store.saveEntry(cur, x.entry, 'final');
+        const v = await store.setAccess('eval', spId, access.attendance[C.attKey(state.periodId, x.pk)] || base);
+        if (!v.ok) {
+          let fb = ''; try { fb = (await store.setAccess('eval', spId, admins)).ok ? '管理の人だけが見られる状態に戻しました' : '管理だけに戻すことも確認できませんでした'; } catch (e2) { fb = '管理だけに戻すこともできませんでした'; }
+          failures.push(name + '：権限の照合が合いません／' + fb);
+        }
+      } catch (e) { failures.push(name + '：' + e.message); }
+      say('社長の最終評価を入れています ' + (++done) + ' / ' + plan.length);
+    }
+    return { done, failures };
+  }
+
   /* リストそのものの権限：設定は管理だけ、評価・勤怠は管理＋指定の人（行ごとの権限は activate で付ける） */
   async function setupListAccess(store, access) {
     const admins = {}, withViewers = {};
@@ -267,5 +299,5 @@
     }
   }
 
-  root.AppraisalAdmin = { stateFrom, periodsIn, peopleFromBonus, carryOver, refreshFlags, copyAttendance, attendanceIndex, activate, checkEffective, setupListAccess, accessPrint, listAccessReady, saveState };
+  root.AppraisalAdmin = { stateFrom, periodsIn, peopleFromBonus, carryOver, refreshFlags, copyAttendance, attendanceIndex, activate, checkEffective, importFinal, setupListAccess, accessPrint, listAccessReady, saveState };
 })(typeof window !== 'undefined' ? window : globalThis);
