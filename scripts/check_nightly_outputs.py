@@ -39,6 +39,16 @@ NIGHTLY_FILES = [
     '受注明細出力.csv',
     '出荷明細出力.txt',
     '納品先マスタ.csv',
+    # 2026-12-11 に足した：夜の 0:00 にしか出ないもの（日中の出力で上書きされないので、止まったことがすぐ分かる）。
+    # 12/10・12/11 の 0:00 に出力が止まったとき、上の5つは日中の出力に隠れて気づきにくかった（FUJIN の画面が12/9のままになった）。
+    # 業務予定「マスタ出力」は毎日（曜日の指定なし）。受入明細・製造実績明細は日中にボタンで出し直すこともある（fujin_source）
+    '品目マスタ.csv',
+    '構成マスタ.csv',
+    '生産計画出力.csv',
+    '製造指図出力.csv',
+    '受入明細出力.csv',
+    '製造実績明細出力.csv',
+    '請求明細出力.txt',
 ]
 
 WEBHOOK_ENV = 'ALERT_TEAMS_WEBHOOK_URL'
@@ -123,12 +133,13 @@ def main():
     lines = ['%s（%s）' % (n, m.strftime('%m-%d %H:%M') if m else 'ファイルがありません') for n, m in stale]
     write_log('今日の分でないファイルがあります: ' + '・'.join(lines))
 
-    title = '【確認】SMILE の夜間の出力（0:00）が今日の分ではありません'
+    title = '【要対応】SMILE の夜間の出力（0:00）が止まっています（%d ファイルが古い。FUJIN・ダッシュボードが古いまま）' % len(stale)
     body = ['今日の分でないファイル：'] + lines
     bt = boot_time(now)
     if bt and bt > since - timedelta(hours=4):
         body.append('RPA専用機は %s に起動しています。夜に再起動して、0:00 に SMILE が閉じていた可能性があります。' % bt.strftime('%m-%d %H:%M'))
-    body.append('SMILE の業務予定「マスタ出力」を手で実行してください。実行したあと、ダッシュボードなどの作り直しを依頼してください。')
+    body.append('SMILE の業務予定「マスタ出力」を手で実行してください（業務予定の一覧で、0:00 の分が「実行中」や「経過（自動実行を終了しました）」のまま止まっていないかも確かめる）。')
+    body.append('出し終わったら、FUJIN は差し替え検知で自動で作り直す。ダッシュボードなどは作り直しを依頼してください。')
 
     if args.dry_run:
         print('\n'.join(['（--dry-run のため送りません）', title] + body))

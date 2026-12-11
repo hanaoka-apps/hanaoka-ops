@@ -1449,6 +1449,27 @@ function Invoke-SmileKeepOpen {
   Ensure-Smile $cfg
 }
 
+# SMILE が閉じた・開き直されたことを記録する(2026-12-11)。
+# 12/10・12/11 の 0:00 に業務予定「マスタ出力」が動かず、12/11 は 2:31 に SMILE が何かによって開き直されていた。
+# 誰が・いつ閉じたのかを後から確かめられるように、SMILE のプロセスが変わったときだけログに書く(数秒ごとに見るが、書くのは変化のときだけ)。
+$script:SmilePidSeen = $null
+function Watch-SmileProcess {
+  $cfg = (Get-JobDefinitionsCached).smile
+  if (-not $cfg -or -not $cfg.process) { return }
+  $procs = @(Get-Process -Name ([string]$cfg.process) -ErrorAction SilentlyContinue)
+  $pidNow = if ($procs.Count -gt 0) { ($procs | Sort-Object StartTime | Select-Object -First 1).Id } else { 0 }
+  if ($null -eq $script:SmilePidSeen) { $script:SmilePidSeen = $pidNow; return }
+  if ($pidNow -eq $script:SmilePidSeen) { return }
+  if ($pidNow -eq 0) {
+    Write-Log "SMILE が閉じました(プロセス $($script:SmilePidSeen))"
+  } else {
+    $p = $procs | Where-Object { $_.Id -eq $pidNow } | Select-Object -First 1
+    $started = try { $p.StartTime.ToString('yyyy-MM-dd HH:mm:ss') } catch { '不明' }
+    Write-Log "SMILE が開きました(プロセス $pidNow・起動 $started)"
+  }
+  $script:SmilePidSeen = $pidNow
+}
+
 # FUJIN の差し替え検知(rpa_jobs.json の fujinWatch = { "from": "07:00", "to": "21:00", "everyMinutes": 15, "minIntervalMinutes": 60 })。
 # GitHub Actions の「FUJIN 差し替え検知」の代わり。時間帯の中で everyMinutes 分ごとに fujin_local_build.py --check を動かす。
 # 入力(売上明細・受注明細・標準原価など)が前回のビルドより後に更新されていて、前回から minIntervalMinutes 分たっていれば、
@@ -1556,6 +1577,7 @@ while ($true) {
   }
   # 依頼の処理とは別に確かめる(SMILE を開けなくても、依頼の処理は止めない。数分後にもう一度試す)
   try { Invoke-SmileKeepOpen } catch { Write-Log "エラー: 夜間に SMILE を開けませんでした: $($_.Exception.Message)" }
+  try { Watch-SmileProcess } catch { }
   # FUJIN の入力の差し替えを確かめる(依頼を処理した直後は次の依頼を先に見るので、何もしなかった回だけ)
   if (-not $worked) {
     try { Invoke-FujinWatch } catch { Write-Log "エラー: FUJIN の差し替え検知: $($_.Exception.Message)" }
