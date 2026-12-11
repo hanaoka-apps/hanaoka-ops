@@ -28,6 +28,7 @@
    - 利用状況の表示名：`usage_stats.html` の `APP_NAMES`
 8. **価格・送料の早見（`price_check.html`・`price_core.js`）を触るときは、先に `PRICE_CHECK_HANDOVER.md` を読む。**
    このアプリの変更は、**依頼者の了承をもらってからマージする。**
+9. **製造計画・納期（`nouki_kaitou.html`・`nouki_kaitou_core.js`・`scripts/build_plan_ledger.py`）の計算の決まりを変えたら、同じ PR で `NOUKI_KAITOU_LOGIC.md` も直す**（2026/12/11 花岡専務。室長・工場が確認するため）。
 
 ## 変更の出し方
 
