@@ -569,7 +569,7 @@
   function frameNextIn(FR, name, today) {
     var f = FR.frames[name]; if (!f) return null;
     var T = todayIndex(FR.dates, today), av = f.avail || f.make;
-    for (var i = T; i < FR.dates.length; i++) if (av[i] > 0) return { date: FR.dates[i], qty: av[i], kinds: ['工場の計画（' + finalProcOf(name) + 'の翌日）'], late: 0 };
+    for (var i = T; i < FR.dates.length; i++) if (av[i] > 0) return { date: FR.dates[i], qty: av[i], kinds: [f.imp ? '入荷予定（発注済み）の翌日' : '工場の計画（' + finalProcOf(name) + 'の翌日）'], late: 0 };
     return null;
   }
   function plEarliest(PL, code, need, cache) {
@@ -694,7 +694,7 @@
     return { kind: 'frame', label: (LIFT_MODELS[fn] ? '完組 ' : 'フレーム ') + fn, frame: fn, code: code, per: per, need: need,
              avail: x.avail, units: x.avail == null ? null : Math.floor(Math.max(0, x.avail) / per),
              when: frameEarliest(FR, fn, need, today), whenBuf: frameEarliest(FR, fn, need + B, today),
-             unitsBuf: x.avail == null ? null : Math.floor(Math.max(0, x.avail - B) / per), noStock: x.noStock, src: 'Excel', nextIn: frameNextIn(FR, fn, today),
+             unitsBuf: x.avail == null ? null : Math.floor(Math.max(0, x.avail - B) / per), noStock: x.noStock, src: FR.frames[fn].imp ? 'IMP' : 'Excel', nextIn: frameNextIn(FR, fn, today),
              orders: FR.orders.filter(function (o) { return o.frame === fn; }) };
   }
   function plPart(PL, code, per, kind, qty, cache) {
@@ -1099,6 +1099,7 @@
       var name = fl.name, item = FRAME_ITEM_OF[name] || name;
       var mk = new Array(N).fill(0), used = new Array(N).fill(0), ord = new Array(N).fill(0), ordAfter = 0, late = 0, ahead = 0;
       kanri.rows.forEach(function (r) {
+        if (fl.noMake) return;   // 輸入品の在庫（フレーム＋完成品の合計）で見るものは、完組を足さない（組むだけで数は増えない）
         if (r.item !== item || r.proc !== finalProc(item)) return;
         for (var i = 0; i < N; i++) { var a = r.act[i], p = r.plan[i]; mk[i] += i < T ? (a || 0) : (a != null ? a : (p || 0)); }
         /* 先に作った分（昨日までの実績−計画が＋）は、先の計画からその分を引く。
@@ -1108,6 +1109,12 @@
         for (i = T; i < N; i++) sur += rc[i] || 0;                                                       // 先の挽回分（−は先行分を工場が減らした分）で相殺
         ahead += Math.max(0, sur);
         for (i = T; i < N && sur > 0; i++) { if (r.act[i] != null) continue; var cut = Math.min(sur, r.plan[i] || 0); mk[i] -= cut; sur -= cut; }
+      });
+      (fl.inbound || []).forEach(function (x) {   // 輸入品の入荷予定（発注済み）。入荷の日の翌日から使える。過ぎているのにまだ入っていないものは今日
+        var i = x.date ? dIdx[isoDay(x.date)] : null;
+        if (i == null) i = !x.date || x.date.getTime() < dates[0].getTime() || x.date.getTime() < t0 ? T : null;
+        if (i != null && i < T) i = T;
+        if (i != null && i < N) mk[i] += x.qty;
       });
       data.ships.forEach(function (x) { if (x.frame !== name || !x.ship) return; var i = dIdx[isoDay(x.ship)]; if (i != null && i <= T) used[i] += x.need; });
       var start = fl.start ? day0(fl.start) : dates[0], s0 = dIdx[isoDay(start)];
@@ -1149,7 +1156,7 @@
       }
       var stockAfter = s == null ? null : s + lastMk - ordAfter, atp = new Array(N).fill(null), mn = stockAfter == null ? Infinity : stockAfter;
       for (i = N - 1; i >= 0; i--) { if (stock[i] != null) mn = Math.min(mn, stock[i]); if (i >= T && stock[i] != null) atp[i] = mn; }
-      frames[name] = { name: name, start: start, stock0: fl.stock == null ? null : fl.stock, ahead: ahead, make: mk, avail: av, used: used, order: ord, stock: stock, atp: atp,
+      frames[name] = { name: name, start: start, stock0: fl.stock == null ? null : fl.stock, ahead: ahead, imp: !!fl.noMake, make: mk, avail: av, used: used, order: ord, stock: stock, atp: atp,
                        after: { label: afterLabel, order: ordAfter, stock: stockAfter, atp: stockAfter } };
       order.push(name);
     });
