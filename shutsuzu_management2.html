@@ -572,6 +572,10 @@ body:not(.signed-in) .gate{display:flex}
 .bd2>.s2{grid-column:span 2}.bd2>.s3{grid-column:span 3}.bd2>.s4{grid-column:span 4}.bd2>.s5{grid-column:span 5}.bd2>.s12{grid-column:1/-1}
 .bd2>div{min-width:0}
 .bd2 label .muted{font-size:11px;font-weight:400;color:var(--muted)}
+#cardProduct .dim3{display:flex;align-items:center;gap:6px}
+#cardProduct .dim3 input{min-width:0}
+#cardProduct .dim3 span{color:var(--muted);font-weight:700}
+#cardProduct .pwarn{grid-column:1/-1;font-size:12.5px;color:#8a5a00;background:#fff8e6;border:1px solid #f0d9a0;border-radius:8px;padding:6px 10px}
 .bd2 .dim3{display:flex;align-items:center;gap:6px}
 .bd2 .dim3 input{min-width:0}
 .bd2 .dim3 span{color:var(--muted);font-weight:700}
@@ -763,7 +767,21 @@ body:not(.signed-in) .gate{display:flex}
 <label class="hid" for="spec_no">図面仕様番号</label><input class="hid" id="spec_no" type="text">
 <label for="note">備考</label><textarea id="note"></textarea>
 </section>
-<section class="fcard form-grid" id="cardBreak"><div class="fch"><b>内訳</b><span class="fcs">仕向地・図番ごとの台数</span></div>
+<!-- 製品：この出図（受注先×機種）で1つに決まる情報。どの仕向地でも同じ（技術部 2026-12-11：
+     仕向地で図番を分けることはなく、仕様の違いは内訳の仕様・備考に書く）。
+     保存のときは全部の内訳に同じ値を写す（出図内訳リスト・資材の画面は今までどおり内訳から読む）。 -->
+<section class="fcard form-grid" id="cardProduct"><div class="fch"><b>製品</b><span class="fcs">この出図の機種。どの仕向地でも同じ</span></div>
+<label for="p_name">品名</label><input id="p_name" type="text" placeholder="パレットトレーラー など">
+<label for="p_model">型式</label><input id="p_model" type="text" placeholder="型式">
+<label for="p_zu">図番</label><input id="p_zu" type="text" placeholder="図番">
+<label>寸法（mm）</label><div class="dim3"><input id="p_len" type="text" inputmode="decimal" placeholder="全長"><span>×</span><input id="p_wid" type="text" inputmode="decimal" placeholder="全幅"><span>×</span><input id="p_hei" type="text" inputmode="decimal" placeholder="全高"></div>
+<label for="p_cap">最大積載量(kg)</label><input id="p_cap" type="text" inputmode="numeric">
+<label for="p_vw">車両重量(kg)</label><input id="p_vw" type="text" placeholder="別紙 など">
+<label for="p_specNo">図面仕様番号</label><input id="p_specNo" type="text" list="specList" placeholder="HSEC001 など">
+<label for="p_parts">部品表番号</label><input id="p_parts" type="text" placeholder="2607 など">
+<div id="prodWarn" class="pwarn" hidden></div>
+</section>
+<section class="fcard form-grid" id="cardBreak"><div class="fch"><b>内訳</b><span class="fcs">仕向地ごとの台数・車体番号・仕様</span></div>
 <div class="bdwrap">
   <div id="meisaiRows"></div>
   <!-- 仕様マスタから作る候補。読めなかったら空のまま（手入力はできる） -->
@@ -771,7 +789,7 @@ body:not(.signed-in) .gate{display:flex}
   <div class="mfoot">
     <button type="button" class="msmall" id="btnAddMeisai">＋ 内訳を追加</button>
     <button type="button" class="msmall" id="btnPrevCopy">前回の出図からコピー</button>
-    <span class="muted" style="font-size:12.5px">仕向地・図番のどれかが違えば、別の内訳です。</span>
+    <span class="muted" style="font-size:12.5px">仕向地ごとに1行。品名・型式・図番などは上の「製品」に入れます。</span>
     <span class="mchk" id="meisaiChk">—</span>
   </div>
 </div>
@@ -1461,8 +1479,9 @@ function hideHistory(){$("dwSide").classList.remove("on")}
    実ファイルを見る／登録するときだけ、その図番でdwOpenへ進む。 */
 let LINKED_ROWS=null,LINKED_FILTER="すべて";
 async function showLinkedDrawings(card){
-  const specNo=trim(bdVal(card,".m-specNo"));
-  const zu=trim(bdVal(card,".m-zu"));
+  /* 図面仕様番号・図番は「製品」カードの値（内訳ごとには持たない） */
+  const specNo=trim($("p_specNo").value)||trim(bdVal(card,".m-specNo"));
+  const zu=trim($("p_zu").value)||trim(bdVal(card,".m-zu"));
   if(!specNo&&!zu){toast("先に図面仕様番号か図番を入れてください",true);return}
   if(!requireSignIn())return;
   $("sideTitle").textContent="この内訳に紐づく図面";
@@ -2088,8 +2107,6 @@ function meisaiRowHtml(r){
    '<div class="bd1">'+
     '<span class="bdcaret" aria-hidden="true"></span>'+
     '<span class="bdno"></span>'+
-    t("m-name",r.name,"品名")+
-    t("m-model",r.model,"型式")+
     t("m-dest",r.dest,"仕向地")+
     t("m-qty",r.qty,"台数",' inputmode="numeric"')+
     '<span class="sp"></span>'+
@@ -2107,24 +2124,19 @@ function meisaiRowHtml(r){
     f("部品表",          '<label class="bdbtn bombtn">部品表を取り込む'+
                          '<input type="file" class="hid m-bomfile" accept=".xlsx,.xlsm"></label>'+
                          '<span class="bomstat"></span>')+
-    /* 並びは寒河江さんの指定。品名・型式・仕向地・台数は上のバー。
-       下は 図番／寸法／積載量・重量 → 車体番号／納期／図面仕様番号／部品表番号 → 仕様・備考。
-       図面仕様番号と部品表番号は技術メモなので最後に置く。 */
-    f("図番",            t("m-zu",r.zu,"図番"),"s3")+
-    '<div class="s5"><label>寸法（mm）　全長 × 全幅 × 全高</label><div class="dim3">'+
-      t("m-len",r.len,"全長",' inputmode="decimal"')+'<span>×</span>'+
-      t("m-wid",r.wid,"全幅",' inputmode="decimal"')+'<span>×</span>'+
-      t("m-hei",r.hei,"全高",' inputmode="decimal"')+'</div></div>'+
-    f("最大積載量(kg)",  t("m-cap",r.cap,"",' inputmode="numeric"'),"s2")+
-    f("車両重量(kg)",    t("m-vw",r.vw,"別紙 など"),"s2")+
+    /* 品名・型式・図番・寸法・最大積載量・車両重量・図面仕様番号・部品表番号は、上の「製品」カードに移した
+       （どの仕向地でも同じ。技術部 2026-12-11）。ここには入力欄を残すが画面には出さない。
+       値は保存のとき readMeisai が「製品」の値で上書きする。 */
+    '<div class="hid">'+
+      t("m-name",r.name)+t("m-model",r.model)+t("m-zu",r.zu)+
+      t("m-len",r.len)+t("m-wid",r.wid)+t("m-hei",r.hei)+
+      t("m-cap",r.cap)+t("m-vw",r.vw)+t("m-specNo",r.specNo)+t("m-parts",r.parts)+
+    '</div>'+
+    /* 内訳に残るのは、仕向地・台数（上のバー）と、車体番号・仕様・備考 */
     f("車体番号",'<span class="carsum">—</span>'+
                  '<button type="button" class="msmall carpick" style="margin-left:8px">この内訳だけ入力</button>'+
                  '<input type="text" class="m-carin" list="car_no_options" value="'+esc(r.carNo||"")+'" placeholder="車体番号（無いときは「なし」）">'+
-                 '<input type="hidden" class="m-carno" value="'+esc(r.carNo||"")+'">',"s4")+
-    f("図面仕様番号",    '<div class="zufield">'+t("m-specNo",r.specNo,"HSEC001 など",' list="specList"')+
-                         '<button type="button" class="bdbtn specpick" title="仕様番号を検索して選ぶ">検索</button></div>'+
-                         '<span class="spechint"></span>',"s4")+
-    f("部品表番号",      t("m-parts",r.parts,"2607 など"),"s4")+
+                 '<input type="hidden" class="m-carno" value="'+esc(r.carNo||"")+'">',"s12")+
     /* 製造番号は技術部の仕事ではなく資材が出荷間際に決める。
        内部では使うので消さず、画面には出さない。 */
     '<div class="hid">'+t("m-from",r.snFrom,"00000",' inputmode="numeric" maxlength="5"')+
@@ -2135,8 +2147,32 @@ function meisaiRowHtml(r){
    '</div>'+
   '</div>';
 }
+/* 「製品」カードの欄と、内訳の項目の対応 */
+const PROD_KEYS=[["name","p_name","品名"],["model","p_model","型式"],["zu","p_zu","図番"],
+  ["len","p_len","全長"],["wid","p_wid","全幅"],["hei","p_hei","全高"],
+  ["cap","p_cap","最大積載量"],["vw","p_vw","車両重量"],["specNo","p_specNo","図面仕様番号"],["parts","p_parts","部品表番号"]];
+function readProduct(){
+  const o={};PROD_KEYS.forEach(([k,id])=>{const e=$(id);o[k]=e?trim(e.value):""});return o;
+}
+/* 内訳から「製品」カードを埋める。値は最初に入っている内訳のもの。
+   以前の出図で内訳ごとに違う値があれば、どの項目かを知らせる（保存すると製品の値にそろう） */
+function fillProduct(rows){
+  rows=rows||[];
+  const diff=[];
+  PROD_KEYS.forEach(([k,id,lab])=>{
+    const vals=rows.map(r=>trim(r&&r[k])).filter(Boolean);
+    const e=$(id); if(e)e.value=vals[0]||"";
+    if(new Set(vals).size>1)diff.push(lab);
+  });
+  const w=$("prodWarn");
+  if(w){
+    w.hidden=!diff.length;
+    w.textContent=diff.length?("内訳ごとに違う値がありました（"+diff.join("・")+"）。いちばん上の内訳の値を出しています。保存すると、全部の内訳がこの値にそろいます。"):"";
+  }
+}
 function renderMeisai(list){
   const rows=(list&&list.length)?list:[{}];
+  fillProduct(rows);   /* 先に製品カードを埋める（このあと recalcMeisai → readMeisai が製品の値を使う） */
   $("meisaiRows").innerHTML=rows.map(meisaiRowHtml).join("");
   /* 既に仕様番号が入っている行にも、全体図と点数の注記を出す */
   $("meisaiRows").querySelectorAll(".bd").forEach(applySpec);
@@ -2144,6 +2180,11 @@ function renderMeisai(list){
 }
 const bdVal=(el,cls)=>{const x=el.querySelector(cls);return x?x.value:""};
 function readMeisai(){
+  /* 品名・型式・図番などは「製品」カードの値を、全部の内訳に同じに入れる */
+  const p=readProduct();
+  return readMeisaiRaw().map(r=>Object.assign(r,p));
+}
+function readMeisaiRaw(){
   return [...$("meisaiRows").querySelectorAll(".bd")].map(el=>({
     bk:el.dataset.bk||"",
     dest:bdVal(el,".m-dest"), qty:bdVal(el,".m-qty"),
@@ -2605,8 +2646,8 @@ function recalcMeisai(){
     /* 番号と「詳細に親と違うものが何個あるか」を出す */
     i++; const no=tr.querySelector(".bdno"); if(no)no.textContent=i;
     let diff=0;
-    [".m-zu",".m-specNo",".m-parts",".m-carno",".m-len",".m-wid",".m-hei",
-     ".m-vw",".m-cap",".m-spec"].forEach(c=>{
+    /* 詳細に残っているのは車体番号と仕様・備考だけ（ほかは「製品」カードへ移した） */
+    [".m-carno",".m-spec"].forEach(c=>{
       const el=tr.querySelector(c); if(el&&trim(el.value))diff++;
     });
     const bg=tr.querySelector(".bdbadge"); if(bg)bg.textContent=diff?String(diff):"";
@@ -3412,12 +3453,16 @@ function breakdownToRow(f){
 const BD_INFO_REQ=[["name","品名"],["model","型式"],["dest","仕向地"],["qty","台数"],["zu","図番"],
   ["len","全長"],["wid","全幅"],["hei","全高"],["cap","最大積載量"]];   /* 車両重量は出荷近くに入れるので対象外（寒河江さん 10/20） */
 let BD_ALL=null;   /* 出図管理番号 → 内訳の配列。一覧の判定に使う（全出図ぶんを1回で読む） */
+/* 品名・型式・図番・寸法・最大積載量は「製品」（出図に1つ）、仕向地・台数は内訳ごとに見る */
+const BD_PROD_SET=new Set(PROD_KEYS.map(x=>x[0]));
 function missingInfo(rows){
   if(!rows||!rows.length)return ["内訳"];
   const out=[];
+  const pl=BD_INFO_REQ.filter(x=>BD_PROD_SET.has(x[0])&&!rows.some(r=>trim(r[x[0]]))).map(x=>x[1]);
+  if(pl.length)out.push("製品: "+pl.join("・"));
   rows.forEach((r,i)=>{
-    const lack=BD_INFO_REQ.filter(x=>!trim(r[x[0]])).map(x=>x[1]);
-    if(lack.length)out.push((rows.length>1?((i+1)+"行目: "):"")+lack.join("・"));
+    const lack=BD_INFO_REQ.filter(x=>!BD_PROD_SET.has(x[0])&&!trim(r[x[0]])).map(x=>x[1]);
+    if(lack.length)out.push("内訳"+(rows.length>1?(i+1):"")+": "+lack.join("・"));
   });
   return out;
 }
@@ -4353,6 +4398,8 @@ document.addEventListener("DOMContentLoaded",()=>{
   document.addEventListener("keydown",e=>{if(e.key==="Escape")hideHistory()});
   $("dwOvl").addEventListener("click",e=>{if(e.target.id==="dwOvl")dwClose()});
   $("carOvl").addEventListener("click",e=>{if(e.target.id==="carOvl")carClose()});
+  /* 「製品」カードを直したら、見出しの要約と漏れの表示を出し直す */
+  $("cardProduct").addEventListener("input",()=>recalcMeisai());
   $("meisaiRows").addEventListener("input",e=>{
     if(e.target.classList.contains("m-qty"))e.target.value=digitsOnly(e.target.value);
     if(e.target.classList.contains("m-from"))e.target.value=digitsOnly(e.target.value).slice(0,5);
@@ -4428,13 +4475,13 @@ document.addEventListener("DOMContentLoaded",()=>{
         nx.querySelector(".bd2").hidden=false;
         nx.querySelector(".bdmore").classList.add("on");nx.classList.add("open");
       }
-      recalcMeisai(); nx.querySelector(".m-model").focus(); nx.querySelector(".m-model").select();
+      recalcMeisai(); nx.querySelector(".m-dest").focus(); nx.querySelector(".m-dest").select();
       return;
     }
   });
   $("btnAddMeisai").addEventListener("click",()=>{
     $("meisaiRows").insertAdjacentHTML("beforeend",meisaiRowHtml({qty:String(remainUnits())}));
-    $("meisaiRows").lastElementChild.querySelector(".m-model").focus();
+    $("meisaiRows").lastElementChild.querySelector(".m-dest").focus();
     recalcMeisai();
   });
   $("btnPrevCopy").addEventListener("click",prevCopy);

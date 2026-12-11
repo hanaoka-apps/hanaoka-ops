@@ -54,6 +54,7 @@
         { f: 'payroll_detail.html',   l: '支給控除一覧表' },
         { f: 'payroll_leave.html',    l: '年次有給休暇管理' },
         { f: 'payroll_people.html',   l: '人事情報' },
+        { f: 'payroll_karte.html',    l: '社員カルテ' },
         { f: 'payroll_overtime.html', l: '時間外確認' },
         { f: 'payroll_bonus.html',    l: '賞与' }
       ],
@@ -151,6 +152,7 @@
     'payroll_detail.html':   '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/>',
     'payroll_leave.html':    '<rect x="3" y="4.5" width="18" height="16" rx="2"/><path d="M3 9.5h18M8 3v3M16 3v3"/><path d="m9 15 2 2 4-4"/>',
     'payroll_people.html':   '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.4"/><path d="M17 14c2.4 0 4 1.8 4 4.5"/>',
+    'payroll_karte.html':    '<rect x="4" y="3" width="16" height="18" rx="2"/><circle cx="9.5" cy="9" r="2.2"/><path d="M6.5 15c.5-1.8 1.7-2.8 3-2.8s2.5 1 3 2.8M14 8h3M14 11h3M7 18h10"/>',
     'payroll_overtime.html': '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M10 2h4"/>',
     'payroll_bonus.html':    '<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M12 8v12M3 12h18M12 8c-2-4-6-4-6-1.5S9 8 12 8c3 0 6-1 6-1.5S14 4 12 8"/>'
   };
@@ -190,7 +192,10 @@
       '<div class="hx-label">MENU</div>' +
       menuApps(g).map(function (a) {
         /* gate：権限を確かめてから出す項目（画面側がクラスの hide を外す） */
-        var gated = g.gate && g.gate.page === cur && a.f !== cur ? ' ' + g.gate.cls + ' hide' : '';
+        /* 画面側の確かめが先に終わっていたら（data-gate-ok）、最初から出す。
+           どちらが先でも同じ表示になるように（給与ページを開いたあとは確かめが一瞬で終わるため） */
+        var gated = g.gate && g.gate.page === cur && a.f !== cur
+          ? ' ' + g.gate.cls + (document.documentElement.getAttribute('data-gate-ok') === '1' ? '' : ' hide') : '';
         return '<a class="hx-item' + (a.sub ? ' hx-sub' : '') + (isCur(a) ? ' active' : '') + gated + '" href="' + a.f + '" data-file="' + a.f + '" title="' + a.l + '">' +
           svg(ICONS[a.f] || '') + '<span>' + a.l + '</span></a>';
       }).join('') +

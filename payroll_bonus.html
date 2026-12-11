@@ -187,7 +187,7 @@
   .hide { display:none !important; }
 </style>
 <link rel="stylesheet" href="payroll_theme.css?v=20261004">
-<script src="nav.js?v=20261202" defer></script>
+<script src="nav.js?v=20261211b" defer></script>
 </head>
 <body>
 
@@ -311,6 +311,56 @@ function calc(p, rank, s) {
 let RANKS = [], DATA = null, SET = null, DEC = null, SEASON = '', ROLE = '閲覧', ME = '';
 const etag = {};
 const ROOT = '賞与/';
+/* 確定版：FIX した回だけ、役員が見られる場所に書き出す（2026-12-11 福田決定）。
+   評価中のフォルダ（賞与/）は社長と管理者だけが読めるように SharePoint で絞り、
+   部長・室長などの役員は FIX 後にこの確定版を閲覧だけで見る。権限の名簿と変更の履歴は入れない */
+const FIXED_ROOT = '賞与_確定/';
+let FIXED_VIEW = false;   // 確定版を見ている（評価中のフォルダを読めない人）
+let FIXED_DOC = null;     // 読んだ確定版
+let FIXED_STATE = '';     // 管理者向け：確定版の状態（ok＝書き出し済み／none＝まだ／old＝前の FIX の分／leftover＝FIX を外したのに残っている／err）
+let DEMO_FIXED = null;    // 見本：書き出した確定版（保存しない）
+const fixedRel = () => FIXED_ROOT + SEASON + '.json';
+function fixedDoc() {
+  const d = Object.assign({}, DATA); delete d.権限;
+  const dec = Object.assign({}, DEC); delete dec.履歴;
+  return { 版: 1, 回: SEASON, 書き出し: { 誰: ME, 日時: new Date().toISOString() }, 対象者: d, 設定: SET, 決定: dec, 考課: KOUKA.写し || null };
+}
+async function publishFixed() {
+  if (DEMO) DEMO_FIXED = fixedDoc();
+  else await payrollPutFile(fixedRel(), fixedDoc());
+  FIXED_STATE = 'ok';
+  if (typeof UsageLog !== 'undefined' && UsageLog.log) UsageLog.log('賞与の確定版', '書き出し');
+}
+async function withdrawFixed() {
+  if (DEMO) DEMO_FIXED = null;
+  else {
+    const id = await payrollDriveId(), token = await payrollGetToken();
+    const res = await fetch(GRAPH_BASE + '/drives/' + id + '/root:/給与データ/' + encodeURI(fixedRel()), { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
+    if (!res.ok && res.status !== 404) throw new Error('[' + res.status + '] 確定版を消せませんでした');
+  }
+  FIXED_STATE = 'none';
+  if (typeof UsageLog !== 'undefined' && UsageLog.log) UsageLog.log('賞与の確定版', '取り下げ');
+}
+/** 管理者が開いたとき、確定版が FIX と合っているか確かめる */
+async function checkFixed() {
+  FIXED_STATE = '';
+  if (!isAdmin() || FIXED_VIEW) return;
+  try {
+    const f = DEMO ? DEMO_FIXED : await payrollGetFile(fixedRel(), { allow404: true });
+    if (!DEC.FIX) FIXED_STATE = f ? 'leftover' : '';
+    else FIXED_STATE = !f ? 'none' : (f.決定 && f.決定.FIX && f.決定.FIX.日時 === DEC.FIX.日時 ? 'ok' : 'old');
+  } catch (e) { FIXED_STATE = 'err'; }
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('.fixedPublish, .fixedWithdraw');
+  if (!b || !isAdmin()) return;
+  b.disabled = true;
+  try {
+    if (b.classList.contains('fixedPublish')) { await publishFixed(); toast('役員向けの確定版を書き出しました'); }
+    else { await withdrawFixed(); toast('確定版を取り下げました'); }
+  } catch (err) { toast((err.message || err) + ''); FIXED_STATE = 'err'; }
+  renderBanners();
+});
 const emptyDec = () => ({ ランク: {}, OK: {}, 社長コメント: {}, 履歴: [], FIX: null });
 
 async function driveItem(rel) {
@@ -631,7 +681,15 @@ $('#atTable').addEventListener('click', e => {
 
 function renderBanners() {
   const fb = $('#fixBanner');
-  if (DEC.FIX) { fb.textContent = `FIX 済み（${fmtDate(DEC.FIX.日時)}・${shortName(DEC.FIX.誰)}）。ランクと計算ルールは変えられません。`; fb.classList.remove('hide'); }
+  const fixedNote = {
+    ok: '役員向けの確定版：書き出し済み（部長・室長などの役員が閲覧だけで見られます）。',
+    none: '役員向けの確定版がまだありません。 <button class="fixedPublish">確定版を書き出す</button>',
+    old: '役員向けの確定版が、前の FIX のときのものです。 <button class="fixedPublish">書き出し直す</button>',
+    err: '役員向けの確定版を確かめられませんでした。 <button class="fixedPublish">書き出す</button>',
+  }[FIXED_STATE] || '';
+  if (FIXED_VIEW) { fb.innerHTML = `確定版を表示しています（FIX ${esc(fmtDate(DEC.FIX && DEC.FIX.日時))}）。閲覧だけで、変えることはできません。`; fb.classList.remove('hide'); }
+  else if (DEC.FIX) { fb.innerHTML = `FIX 済み（${esc(fmtDate(DEC.FIX.日時))}・${esc(shortName(DEC.FIX.誰))}）。ランクと計算ルールは変えられません。` + (fixedNote ? '<br>' + fixedNote : ''); fb.classList.remove('hide'); }
+  else if (FIXED_STATE === 'leftover') { fb.innerHTML = 'FIX を外していますが、役員向けの確定版が残っています。 <button class="fixedWithdraw">確定版を取り下げる</button>'; fb.classList.remove('hide'); }
   else fb.classList.add('hide');
   const diff = Object.keys(DATA.初期設定).filter(k => String(DATA.初期設定[k]) !== String(SET[k]));
   const rb = $('#ruleBanner');
@@ -738,7 +796,8 @@ function openPop(code, keepScroll, startTab) {
         <button id="popOk" class="okbtn ${DEC.OK[code] ? 'on' : ''}" ${canOk ? '' : 'disabled'}>${DEC.OK[code] ? 'OK 済み（取り消す）' : 'OK にする'}</button>
         ${!DEC.OK[code] && idx >= 0 && idx < list.length - 1 ? `<button id="popOkNext" class="primary" ${canOk ? '' : 'disabled'}>OK して次へ →</button>` : ''}</div></div>
     </div>
-    ${DEC.FIX ? `<div class="lockmsg">FIX 済み（${fmtDate(DEC.FIX.日時)}・${esc(shortName(DEC.FIX.誰))}）のため、ランク・OK・コメントは変えられません。変えるときは管理者が一覧の「FIX を外す」を押します。</div>`
+    ${FIXED_VIEW ? `<div class="lockmsg">社長が確定した内容（FIX ${esc(fmtDate(DEC.FIX && DEC.FIX.日時))}）です。閲覧だけで、変えることはできません。</div>`
+      : DEC.FIX ? `<div class="lockmsg">FIX 済み（${fmtDate(DEC.FIX.日時)}・${esc(shortName(DEC.FIX.誰))}）のため、ランク・OK・コメントは変えられません。変えるときは管理者が一覧の「FIX を外す」を押します。</div>`
       : ROLE === '閲覧' ? '<div class="lockmsg">閲覧のみの権限です。ランク・OK・コメントは社長と管理者が変えられます。</div>' : ''}
 
     <div class="pgrid">
@@ -1152,11 +1211,15 @@ $('#pdfBtn').onclick = () => {
   setTimeout(() => { w.focus(); w.print(); }, 300);
   if (typeof UsageLog !== 'undefined' && UsageLog.log) UsageLog.log('賞与の控え', '印刷');
 };
-$('#fixBtn').onclick = () => {
+$('#fixBtn').onclick = async () => {
   if (!isAdmin()) return;
   if (DEC.FIX) {
-    if (!confirm('FIX を外して、ランクとルールを変えられる状態に戻しますか？')) return;
-    saveDecision(d => { d.FIX = null; }, { 社員番号: '', 項目: 'FIX', 前: 'FIX', 後: '解除' });
+    if (!confirm('FIX を外して、ランクとルールを変えられる状態に戻しますか？\n役員向けの確定版も取り下げます（役員からは見えなくなります）。')) return;
+    // 先に確定版を消す（変える途中の内容を役員に見せないため）
+    try { await withdrawFixed(); }
+    catch (e) { if (!confirm('確定版を消せませんでした（' + (e.message || e) + '）。\nそれでも FIX を外しますか？（あとで「確定版を取り下げる」を押してください）')) return; FIXED_STATE = 'leftover'; }
+    await saveDecision(d => { d.FIX = null; }, { 社員番号: '', 項目: 'FIX', 前: 'FIX', 後: '解除' });
+    renderBanners();
   } else {
     const notOk = DATA.対象者.filter(p => !DEC.OK[p.社員番号]).length;
     const noImport = !KOUKA.写し && KOUKA.進み && KOUKA.進み.行数;
@@ -1165,7 +1228,12 @@ $('#fixBtn').onclick = () => {
       + (changed ? `取り込んだあとに考課アプリで ${changed}人 の評価が変わっています。\n` : '') + 'この内容で FIX（確定）しますか？計算ルールも一緒に記録します。')) return;
     // どの取り込み（考課.json）を元に決めたかも残す
     const kInfo = KOUKA.写し ? { 取り込み日時: KOUKA.写し.取り込み日時, 取り込んだ人: KOUKA.写し.取り込んだ人 } : null;
-    saveDecision(d => { d.FIX = { 誰: ME, 日時: new Date().toISOString(), 計算ルール: Object.assign({}, SET), 考課の取り込み: kInfo }; }, { 社員番号: '', 項目: 'FIX', 前: '', 後: 'FIX' });
+    await saveDecision(d => { d.FIX = { 誰: ME, 日時: new Date().toISOString(), 計算ルール: Object.assign({}, SET), 考課の取り込み: kInfo }; }, { 社員番号: '', 項目: 'FIX', 前: '', 後: 'FIX' });
+    // FIX が保存できたときだけ、役員向けの確定版を書き出す
+    if (PENDING.some(x => x.season === SEASON)) { FIXED_STATE = 'none'; renderBanners(); return; }
+    try { await publishFixed(); toast('FIX しました。役員向けの確定版も書き出しました'); }
+    catch (e) { FIXED_STATE = 'err'; toast('確定版を書き出せませんでした：' + (e.message || e)); }
+    renderBanners();
   }
 };
 
@@ -1223,8 +1291,43 @@ async function seasons() {
   const key = n => { const m = /^(\d{4})(夏|冬)/.exec(n); return m ? Number(m[1]) * 10 + (m[2] === '冬' ? 2 : 1) : 0; };
   return r ? r.value.filter(x => x.folder).map(x => x.name).sort((a, b) => key(b) - key(a) || b.localeCompare(a)) : [];
 }
+/** 確定版の回（賞与_確定 の中の .json） */
+async function fixedSeasons() {
+  if (DEMO) return ['見本'];
+  const id = await payrollDriveId();
+  const r = await graphGet('/drives/' + id + '/root:/給与データ/' + encodeURI('賞与_確定') + ':/children', { allow404: true });
+  const key = n => { const m = /^(\d{4})(夏|冬)/.exec(n); return m ? Number(m[1]) * 10 + (m[2] === '冬' ? 2 : 1) : 0; };
+  return r ? r.value.filter(x => x.file && /\.json$/.test(x.name)).map(x => x.name.replace(/\.json$/, '')).sort((a, b) => key(b) - key(a) || b.localeCompare(a)) : [];
+}
+/** 確定版の見え方に切り替える（回の一覧も確定版のものにする） */
+async function switchToFixed(want) {
+  FIXED_VIEW = true;
+  DATA = SET = DEC = null;
+  const list = await fixedSeasons();
+  if (!list.length) throw new Error('確定した賞与はまだありません。社長が決めて FIX すると、ここで見られます。');
+  const pick = list.includes(want) ? want : list[0];
+  $('#seasonSel').innerHTML = list.map(s => `<option ${s === pick ? 'selected' : ''}>${esc(s)}</option>`).join('');
+  await loadSeason(pick);
+}
 async function loadSeason(name) {
   SEASON = name;
+  if (FIXED_VIEW) {
+    if (DEMO) {
+      FIXED_DOC = DEMO_FIXED;
+      if (!FIXED_DOC) {   // 見本：FIX 済みの形を作る（架空のデータ）
+        const d = await (await fetch('sample/bonus_demo.json')).json();
+        const s = Object.assign({}, d.初期設定);
+        FIXED_DOC = { 回: name, 対象者: d, 設定: s, 決定: Object.assign(emptyDec(), { FIX: { 誰: 'demo@example.com', 日時: '2099-07-01T09:00:00.000Z', 計算ルール: s } }), 考課: null };
+      }
+    } else FIXED_DOC = await payrollGetFile(fixedRel());
+    DATA = FIXED_DOC.対象者; SET = FIXED_DOC.設定; DEC = Object.assign(emptyDec(), FIXED_DOC.決定);
+    RANKS = DATA.ランク;
+    ROLE = '閲覧';
+    $('#whoami').textContent = (DEMO ? '見本データ（保存しません）｜' : '') + (ME ? shortName(ME) + '｜' : '') + '確定版（閲覧のみ）';
+    await loadKouka(name);
+    fillDepts(); render();
+    return;
+  }
   if (DEMO) {
     DATA = await (await fetch('sample/bonus_demo.json')).json();
     SET = Object.assign({}, DATA.初期設定); DEC = emptyDec();
@@ -1239,8 +1342,11 @@ async function loadSeason(name) {
   // 権限が書かれていない名簿のときは、だれも変えられない「閲覧」にする（全員を管理者にしない）
   ROLE = DEMO ? (new URLSearchParams(location.search).get('role') || '管理者')
     : (roles[ME.toLowerCase()] || '閲覧');
+  // 評価中の内容を見るのは社長と管理者だけ（2026-12-11 福田決定）。それ以外の人は、フォルダを読めても確定版だけを見る
+  if (ROLE !== '社長' && ROLE !== '管理者') { await switchToFixed(name); return; }
   $('#whoami').textContent = (DEMO ? '見本データ（保存しません）｜' : '') + (ME ? shortName(ME) + '｜' : '') + ROLE + (Object.keys(roles).length || DEMO ? '' : '（名簿に権限が書かれていないため閲覧のみ）');
   await loadKouka(name);
+  await checkFixed();
   fillDepts(); render();
 }
 
@@ -1254,6 +1360,12 @@ let DEMO_SNAP = null;   // 見本：取り込んだ写し（保存しない）
 const koukaRel = () => ROOT + SEASON + '/考課.json';
 async function loadKouka(name) {
   KOUKA = { 状態: '', periodId: '', 写し: null, 進み: null, 変わった: [], 使った人数: 0, 途中の人数: 0, 名簿にない人: [] };
+  if (FIXED_VIEW) {   // 確定版：FIX のときの考課の写しだけを使う（考課アプリのリストは読まない）
+    KOUKA.写し = (FIXED_DOC && FIXED_DOC.考課) || null;
+    Object.assign(KOUKA, BonusKouka.apply(DATA.対象者, KOUKA.写し && KOUKA.写し.人, null));
+    KOUKA.状態 = 'ok';
+    return;
+  }
   const periodId = DEMO ? '2099-summer' : BonusKouka.periodOf(name);
   if (!periodId) { KOUKA.状態 = 'この回の名前から考課の対象期が分かりません'; return; }
   KOUKA.periodId = periodId;
@@ -1349,8 +1461,16 @@ async function loadDataAndShow() {
   $('#gateMsg').textContent = '読み込み中…';
   $('#signInBtn').disabled = true;
   ME = DEMO ? 'demo@example.com' : String((_account && _account.username) || '');
-  const list = await seasons();
-  if (!list.length) throw new Error('「給与データ/賞与」に賞与の回のフォルダがありません。');
+  // 評価中のフォルダを読めない人（社長・管理者以外の役員）は、FIX 済みの確定版を見る
+  let list = [];
+  FIXED_VIEW = DEMO && new URLSearchParams(location.search).get('view') === 'fixed';
+  if (!FIXED_VIEW) { try { list = await seasons(); } catch (e) { list = []; } }
+  if (!list.length) {
+    list = await fixedSeasons();
+    if (!list.length) throw new Error(FIXED_VIEW ? '確定した賞与はまだありません。社長が決めて FIX すると、ここで見られます。'
+      : '賞与のデータがないか、見る権限がありません。評価中は社長と管理者だけ、FIX したあとは役員が見られます。');
+    FIXED_VIEW = true;
+  }
   const want = new URLSearchParams(location.search).get('season');
   $('#seasonSel').innerHTML = list.map(s => `<option ${s === want ? 'selected' : ''}>${esc(s)}</option>`).join('');
   $('#seasonSel').onchange = () => loadSeason($('#seasonSel').value).catch(showGateError);

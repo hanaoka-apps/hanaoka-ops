@@ -1389,7 +1389,7 @@ async function loadPeriod(){
   BOOKITEMS = items.filter(i=>String(i.fields.Title||'').startsWith('BOOK|'));
   // 帳簿（BOOK|）・特採単価（TOKU|）・管理外の明細（GAI|）・ファイルのリンク（CONF|）は期間ではないので除く（2026-12-08）
   // 第二工場（DAI2|）と確定版（FINAL|）も読む。前は DAI2 が抜けていて、保存した第二工場を読めていなかった（2026-12-10 修正）
-  PERDATA = items.filter(i=>/^(TOKU|GAI|CONF|MEMO|DAI2|FINAL|GCLS)\|/.test(String(i.fields.Title||'')));
+  PERDATA = items.filter(i=>/^(TOKU|GAI|CONF|MEMO|DAI2|FINAL|GCLS|SUBM|GAIL1|GAIL3)\|/.test(String(i.fields.Title||'')));
   const open = items.filter(i=>!String(i.fields.Title||'').includes('|')).map(i=>({itemId:i.id, id:i.fields.Title, status:i.fields.Status, start:i.fields.StartAt, end:i.fields.EndAt, note:i.fields.Note||'', kind:/^【月次】/.test(i.fields.Note||'')?'月次':'本棚卸'}))
                     .sort((a,b)=>String(b.id).localeCompare(String(a.id)));
   PERIODS = open;
@@ -2242,8 +2242,9 @@ function valCompute(){
   cand.sort((a,b)=>Math.abs(b.diff||0)-Math.abs(a.diff||0));
   // 管理外
   // 管理外：共有Excelを読み込んでいれば毎回作り直す。読めないときは保存した版を使う
-  const live=VAL.ex?gaiFromEx():null;
-  const gai=(live||gaiRows()).map(g=>({...g, amt:(Number(g.q)||0)*(Number(g.u)||0), labAmt:(Number(g.q)||0)*(Number(g.lab)||0)}));
+  const live=VAL.ex?gaiFromEx():null; const saved=gaiRows();
+  // 工場Excelの読み込みも保存も無い期間（月次など）は、提出された管理外台帳を使う（2026-12-10）
+  const gai=(live||(saved.length?saved:glGaiRows(PERIOD&&PERIOD.id, laborRate(baseCostMonth())))).map(g=>({...g, amt:(Number(g.q)||0)*(Number(g.u)||0), labAmt:(Number(g.q)||0)*(Number(g.lab)||0)}));
   const mi=VAL.ex?VAL.ex.filter(x=>x.kind==='MI'):[];
   // 工場別
   const S={}; for(const f of FACTORIES) S[f]={fa:0,fl:0,ga:0,gl:0,fn:0,gn:0,noPrice:0,noLab:0};
@@ -2654,11 +2655,150 @@ $('treePop').addEventListener('click',e=>{ if(e.target===$('treePop')) $('treePo
 // 棚卸期間のリストに保存した「確定版」（FINAL|）を読むだけ。締めた期間は「確定」、受付中は「未確定（途中の数字）」と出す。
 // 間違いに気づいたら「指摘」：品目・金額の入った文面をコピーし、Teams の棚卸チャット（管理画面で登録したリンク）を開く。直すのは管理画面（受付を再開 → 直す → 確定版を保存 → 締める）。
 const TV={per:'', lv:'d', fac:'第一＋第三', open:'', data:null};
+
+
+// ==== 管理外台帳（第一・第三。2026-12-10 室長決定）====
+// 決まった形のExcelだけ受け付ける（隠しシート「_台帳情報」に印）。アプリが前回の一覧（分類順）を入れて配り、工場が毎日直して月末に提出する。
+// 単価・工数は工場が台帳で直す。提出した台帳は「GAIL1|期間|…」（第一）「GAIL3|…」（第三）に行として残し、ファイルは「棚卸/期間/02_提出/工場/」に入れる。
+const GL_PFX={'第一':'GAIL1','第三':'GAIL3'};
+const GL_COLS=['管理外ID','大分類','中分類','小分類','紐づけ品目コード','品名','型式・仕様','場所','単位','数量','単価','工数','工数単位','状態','備考'];
+const GL_MARK='HANAOKA-GAI-LEDGER';
+// いちばん新しい台帳（期間に関係なく。無ければ、いちばん新しい確定版の管理外から作る）
+function glLatest(items, fac){ const pf=GL_PFX[fac]; const by={}; for(const i of items||[]){ const t=String(i.fields.Title||'').split('|'); if(t[0]!==pf) continue; (by[t[2]]=by[t[2]]||[]).push([+t[3], i.fields.Data||'', t[1]]); }
+  const ts=Object.keys(by).sort().pop(); if(!ts) return null; const parts=by[ts].sort((a,b)=>a[0]-b[0]); try{ return Object.assign({ts, per:parts[0][2]}, JSON.parse(parts.map(x=>x[1]).join(''))); }catch(_){ return null; } }
+function glFromFinal(items, fac, rt){ // 確定版（在庫報告の行）の管理外から最初の台帳を作る
+  const fin={}; for(const i of items||[]){ const t=String(i.fields.Title||'').split('|'); if(t[0]!=='FINAL') continue; (fin[t[1]+'|'+t[2]]=fin[t[1]+'|'+t[2]]||[]).push([+t[3], i.fields.Data||'']); }
+  const k=Object.keys(fin).sort((a,b)=>a.split('|')[1]<b.split('|')[1]?1:-1)[0]; if(!k) return null; let d; try{ d=JSON.parse(fin[k].sort((a,b)=>a[0]-b[0]).map(x=>x[1]).join('')); }catch(_){ return null; }
+  const det=(d.det||[]).slice(1).filter(r=>r[0]==='FUJIN管理外'&&r[1]===fac), rp=((d.rep||{}).items||[]).filter(a=>a[0]===fac&&a[12]==='管理外');
+  const cl=new Map(); for(const a of rp){ if(!cl.has(a[2])) cl.set(a[2],a); }
+  let n=0; const rows=det.map(r=>{ const c=cl.get(r[5])||[]; n++; return {id:(fac==='第一'?'G1-':'G3-')+String(n).padStart(4,'0'), d:c[4]||'', c:c[5]||'', s:c[6]||'', link:'', nm:r[5], spec:'', place:r[3]||'', un:r[7]||'', q:Number(r[6])||0, u:Number(r[8])||0, lh:(Number(r[9])>0&&rt&&rt.yen)?Math.round(Number(r[9])/rt.yen*100)/100:'', lu:(Number(r[9])>0&&rt&&rt.yen)?'mm':'', st:'継続', memo:(Number(r[9])>0&&!(rt&&rt.yen))?`工数 ${Math.round(Number(r[9]))}円/個（工数と単位を入れてください）`:''}; });
+  return {per:k.split('|')[0], rows, ord:(d.rep||{}).ord||null, from:'確定版 '+k.split('|')[0]}; }
+function glSorted(rows, ord){ const z='~~~~~~', pc=(m,k)=>m&&m[k]!=null?String(m[k]).padStart(8,'0'):z;
+  const key=r=>[pc(ord&&ord.d,r.d),r.d||'~',pc(ord&&ord.c,r.d+'|'+r.c),r.c||'~',pc(ord&&ord.s,r.d+'|'+r.c+'|'+r.s),r.s||'~',r.nm||''].join('\u0001');
+  return rows.slice().sort((a,b)=>{ const x=key(a), y=key(b); return x<y?-1:x>y?1:0; }); }
+async function glDownload(per, fac, items){ await needXlsx(); let rt=null; try{ rt=laborRate(baseCostMonth()); }catch(_){ rt=null; } const base=glLatest(items, fac)||glFromFinal(items, fac, rt); if(!base) return toast('元になる台帳・確定版がありません', true);
+  const ord=base.ord||(ITEM_MASTER?repOrdMaps():null); const rows=glSorted((base.rows||[]).filter(r=>r.st!=='廃止'), ord);
+  const aoa=[[`管理外台帳　${fac}　（${per}）`],['この形のまま使ってください。列の追加・削除・並べ替えはしないでください（受け付けできません）。新しい品目は下に足し（管理外IDは空欄）、無くなった物は状態を「廃止」にしてください。'],GL_COLS]
+    .concat(rows.map(r=>[r.id,r.d,r.c,r.s,r.link,r.nm,r.spec,r.place,r.un,r.q,r.u,r.lh,r.lu,r.st==='新規'?'継続':(r.st||'継続'),r.memo]));
+  const wb=XLSX.utils.book_new(), ws=XLSX.utils.aoa_to_sheet(aoa); ws['!cols']=[10,14,14,14,14,34,18,10,6,9,10,8,8,8,20].map(w=>({wch:w})); XLSX.utils.book_append_sheet(wb, ws, '管理外台帳');
+  const mk=XLSX.utils.aoa_to_sheet([[GL_MARK,1],['工場',fac],['期間',per],['作った日時',new Date().toISOString()],['元',base.from||('台帳 '+(base.per||''))]]); XLSX.utils.book_append_sheet(wb, mk, '_台帳情報');
+  wb.Workbook={Sheets:[{Hidden:0},{Hidden:1}]}; XLSX.writeFile(wb, `管理外台帳_${fac}_${per}.xlsx`); }
+// 受け付けのチェック。errors があれば受け付けない。warns は確認して進める
+async function glParse(buf, fac, items){ await needXlsx(); if(!ITEM_MASTER) await loadItemMaster();
+  const wb=XLSX.read(buf,{type:'array'}), errors=[], warns=[]; const mk=wb.Sheets['_台帳情報'];
+  const mv=mk?XLSX.utils.sheet_to_json(mk,{header:1,defval:''}):[];
+  if(!mk||String((mv[0]||[])[0])!==GL_MARK) return {errors:['決まった管理外台帳ではありません。アプリの「台帳をダウンロード」で出したExcelを使ってください'],warns,rows:[]};
+  if(String((mv[1]||[])[1])!==fac) errors.push(`この台帳は「${(mv[1]||[])[1]}」の台帳です（${fac}の行に出してください）`);
+  const ws=wb.Sheets['管理外台帳']; if(!ws) return {errors:['「管理外台帳」のシートがありません'],warns,rows:[]};
+  const a=XLSX.utils.sheet_to_json(ws,{header:1,defval:'',raw:true}); const hi=a.findIndex(r=>String(r[0]).trim()==='管理外ID');
+  if(hi<0||GL_COLS.some((c,i)=>String(a[hi][i]||'').trim()!==c)) return {errors:['列の並びが決まった形と違います（列を足したり消したりしないでください）'],warns,rows:[]};
+  const fujName=new Map(); for(const [code,m] of ITEM_MASTER){ const nm=String(m['品目']||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase(); if(nm&&!fujName.has(nm)) fujName.set(nm,code); }
+  const prev=glLatest(items, fac)||glFromFinal(items, fac, null); const pm=new Map(((prev&&prev.rows)||[]).map(r=>[r.id,r])); const N=v=>{ if(v===''||v==null) return null; const x=Number(String(v).replace(/[,，\s]/g,'')); return isFinite(x)?x:NaN; };
+  const idNo=x=>Number(String(x||'').split('-')[1])||0;
+  const rows=[]; let seq=Math.max(0,...((prev&&prev.rows)||[]).map(r=>idNo(r.id)),...a.slice(hi+1).map(r=>idNo(r&&r[0])));
+  for(let i=hi+1;i<a.length;i++){ const r=a[i]; if(!r||r.every(v=>String(v).trim()==='')) continue; const ln=i+1;
+    const o={id:String(r[0]).trim(), d:String(r[1]).trim(), c:String(r[2]).trim(), s:String(r[3]).trim(), link:String(r[4]).trim(), nm:String(r[5]).trim(), spec:String(r[6]).trim(), place:String(r[7]).trim(), un:String(r[8]).trim(), q:N(r[9]), u:N(r[10]), lh:N(r[11]), lu:String(r[12]).normalize('NFKC').trim().toLowerCase(), st:String(r[13]).trim()||'継続', memo:String(r[14]).trim()};
+    if(!o.nm){ errors.push(`${ln}行目：品名がありません`); continue; }
+    if(!['継続','新規','廃止'].includes(o.st)) errors.push(`${ln}行目「${o.nm}」：状態は 継続・新規・廃止 のどれかにしてください`);
+    if(o.q==null) o.q=0; if(Number.isNaN(o.q)||o.q<0) errors.push(`${ln}行目「${o.nm}」：数量が数字ではありません`);
+    if(o.u==null||Number.isNaN(o.u)){ if(o.q>0) errors.push(`${ln}行目「${o.nm}」：単価がありません`); o.u=0; }
+    if(o.lh!=null&&!Number.isNaN(o.lh)&&o.lh>0&&!['h','mm','ss'].includes(o.lu)) errors.push(`${ln}行目「${o.nm}」：工数単位は h・mm・ss のどれかにしてください`);
+    if(Number.isNaN(o.lh)) errors.push(`${ln}行目「${o.nm}」：工数が数字ではありません`);
+    if(o.link&&!ITEM_MASTER.get(o.link)) warns.push(`${ln}行目「${o.nm}」：紐づけ品目コード ${o.link} がFUJINにありません`);
+    const fc=fujName.get(o.nm.normalize('NFKC').replace(/\s+/g,'').toLowerCase()); if(fc&&o.st!=='廃止') errors.push(`${ln}行目「${o.nm}」：FUJINの品目（${fc}）と同じ名前です。FUJINにある物は棚卸モードで登録してください`);
+    else { const mt=o.nm.normalize('NFKC').match(/[A-Z]{1,5}-?\d{2,5}[A-Z0-9-]*/i); if(mt&&ITEM_MASTER.get(mt[0].toUpperCase())) warns.push(`${ln}行目「${o.nm}」：FUJINの品目 ${mt[0].toUpperCase()} と同じ物かもしれません`); }
+    if(!o.id){ o.st=o.st==='廃止'?'廃止':'新規'; o.id=(fac==='第一'?'G1-':'G3-')+String(++seq).padStart(4,'0'); warns.push(`${ln}行目「${o.nm}」：新しい品目（${o.id}）`); }
+    else { const p0=pm.get(o.id); if(!p0) warns.push(`${ln}行目「${o.nm}」：前の台帳に無い管理外ID（${o.id}）です`); else if(p0.q>0&&o.q>=0&&Math.abs(o.q-p0.q)/p0.q>0.5&&Math.abs(o.q-p0.q)>=5) warns.push(`${ln}行目「${o.nm}」：数量が前回 ${p0.q} → ${o.q}`); if(p0&&p0.u>0&&o.u>0&&Math.abs(o.u-p0.u)/p0.u>0.2) warns.push(`${ln}行目「${o.nm}」：単価が前回 ${p0.u} → ${o.u}`); }
+    if(o.st==='廃止'&&o.q>0) warns.push(`${ln}行目「${o.nm}」：廃止なのに数量 ${o.q} が入っています（数えません）`);
+    rows.push(o); }
+  const ids=new Map(); for(const o of rows){ if(ids.has(o.id)) errors.push(`管理外ID ${o.id} が2つあります（「${ids.get(o.id)}」と「${o.nm}」）`); ids.set(o.id,o.nm); }
+  return {errors, warns, rows}; }
+async function glSubmit(per, fac, file, items, reload){
+  try{ toast('台帳を確かめています…'); const buf=await file.arrayBuffer(); const res=await glParse(buf, fac, items);
+    if(res.errors.length){ alert(`受け付けできません（${res.errors.length}件）\n\n`+res.errors.slice(0,30).join('\n')+(res.errors.length>30?`\n…ほか${res.errors.length-30}件`:'')); return; }
+    const live=res.rows.filter(r=>r.st!=='廃止'), amt=live.reduce((t,r)=>t+(r.q||0)*(r.u||0),0);
+    if(!confirm(`${per}：${fac}の管理外台帳を提出します。\n品目 ${live.length}（廃止 ${res.rows.length-live.length}）・工数なし ${yen0(amt)}円\n\n確認してほしいこと ${res.warns.length}件${res.warns.length?'\n'+res.warns.slice(0,25).join('\n')+(res.warns.length>25?`\n…ほか${res.warns.length-25}件`:''):''}\n\nよろしいですか？`)) return;
+    toast('SharePoint に入れています…'); const f=await subUpload(per, fac, 'GAI', file);
+    await saveDataSet(GL_PFX[fac], {rows:res.rows, file:f, by:(me()||{}).name||'', at:new Date().toISOString(), ord:ITEM_MASTER?repOrdMaps():null}, `${fac} 管理外台帳 ${live.length}品目`, per);
+    await subSave(per,{fac,kind:'GAI',act:'submit',note:`品目 ${live.length}・工数なし ${yen0(amt)}円`,file:f}); toast('提出しました'); await reload();
+  }catch(err){ toast(err.message,true); } }
+// 金額の確定で使う：その期間に提出された台帳の行（工場Excelの読み込みも保存も無いとき）
+function glGaiRows(per, rt){ const out=[]; for(const fac of ['第一','第三']){ const l=glLatestPer(fac, per); if(!l) continue;
+    for(const r of (l.rows||[])){ if(r.st==='廃止') continue; let lab=null; if(rt&&r.lh>0){ lab=r.lu==='h'?r.lh*60*rt.yen:r.lu==='mm'?r.lh*rt.yen:r.lu==='ss'?r.lh/60*rt.yen:null; }
+      out.push({f:fac, r:r.id, nm:r.nm, cls:[r.d,r.c].filter(Boolean).join('／'), place:r.place, q:r.q||0, un:r.un, u:r.u||0, lab, code:'', ans:'管理外台帳', link:r.link}); } } return out; }
+function glLatestPer(fac, per){ const d=dataSet(GL_PFX[fac], per); return d&&d.data||null; }
+// ==== 提出状況（2026-12-10 室長依頼）====
+// 工場ごとに「FUJIN登録（棚卸モード）」「管理外台帳（Excel）」「第二工場の棚卸Excel」を提出 → 管理者（室長・石井さん）が確定 or 差し戻し。
+// 1回の提出・確定・差し戻しを、棚卸期間のリストに「SUBM|期間|時刻|0」の1行で残す（上書きしない。いちばん新しいものが今の状態）。
+// ファイルは SharePoint の「棚卸/期間/02_提出/工場/」に入れる（アプリから入れる。個人の OneDrive や Teams に置かない）。
+const SUB_CELLS=[['第一','FUJIN','FUJIN登録（棚卸モード）'],['第一','GAI','管理外台帳（Excel）'],['第三','FUJIN','FUJIN登録（棚卸モード）'],['第三','GAI','管理外台帳（Excel）'],['第二','XLS','第二工場の棚卸Excel']];
+const SUB_ST={submit:['提出済み','#dbeafe','#1e3a8a'], reject:['差し戻し','#fee2e2','#991b1b'], confirm:['確定','#dcfce7','#166534'], none:['未提出','#f1f5f9','#475569']};
+function subEvents(items, per){ const out=[]; for(const i of items||[]){ const t=String(i.fields.Title||'').split('|'); if(t[0]!=='SUBM'||t[1]!==per) continue; try{ out.push(Object.assign({ts:t[2]}, JSON.parse(i.fields.Data||'{}'))); }catch(_){} } return out.sort((a,b)=>a.ts<b.ts?-1:1); }
+function subState(evs){ const m={}; for(const e of evs){ const k=e.fac+'|'+e.kind; const cur=m[k]||{hist:[]}; cur.hist.push(e); if(e.act==='submit'){ cur.sub=e; cur.act='submit'; } else { cur.act=e.act; cur.last=e; } m[k]=cur; } return m; }
+function subBoardHtml(per, items, admin){ const st=subState(subEvents(items, per)), cnt={none:0,submit:0,reject:0,confirm:0};
+  const rows=SUB_CELLS.map(([fac,kind,label])=>{ const c=st[fac+'|'+kind]||{}, a=c.act||'none'; cnt[a]++; const [tx,bg,fg]=SUB_ST[a];
+    const sub=c.sub, last=c.last;
+    let act='';
+    // 管理者は提出が無くても確定できる（9月のように前のやり方で済んでいる分。理由を残す。2026-12-10 室長）
+    if(admin){ if(a==='submit') act=`<button class="s sb-do" data-f="${fac}" data-k="${kind}" data-a="confirm">確定</button> <button class="s sb-do" data-f="${fac}" data-k="${kind}" data-a="reject">差し戻し</button>`;
+      else if(a==='confirm') act=`<button class="s sb-do" data-f="${fac}" data-k="${kind}" data-a="reject">差し戻し</button>`;
+      else act=`<button class="s sb-do" data-f="${fac}" data-k="${kind}" data-a="confirm" data-direct="1">提出なしで確定</button>`; }
+    else if(a!=='confirm'){ if(kind==='FUJIN') act=`<button class="s sb-do" data-f="${fac}" data-k="${kind}" data-a="submit">登録を終えたので提出</button>`;
+      else if(kind==='XLS') act=`<label class="s" style="display:inline-block;border:1px solid #94a3b8;border-radius:6px;padding:2px 10px;cursor:pointer;background:#fff">Excelを選んで提出<input type="file" accept=".xlsx,.xlsm" class="sb-file" data-f="${fac}" data-k="${kind}" style="display:none"></label>`;
+      else act=`<button class="s sb-gdl" data-f="${fac}">台帳をダウンロード</button> <label class="s" style="display:inline-block;border:1px solid #94a3b8;border-radius:6px;padding:2px 10px;cursor:pointer;background:#fff">台帳を選んで提出<input type="file" accept=".xlsx" class="sb-gfile" data-f="${fac}" style="display:none"></label>`; }
+    if(kind==='GAI') act+=` <button class="s sb-gdl" data-f="${fac}" title="いちばん新しい台帳（提出・確定したものを元に）" style="${admin||a==='confirm'?'':'display:none'}">台帳をダウンロード</button>`;
+    return `<tr><td><b>${fac}</b></td><td>${label}</td><td><span style="background:${bg};color:${fg};border-radius:999px;padding:2px 10px;font-weight:700;white-space:nowrap">${tx}</span>${a==='reject'&&last&&last.note?`<div style="font-size:11px;color:#991b1b">理由：${esc(last.note)}</div>`:''}</td>
+      <td style="font-size:12px">${sub?`${esc(sub.by||'')}<br>${fmtTs(sub.ts)}`:'—'}${sub&&sub.note?`<div class="muted" style="font-size:11px">${esc(sub.note)}</div>`:''}</td>
+      <td style="font-size:12px">${sub&&sub.file&&sub.file.url?`<a href="${esc(sub.file.url)}" target="_blank" rel="noopener">${esc(sub.file.name||'ファイル')}</a>`:''}</td>
+      <td style="font-size:12px">${a==='confirm'&&last?`${esc(last.by||'')} ${fmtTs(last.ts)}${last.note?`<div class="muted" style="font-size:11px">${esc(last.note)}</div>`:''}`:''}</td><td style="white-space:nowrap">${act}</td></tr>`; }).join('');
+  const done=cnt.confirm===SUB_CELLS.length;
+  return `<div id="sbBoard" style="background:#fff;padding:8px 4px"><div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><b style="font-size:15px">提出状況（${esc(per)}）</b>
+    <span style="background:#f1f5f9;border-radius:999px;padding:2px 10px">未提出 ${cnt.none}</span><span style="background:#fee2e2;border-radius:999px;padding:2px 10px">差し戻し ${cnt.reject}</span><span style="background:#dbeafe;border-radius:999px;padding:2px 10px">提出済み ${cnt.submit}</span><span style="background:#dcfce7;border-radius:999px;padding:2px 10px">確定 ${cnt.confirm}／${SUB_CELLS.length}</span>${done?'<b style="color:#166534">全部確定しました</b>':''}
+    <span style="flex:1"></span><button class="s" id="sbShare" data-html2canvas-ignore="true">共有（画像・リンク）</button></div>
+    <div style="overflow:auto"><table><tr><th>工場</th><th>区分</th><th>状態</th><th>提出</th><th>ファイル</th><th>確定</th><th data-html2canvas-ignore="true"></th></tr>${rows}</table></div></div>`; }
+async function subSave(per, ev){ const ts=new Date().toISOString().replace(/[-:.TZ]/g,'').slice(0,14); const u=me()||{};
+  const body={fields:{Title:`SUBM|${per}|${ts}|0`, Status:'準備中', Note:`${ev.fac} ${ev.kind} ${ev.act}`.slice(0,250), Data:JSON.stringify(Object.assign({by:u.name||'', mail:u.mail||''}, ev))}};
+  const r=await gfetch(`/sites/${TANA.site}/lists/${TANA.periodList}/items`,{method:'POST',body:JSON.stringify(body)}); if(r.status!==201) throw new Error('保存できません（HTTP '+r.status+'）'); }
+async function subUpload(per, fac, kind, file){ const stamp=new Date(Date.now()+9*3600e3).toISOString().replace(/[-:]/g,'').slice(0,13).replace('T','_'); const u=me()||{};
+  const safe=String(file.name||'file.xlsx').replace(/[\\/:*?"<>|#%]/g,'_'); const name=`${fac}_${kind==='XLS'?'棚卸Excel':'管理外台帳'}_${stamp}_${String(u.name||'').replace(/\s+/g,'')}_${safe}`;
+  const path=`/棚卸/${per}/02_提出/${fac}/${name}`;
+  const r=await gfetch(`/sites/${TANA.site}/drive/root:${encodeURI(path)}:/content`,{method:'PUT',body:file,headers:{'Content-Type':'application/octet-stream'}},['Files.ReadWrite.All']);
+  if(!r.ok) throw new Error('ファイルを入れられません（HTTP '+r.status+'）'); const j=await r.json(); return {name, url:j.webUrl||'', id:j.id||''}; }
+function subBind(B, per, admin, reload){
+  B.querySelectorAll('.sb-do').forEach(b=>b.onclick=async()=>{ const fac=b.dataset.f, kind=b.dataset.k, a=b.dataset.a; let note='';
+    if(a==='submit'&&!confirm(`${per}：${fac}の FUJIN登録（棚卸モード）を提出します。\n登録が全部終わっていれば OK を押してください。`)) return;
+    if(a==='reject'){ note=prompt(`${fac}・${kind==='FUJIN'?'FUJIN登録':kind==='GAI'?'管理外台帳':'第二工場のExcel'} を差し戻します。理由を書いてください`,''); if(note==null) return; }
+    if(a==='confirm'&&b.dataset.direct){ note=prompt(`${fac}・${kind==='FUJIN'?'FUJIN登録':kind==='GAI'?'管理外台帳':'第二工場のExcel'} を、提出なしで確定にします。理由を書いてください（例：9月は前のやり方のExcelで確定済み）`,'前のやり方で確定済み'); if(note==null) return; }
+    else if(a==='confirm'&&!confirm(`${fac}・${kind==='FUJIN'?'FUJIN登録':kind==='GAI'?'管理外台帳':'第二工場のExcel'} を確定にします`)) return;
+    try{ await subSave(per,{fac,kind,act:a,note}); toast(a==='submit'?'提出しました':a==='confirm'?'確定にしました':'差し戻しました'); await reload(); }catch(err){ toast(err.message,true); } });
+  B.querySelectorAll('.sb-file').forEach(inp=>inp.onchange=async()=>{ const f=inp.files&&inp.files[0]; if(!f) return; const fac=inp.dataset.f, kind=inp.dataset.k;
+    try{ toast('Excelを確かめています…'); const buf=await f.arrayBuffer(); let note='';
+      if(kind==='XLS'){ const r=await readFactoryList(buf); if(!/集計シート/.test(r.sheet||'')) throw new Error('第二工場の集計シート（名前に「第二工場棚卸」が入ったシート）が見つかりません。決まったExcelで出してください');
+        if(!/シートの合計と一致/.test(r.sheet)) throw new Error('集計シートの金額が「合計」の行と合いません（'+r.sheet+'）。Excelを確かめてください');
+        const a=r.rows.reduce((t,g)=>t+(g.amt||0),0), l=r.rows.reduce((t,g)=>t+(g.labAmt||0),0); note=`工数なし ${yen0(a)}円・工数 ${yen0(l)}円（${r.sheet.replace(/^集計シート/,'シート')}）`;
+        if(!confirm(`${per}：第二工場の棚卸Excelを提出します。\n${note}\nよろしいですか？`)) return; }
+      toast('SharePoint に入れています…'); const file=await subUpload(per,fac,kind,f); await subSave(per,{fac,kind,act:'submit',note,file}); toast('提出しました'); await reload();
+    }catch(err){ toast(err.message,true); } finally{ inp.value=''; } });
+  const itemsNow=()=>(TV.data&&TV.data.items&&$('tanaView').classList.contains('open'))?TV.data.items:PERDATA;
+  B.querySelectorAll('.sb-gdl').forEach(b=>b.onclick=async()=>{ try{ if(!ITEM_MASTER) await loadItemMaster(); await glDownload(per, b.dataset.f, itemsNow()); }catch(err){ toast(err.message,true); } });
+  B.querySelectorAll('.sb-gfile').forEach(inp=>inp.onchange=async()=>{ const f=inp.files&&inp.files[0]; if(f) await glSubmit(per, inp.dataset.f, f, itemsNow(), async()=>{ await loadPeriod(); await reload(); }); inp.value=''; });
+  if($('sbShare')) $('sbShare').onclick=()=>subShare(per);
+}
+async function subShare(per){ const el=$('sbBoard'); if(!el) return;
+  let link=''; try{ const t=window.top.location; link=t.origin+t.pathname+'#tanaRep='+encodeURIComponent(per); }catch(_){ link=location.href; }
+  const st=subState(subEvents((TV.data&&TV.data.items)||PERDATA, per)); const lines=SUB_CELLS.map(([f,k,l])=>{ const a=(st[f+'|'+k]||{}).act||'none'; return `・${f} ${l}：${SUB_ST[a][0]}`; });
+  const txt=[`【棚卸の提出状況 ${per}】`].concat(lines).concat(['見る：FUJINアプリ →「📊 在庫報告」',link]).join('\n');
+  try{ if(!window.html2canvas){ await new Promise((ok,ng)=>{ const sc=document.createElement('script'); sc.src='https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js'; sc.onload=ok; sc.onerror=()=>ng(new Error('画像を作る部品を読めません')); document.head.appendChild(sc); }); }
+    const cv=await window.html2canvas(el,{backgroundColor:'#ffffff',scale:2}); const png=await new Promise(r=>cv.toBlob(r,'image/png'));
+    try{ await navigator.clipboard.write([new ClipboardItem({'image/png':png,'text/plain':new Blob([txt],{type:'text/plain'})})]); toast('画像と文面をコピーしました。Teamsに貼ってください（リンク付き）'); }
+    catch(_){ const a=document.createElement('a'); a.href=URL.createObjectURL(png); a.download=`提出状況_${per}.png`; a.click(); try{ await navigator.clipboard.writeText(txt); }catch(__){} toast('画像を保存し、文面をコピーしました。Teamsに画像と文面を貼ってください'); }
+  }catch(err){ try{ await navigator.clipboard.writeText(txt); toast('画像は作れませんでしたが、文面とリンクをコピーしました'); }catch(__){ prompt('この文面をコピーしてTeamsに貼ってください',txt); } } }
 function tvParse(items){ const by={}; for(const i of items){ const t=String(i.fields.Title||'').split('|'); if(t.length<4||!/^(FINAL|CONF)$/.test(t[0])) continue; const k=t[0]+'|'+t[1]; (by[k]=by[k]||[]).push({ts:t[2], n:+t[3], data:i.fields.Data||''}); }
   const pick=k=>{ const l=by[k]; if(!l) return null; const ts=l.map(x=>x.ts).sort().pop(); const parts=l.filter(x=>x.ts===ts).sort((a,b)=>a.n-b.n); try{ return {ts, data:JSON.parse(parts.map(x=>x.data).join('')), versions:new Set(l.map(x=>x.ts)).size}; }catch(e){ return {ts, data:null, err:e.message}; } };
-  const pers=[...new Set(Object.keys(by).filter(k=>k.startsWith('FINAL|')).map(k=>k.slice(6)))].sort().reverse();
   const status={}; for(const i of items){ const id=String(i.fields.Title||''); if(!id.includes('|')) status[id]={st:i.fields.Status||'', kind:/^【月次】/.test(i.fields.Note||'')?'月次':'本棚卸'}; }
-  return {pers, status, fin:per=>pick('FINAL|'+per), conf:per=>pick('CONF|'+per)}; }
+  // 期間：確定版のある期間＋棚卸期間のリストにある期間（受付中の提出状況も見られるように。2026-12-10）
+  const pers=[...new Set(Object.keys(by).filter(k=>k.startsWith('FINAL|')).map(k=>k.slice(6)).concat(Object.keys(status)))].sort().reverse();
+  return {pers, status, items, fin:per=>pick('FINAL|'+per), conf:per=>pick('CONF|'+per)}; }
 async function openTanaView(){ $('tanaView').classList.add('open'); const B=$('tvBody'); B.innerHTML='<div class="note">確定版を読み込んでいます…</div>';
   try{ TV.data=tvParse(await listAll(TANA.periodList)); if(!TV.per||!TV.data.pers.includes(TV.per)) TV.per=TV.data.pers[0]||''; renderTanaView(); }catch(e){ B.innerHTML=`<div class="note" style="color:#b91c1c">読み込めませんでした：${esc(e.message)}</div>`; } }
 function tvReport(lines){ const conf=TV.data&&TV.data.conf(TV.per), link=conf&&conf.data&&conf.data.tchat;
@@ -2667,8 +2807,12 @@ function tvReport(lines){ const conf=TV.data&&TV.data.conf(TV.per), link=conf&&c
   if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done,()=>{ prompt('この文面をコピーしてTeamsに貼ってください',txt); });
   else prompt('この文面をコピーしてTeamsに貼ってください',txt); }
 function renderTanaView(){ const B=$('tvBody'), y=v=>yen0(v), D=TV.data;
-  if(!D||!D.pers.length){ B.innerHTML='<div class="note">まだ確定版がありません（管理者が「金額の確定」で確定版を保存すると、ここに出ます）。</div>'; return; }
-  const f=D.fin(TV.per); if(!f||!f.data){ B.innerHTML=`<div class="note" style="color:#b91c1c">確定版を読めません（${esc((f&&f.err)||'')}）</div>`; return; }
+  if(!D||!D.pers.length){ B.innerHTML='<div class="note">まだ棚卸の期間がありません。</div>'; return; }
+  const perSel=`<label>期間 <select id="tvPer">${D.pers.map(p=>`<option ${p===TV.per?'selected':''}>${esc(p)}${(D.status[p]||{}).kind==='月次'?'（月次）':''}</option>`).join('')}</select></label>`;
+  const board=subBoardHtml(TV.per, D.items, false), reload=async()=>{ TV.data=tvParse(await listAll(TANA.periodList)); renderTanaView(); };
+  const f=D.fin(TV.per); if(!f||!f.data){ const st0=D.status[TV.per]||{};
+    B.innerHTML=`<div class="rp"><div class="row" style="gap:10px;align-items:center">${perSel}<span style="background:#fef3c7;color:#92400e;border-radius:999px;padding:2px 10px;font-weight:700">${st0.st==='締め'?'締め済み':'未確定（棚卸の途中）'}</span></div>${board}<div class="note" style="margin-top:8px">${f&&f.err?'確定版を読めません（'+esc(f.err)+'）':'この期間はまだ確定版がありません（管理者が「金額の確定」で確定版を保存すると、在庫の金額がここに出ます）。'}</div></div>`;
+    $('tvPer').onchange=()=>{ TV.per=$('tvPer').value; TV.open=''; renderTanaView(); }; subBind(B, TV.per, false, reload); return; }
   const d=f.data, st=D.status[TV.per]||{}, closed=st.st==='締め', rp=d.rep||null;
   const badge=closed?'<span style="background:#dcfce7;color:#166534;border-radius:999px;padding:2px 10px;font-weight:700">確定</span>':'<span style="background:#fef3c7;color:#92400e;border-radius:999px;padding:2px 10px;font-weight:700">未確定（棚卸の途中。数字は変わることがあります）</span>';
   const fac=(rp&&rp.fac)||[]; const tD=fac.reduce((t,x)=>t+x[1],0), tL=fac.reduce((t,x)=>t+x[2],0);
@@ -2694,7 +2838,8 @@ function renderTanaView(){ const B=$('tvBody'), y=v=>yen0(v), D=TV.data;
    .rp .rp-cl{font-size:12px;color:#64748b} .rp .rp-cv{font-size:22px;font-weight:800;font-variant-numeric:tabular-nums} .rp .rp-cs{font-size:12px;color:#64748b}
    .rp h3{margin:18px 0 8px;padding-left:8px;border-left:4px solid #1e3a8a} .rp .tv-flag{font-size:11px;padding:1px 8px;white-space:nowrap} .rp .rp-link{color:#1d4ed8;text-decoration:underline;cursor:pointer}
   </style><div class="rp">
-  <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap"><label>期間 <select id="tvPer">${D.pers.map(p=>`<option ${p===TV.per?'selected':''}>${esc(p)}</option>`).join('')}</select></label>${badge}<span class="muted">確定版：${fmtTs(f.ts)} 保存${d.by?'（'+esc(d.by)+'）':''}${f.versions>1?`・${f.versions}版目`:''}</span></div>
+  <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">${perSel}${badge}<span class="muted">確定版：${fmtTs(f.ts)} 保存${d.by?'（'+esc(d.by)+'）':''}${f.versions>1?`・${f.versions}版目`:''}</span></div>
+  ${board}
   <div class="note" style="margin-top:8px;line-height:1.6">棚卸で確定した在庫の金額です（FUJINの棚卸登録＋工場のExcel＋第二工場）。間違いに気づいたら、その行の「指摘」を押してください。文面がコピーされるので、Teamsの棚卸のチャットに貼って内容を書いて送ってください。直すのは管理者です。</div>
   <div class="rp-cards">${card('在庫の合計（工数込み）',y(d.total)+'円',`工数なし ${y(tD)}円／工数 ${y(tL)}円`)}${card('第一＋第三（製品群の表）',y(tot.amt+tot.lab)+'円',`工数なし ${y(tot.amt)}円／工数 ${y(tot.lab)}円`)}${kjT.ok?card('工場長の在庫表',y(kjT.d+kjT.l)+'円',`差 ${y(d.total-kjT.d-kjT.l)}円`):''}</div>
   ${rp?'':'<div class="note" style="color:#b45309">この確定版には製品群の内訳がありません（古い形で保存）。管理者が「確定版を保存」をもう一度押すと出ます。</div>'}
@@ -2711,6 +2856,7 @@ function renderTanaView(){ const B=$('tvBody'), y=v=>yen0(v), D=TV.data;
   ${D2.size?`<h3>第二工場（工場のExcelの分類）</h3><div style="overflow:auto"><table><tr><th>種類</th><th>工数なし</th><th>工数</th><th>合計</th><th>行数</th><th></th></tr>${[...D2.entries()].sort((a,b)=>b[1].a-a[1].a).map(([k,x])=>`<tr><td>${esc(k)}</td><td class="n">${y(x.a)}</td><td class="n">${y(x.l)}</td><td class="n">${y(x.a+x.l)}</td><td class="n">${x.n}</td><td>${flag(['対象：第二工場　'+k,'工数なし '+y(x.a)+'円／工数 '+y(x.l)+'円'])}</td></tr>`).join('')}</table></div>`:''}
   </div>`;
   $('tvPer').onchange=()=>{ TV.per=$('tvPer').value; TV.open=''; renderTanaView(); };
+  subBind(B, TV.per, false, reload);
   B.querySelectorAll('input[name=tvLv]').forEach(r=>r.onchange=()=>{ TV.lv=r.value; TV.open=''; renderTanaView(); });
   if($('tvFac')) $('tvFac').onchange=()=>{ TV.fac=$('tvFac').value; TV.open=''; renderTanaView(); };
   B.querySelectorAll('tr.rp-g').forEach(tr=>tr.onclick=()=>{ const k=tr.dataset.k; TV.open=(TV.open===k?'':k); TV.q=''; renderTanaView(); });
@@ -2722,6 +2868,8 @@ function renderTanaView(){ const B=$('tvBody'), y=v=>yen0(v), D=TV.data;
 }
 $('tvClose').onclick=()=>$('tanaView').classList.remove('open');
 repBtn.onclick=()=>{ openTanaView(); };
+// 共有リンク（…#tanaRep=期間）で開いたら、在庫報告を開く
+try{ const mh=(window.top.location.hash||'').match(/tanaRep=([^&]+)/); if(mh){ TV.per=decodeURIComponent(mh[1]); setTimeout(()=>openTanaView(), 1500); } }catch(_){}
 function renderAdmin(){
   const B=$('taBody');
   if(ATAB==='per') return renderPer(B);
@@ -2734,9 +2882,11 @@ function renderAdmin(){
 }
 function renderPer(B){
   const d=new Date(), ym=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
-  B.innerHTML = `<div class="note">現場は「受付中」の期間にだけ登録できます。締めると登録できなくなります（登録済みのデータは消えません）。</div>
+  const sbPer=(PERIOD&&PERIOD.id)||(PERIODS[0]&&PERIODS[0].id)||'';
+  B.innerHTML = `${sbPer?`<div class="rp" style="margin-bottom:10px">${subBoardHtml(sbPer, PERDATA, true)}</div>`:''}<div class="note">現場は「受付中」の期間にだけ登録できます。締めると登録できなくなります（登録済みのデータは消えません）。</div>
    <div class="row"><div><label>期間ID</label><input id="pId" value="${ym}"></div><div><label>種類</label><select id="pKind"><option value="本棚卸">本棚卸（3月・9月。全品目を数える）</option><option value="月次">月次の簡易棚卸（工場が登録した品目だけ直す）</option></select></div><div><label>メモ</label><input id="pNote" placeholder="例：9月末棚卸" style="width:260px"></div><button class="p" id="pNew">この期間を作成して受付開始</button></div>
    <table><tr><th>期間ID</th><th>種類</th><th>状態</th><th>開始</th><th>終了</th><th>メモ</th><th></th></tr>${PERIODS.map(p=>`<tr><td><b>${esc(p.id)}</b></td><td>${esc(p.kind||'本棚卸')}</td><td>${p.status==='受付中'?'未確定（受付中）':p.status==='締め'?'確定':esc(p.status)}</td><td>${p.start?new Date(p.start).toLocaleString('ja-JP'):''}</td><td>${p.end?new Date(p.end).toLocaleString('ja-JP'):''}</td><td>${esc(p.note)}</td><td>${p.status==='受付中'?`<button class="s" data-close="${p.itemId}">締める</button>`:`<button class="s" data-open="${p.itemId}">受付を再開</button>`}</td></tr>`).join('')}</table>`;
+  if(sbPer) subBind(B, sbPer, true, async()=>{ await loadPeriod(); renderAdmin(); });
   $('pNew').onclick = async ()=>{
     const id=$('pId').value.trim(); if(!/^[\w-]{4,20}$/.test(id)) return toast('期間IDは英数字とハイフン（例 2026-09）', true);
     if(PERIODS.some(p=>p.id===id)) return toast('同じ期間IDがあります', true);
