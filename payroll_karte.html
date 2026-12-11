@@ -221,6 +221,21 @@ let MONTHS = [];          // 給与データがある月（古い順）
 const FILES = {};         // 'YYYY-MM_本社' → その月の支給控除一覧（読み込み済みのもの）
 let MASTER = [];          // 人事情報（所属・役職・入社日。2026-07 以降の月だけある）
 let DEMO_DATA = null;
+let BONUS = { rounds: [], info: {}, files: {} };   // 賞与（社労士の賞与支給控除一覧）。給与とは別のフォルダ history/bonus_detail
+
+/* 賞与の回と一覧を全部読む（回の数は年2回ほどなので、最初にまとめて読む） */
+async function loadBonus() {
+  let hist = [];
+  if (DEMO) hist = DEMO_DATA.bonus_history || [];
+  else { try { hist = (await payrollGetFile('history/bonus_history.json', { allow404: true })) || []; } catch (e) { hist = []; } }
+  for (const h of hist) BONUS.info[h.回] = { 支給日: h.支給日 };
+  BONUS.rounds = Object.keys(BONUS.info).sort((a, b) => BONUS.info[a].支給日.localeCompare(BONUS.info[b].支給日));
+  await Promise.all(BONUS.rounds.flatMap(r => SITES.map(async s => {
+    const key = r + '_' + s;
+    BONUS.files[key] = DEMO ? ((DEMO_DATA.bonus_files || {})[key] || [])
+      : ((await payrollGetFile(`history/bonus_detail/${key}.json`, { allow404: true }).catch(() => null)) || []);
+  })));
+}
 
 async function readMonthFile(ym, site) {
   const key = ym + '_' + site;
@@ -504,6 +519,16 @@ function openKarte(key) {
     ? `<ul class="changes">${ch.map(c => `<li><span class="ym">${esc(c.ym)}</span><span>${c.parts.map(esc).join('　／　')}</span></li>`).join('')}</ul>`
     : `<p class="note">この期間に変わった月はありません。</p>`) + '</section>';
 
+  // 賞与の履歴（期間に関係なく、取り込んだ回すべて）
+  const bon = BONUS.rounds.map(r => ({ r, e: (BONUS.files[r + '_' + p.site] || []).find(x => String(x.従業員コード) === String(p.code)) })).filter(x => x.e);
+  b += `<section><h2>賞与の履歴</h2>` + (bon.length
+    ? `<div class="scrollx"><table class="ktable"><thead><tr><th>回</th><th class="n">支給日</th><th class="n">賞与</th><th class="n">前回との差</th><th class="n">社会保険</th><th class="n">所得税</th><th class="n">差引支給額</th></tr></thead><tbody>`
+      + bon.map((x, i) => { const v = x.e.内訳 || {}, pv = i > 0 ? (bon[i - 1].e.内訳 || {}) : null, d = pv ? (v.賞与 || 0) - (pv.賞与 || 0) : null;
+          return `<tr><th>${esc(x.r)}</th><td class="n">${esc(BONUS.info[x.r].支給日.replace(/-/g, '/'))}</td><td class="n" style="font-weight:600">${fmt(v.賞与 || 0, 'yen')}</td>`
+            + `<td class="n">${d === null ? '' : (d > 0 ? '+' : '') + fmt(d, 'yen')}</td><td class="n">${fmt(v.社保控除合計 || 0, 'yen')}</td><td class="n">${fmt(v.所得税 || 0, 'yen')}</td><td class="n">${fmt(v.差引支給額 || 0, 'yen')}</td></tr>`; }).reverse().join('')
+      + `</tbody></table></div>`
+    : `<p class="note">${BONUS.rounds.length ? '取り込んだ賞与の回に、この方のデータはありません。' : '賞与のデータはまだ取り込まれていません。'}</p>`) + '</section>';
+
   b += `<section><h2>辞令の履歴（昇給・昇格・異動）</h2><div class="placeholder">次の段階で、辞令通達一覧から表示します。それまでは、上の「変わった月」が昇給・昇格の手がかりになります。</div></section>`;
 
   // 月ごとの表（縦＝項目、横＝月）
@@ -567,6 +592,7 @@ async function loadDataAndShow() {
     try { MASTER = (await payrollGetFile('history/employee_master.json', { allow404: true })) || []; } catch (e) { MASTER = []; }
   }
   if (!MONTHS.length) throw new Error('給与データの月が見つかりません。');
+  await loadBonus();
   const opts = MONTHS.map(m => `<option value="${m}">${m}</option>`).join('');
   $('#fromSel').innerHTML = opts; $('#toSel').innerHTML = opts;
   let g = '';
