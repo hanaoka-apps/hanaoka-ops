@@ -192,7 +192,10 @@
       '<div class="hx-label">MENU</div>' +
       menuApps(g).map(function (a) {
         /* gate：権限を確かめてから出す項目（画面側がクラスの hide を外す） */
-        var gated = g.gate && g.gate.page === cur && a.f !== cur ? ' ' + g.gate.cls + ' hide' : '';
+        /* 画面側の確かめが先に終わっていたら（data-gate-ok）、最初から出す。
+           どちらが先でも同じ表示になるように（給与ページを開いたあとは確かめが一瞬で終わるため） */
+        var gated = g.gate && g.gate.page === cur && a.f !== cur
+          ? ' ' + g.gate.cls + (document.documentElement.getAttribute('data-gate-ok') === '1' ? '' : ' hide') : '';
         return '<a class="hx-item' + (a.sub ? ' hx-sub' : '') + (isCur(a) ? ' active' : '') + gated + '" href="' + a.f + '" data-file="' + a.f + '" title="' + a.l + '">' +
           svg(ICONS[a.f] || '') + '<span>' + a.l + '</span></a>';
       }).join('') +
