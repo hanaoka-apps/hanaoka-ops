@@ -93,6 +93,8 @@
   .chip{border:1px solid var(--line-strong);background:var(--surface);border-radius:999px;padding:4px 11px;font-size:12px;cursor:pointer;color:var(--txt)}
   .chip:hover,.chip[aria-pressed=true]{background:var(--navy-soft);border-color:var(--navy);color:var(--navy)}
   .chip small{color:var(--sub);margin-left:4px}
+  .grpSub{display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center;padding-left:10px;margin-left:2px;border-left:2px solid var(--navy-soft)}
+  .chip.cls{font-weight:700}
   .big{font-size:20px;font-weight:800;margin:2px 0 6px}
   .big.ok{color:var(--green-ink)} .big.ng{color:var(--red-ink)} .big.wn{color:var(--amber)}
   .sub{color:var(--sub);font-size:12.5px}
@@ -928,9 +930,35 @@ function inSel(r) { return inGrp(r.item) && (!S.proc || r.proc === S.proc); }
 /* 工場の切り替え（第一工場＝台車のフレーム／第三工場＝リフト・レベラー）。前に選んだ工場を覚える */
 function inFac(item) { return NC.factoryOf(item) === S.fac; }
 function capOf(proc) { if (proc in S.capEdits) return S.capEdits[proc]; const c = S.FR.kanri.caps || {}; return c[proc] != null ? c[proc] : null; }
+/* 第三工場の品目は中分類（ダンディリフト・ダンディレベラー）でまとめる。中分類を押すと、その機種の札が横に出る（2026/12/11 花岡専務）。
+   S.grp は ''（全部）・'@lift' / '@lev'（中分類ごと＝その機種を全部）・機種名（UDL15 など）のどれか */
+const LIFT_CLS = [['lift', 'ダンディリフト'], ['lev', 'ダンディレベラー']];
+const clsOf = item => (NC.LIFT_MODELS || {})[String(item).split('・')[0]] || '';
+const isClsSel = g => /^@/.test(g || '');
+const selCls = () => isClsSel(S.grp) ? S.grp.slice(1) : clsOf(S.grp);
+function grpLabel(g) { if (isClsSel(g)) { const c = LIFT_CLS.find(x => x[0] === g.slice(1)); return c ? c[1] : g; } return dnLong(g); }
+/* 品目（frame＝true のときはフレーム名）が、今選んでいる品目の絞りに入るか */
+function grpMatch(item, frame) {
+  if (!S.grp) return true;
+  if (isClsSel(S.grp)) return clsOf(item) === S.grp.slice(1);
+  return frame ? NC.frameInGroup(item, S.grp) : NC.itemGroup(item) === S.grp;
+}
 function renderGrpChips() {
   const gs = groups();
-  $('grpChips').innerHTML = ['', ...gs].map(g => `<button class="chip" data-g="${esc(g)}" aria-pressed="${S.grp === g}">${g ? esc(dnLong(g)) : '全部'}</button>`).join('');
+  const chip = (g, label, on, cls) => `<button class="chip${cls ? ' ' + cls : ''}" data-g="${esc(g)}" aria-pressed="${on}">${esc(label)}</button>`;
+  if (S.fac === '3' && gs.some(g => clsOf(g))) {
+    const c = selCls();
+    const html = [chip('', '全部', !S.grp)];
+    LIFT_CLS.forEach(([k, lab]) => {
+      const ms = gs.filter(g => clsOf(g) === k); if (!ms.length) return;
+      html.push(chip('@' + k, lab + (c === k ? ' ▾' : ' ▸'), c === k, 'cls'));
+      if (c === k) html.push(`<span class="grpSub">${ms.map(m => chip(m, dnLong(m), S.grp === m)).join('')}</span>`);
+    });
+    gs.filter(g => !clsOf(g)).forEach(g => html.push(chip(g, dnLong(g), S.grp === g)));   // 中分類の無い品目（ふだんは無い）
+    $('grpChips').innerHTML = html.join('');
+    return;
+  }
+  $('grpChips').innerHTML = ['', ...gs].map(g => chip(g, g ? dnLong(g) : '全部', S.grp === g)).join('');
 }
 /* マスの値。計画は { total, rec }（rec＝挽回分）、実績は数字 */
 function kval(ri, k, di) {
@@ -989,7 +1017,7 @@ function renderPlan() {
   $('trial').style.display = tab === 'plan' ? '' : 'none';
   document.querySelectorAll('#viewSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === S.view));
   document.querySelectorAll('#spanSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === S.span));
-  document.querySelectorAll('#grpChips .chip').forEach(b => b.setAttribute('aria-pressed', b.dataset.g === S.grp));
+  renderGrpChips();   // 第三工場は、選んだ中分類の機種の札を出し入れするので作り直す
   document.querySelectorAll('#facSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === S.fac));
   $('spanWrap').style.display = tab === 'alloc' || S.view === 'day' || S.view === 'load' ? '' : 'none';
   $('fjWrap').style.display = tab === 'plan' && (S.view === 'day' || S.view === 'load') ? '' : 'none'; $('fjOn').checked = S.fjOn;
@@ -1003,7 +1031,7 @@ function renderPlan() {
   const K = S.FR.kanri;
   if (!K || K.error) $('planBody').innerHTML = `<div class="card"><div class="warn">工場の計画・実績を読めませんでした${K && K.error ? '：' + esc(K.error) : ''}</div></div>`;
   else {
-    const fr = S.FR.frameOrder ? S.FR.frameOrder.filter(f => inFac(f) && (!S.grp || NC.frameInGroup(f, S.grp))) : [];
+    const fr = S.FR.frameOrder ? S.FR.frameOrder.filter(f => inFac(f) && grpMatch(f, true)) : [];
     const chk = S.view !== 'work' && fr.length && S.FR.autoOrders ? factoryCheckHtml(fr) : '';
     $('planCheck').innerHTML = (tab === 'plan' && chk ? salesCheckHtml(fr) + chk : '') + (tab === 'plan' && (S.view === 'day' || S.view === 'load') ? fjStaleHtml() : '');
     /* 流れのチェック（ロット）と FUJIN との照合は、表の下に置く（表の上を広くする。マスの ⚠・F○ は表に出る。2026/12/11 花岡専務） */
@@ -1022,7 +1050,7 @@ function placeToolbar(tab) {
   if (sb) sb.before(tb); else if (hd) hd.after(tb); else card.prepend(tb);   // 表のすぐ上（移動バーの上）に置く
   syncRange();
 }
-function inGrp(item) { return inFac(item) && (!S.grp || NC.itemGroup(item) === S.grp); }
+function inGrp(item) { return inFac(item) && grpMatch(item); }
 /* 遅れ・先行のある工程の知らせと、毎日の手順 */
 function aheadHtml(K) {
   const list = K.rows.map((r, ri) => ({ r, ri })).filter(x => inGrp(x.r.item)).map(x => {
@@ -1494,7 +1522,7 @@ function wsWrap(K, a, b, tables) {
       <button class="btn" id="printBtn" style="margin-left:auto">🖨 印刷（A3 横）</button></div>
       <div class="sub" style="margin-top:6px">品目を選ぶと、その品目だけの作業指示になります（上の「品目」）。数字は工場の計画（②の日ごとで変えた数字も入る）。「遅れ分」は昨日までに遅れている枚数（空いている日に多めに作る）。□ は、作業した人ができた数を書く欄。</div></div>
     <div class="card" id="printArea">
-      <div class="wsHead"><h2>作業指示 <span class="vi" style="display:inline;font-size:14px">Chỉ thị công việc</span>　${a.getMonth() + 1}/${a.getDate()}（${WD[a.getDay()]}）〜 ${b.getMonth() + 1}/${b.getDate()}（${WD[b.getDay()]}）${S.grp ? '　' + esc(S.grp) : ''}</h2>
+      <div class="wsHead"><h2>作業指示 <span class="vi" style="display:inline;font-size:14px">Chỉ thị công việc</span>　${a.getMonth() + 1}/${a.getDate()}（${WD[a.getDay()]}）〜 ${b.getMonth() + 1}/${b.getDate()}（${WD[b.getDay()]}）${S.grp ? '　' + esc(grpLabel(S.grp)) : ''}</h2>
         <span class="sub">外作フレーム　工程ごとに、どの品目を何枚やるか（数字＝やる枚数、□＝できた数を書く）${vi('Số = số lượng cần làm, □ = ghi số lượng đã làm xong')}</span>
         <div class="pstamp">印刷 <b class="printStamp">${printStamp()}</b>${vi('Ngày in – dùng bản in mới nhất')}<div class="pnote">計画は毎日変わります。いちばん新しい日付の紙を使う</div></div></div>
       ${tables}
@@ -1591,7 +1619,7 @@ function allocHtml() {
   if (!S.FR) return '';
   const K0 = S.FR.kanri || {};
   const F = S.FR, [from, to] = span(F.dates), ds = F.dates.slice(from, to), t0 = day0(S.today);
-  const frames = F.frameOrder.filter(f => inFac(f) && (!S.grp || NC.frameInGroup(f, S.grp)));
+  const frames = F.frameOrder.filter(f => inFac(f) && grpMatch(f, true));
   if (!frames.length) return '<div class="card sub">この品目のフレームはありません</div>';
   const showAfter = S.span === 'all' && frames.some(f => F.frames[f].after);
   const head = `<tr><th class="fx f1">フレーム</th><th class="fx f2w">項目</th><th class="fx fsum" title="完成＝今日から先の最後の工程（全周ゴム／SL・SMトレーはスポット）の計画・実績。注残＝全部（期限切れ・表の後も含む）。出荷実績＝表の期間">合計</th>${ds.map(d => `<th class="${dayCls(d)}">${mdS(d)}<br>${WD[d.getDay()]}</th>`).join('')}${showAfter ? `<th>${esc(F.frames[frames[0]].after ? F.frames[frames[0]].after.label : '')}</th>` : ''}</tr>`;
