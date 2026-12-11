@@ -31,6 +31,7 @@
   .btn:hover{background:var(--navy-deep)}
   .btn.ghost{background:var(--surface);color:var(--navy);border:1px solid var(--line-strong)}
   /* 作業指示を印刷：GSE 生産管理の「現場用印刷」と同じ、右はしのオレンジ */
+  .kano{font-size:11px;font-weight:800;color:#1b7a3a;line-height:1.2;margin-top:1px} .kano.z{color:var(--red-ink,#b3261e)}   /* 完組可能数 */
   .btn.prn{background:#e67e22;border:1px solid #e67e22;color:#fff;font-weight:800;margin-left:auto} .btn.prn:hover{background:#cf6d12}
   .btn.ghost:hover{background:var(--navy-soft)}
   .btn.wide{width:100%;margin-top:8px}
@@ -1287,18 +1288,46 @@ function countRow(r, from, ds) {
    「在庫（実棚）」の行（2026/12/11 花岡専務。工場は完組を待つ部品の在庫を数えている）。
    薄い字＝計算上の在庫＝前に数えた日の実棚 ＋ その後のその工程の実績 − 完組の実績（完組1台で各部品1つ）。前に数えた日が無いと出ない。上書きできる。
    パレットレベラーのフレームの在庫は、輸入品発注計画と同じ考え方（実棚から始めて ＋入荷 −使った数） */
-function partCountRow(r, ri, from, ds) {
-  const part = S.src === 'html' && NC.stockPart ? NC.stockPart(r.item, r.proc) : ''; if (!part) return '';   // 部品ごとの最後の工程（塗装戻り・入荷）の下
-  const K = S.FR.kanri, key0 = r.item + '・' + part, t0 = day0(S.today);
+/* 部品の在庫（実棚）の数え方。cnt＝その日に数えた数、calcAt＝その日の夜の計算上の在庫（前に数えた最後の日から積む） */
+function partStockFn(r, ri, part) {
+  const K = S.FR.kanri, key0 = r.item + '・' + part;
   const kumi = K.rows.findIndex(x => x.item === r.item && x.proc === NC.finalProc(r.item));
   const cnt = day => { const k = key0 + '|' + day; return k in S.cntEdits ? S.cntEdits[k] : (((K.counts || {})[key0] || {})[day] ?? null); };
-  const calcAt = di => {   // di の日の夜の計算上の在庫（di より前に数えた最後の日から積む）
+  const calcAt = di => {
     let j = di - 1; while (j >= 0 && cnt(iso(K.dates[j])) == null) j--;
     if (j < 0) return null;
     let e = cnt(iso(K.dates[j]));
     for (let i = j + 1; i <= di; i++) e += (kval(ri, 'a', i) || 0) - (kumi >= 0 ? (kval(kumi, 'a', i) || 0) : 0);
     return e;
   };
+  return { key0, cnt, calcAt };
+}
+/* 完組可能数（2026/12/11 花岡専務）：部品の在庫（今日の実棚。無ければ今日の夜の計算上の在庫）のいちばん少ない数。
+   完組1台で各部品1つ（例：UDL150 はテーブル・シザー・下部が1つずつで1台）。在庫の分からない部品があれば null */
+function kumiKanou(item) {
+  const K = S.FR && S.FR.kanri; if (!K || S.src !== 'html' || !NC.stockPart) return null;
+  const t0 = day0(S.today).getTime(); let T = -1; K.dates.forEach((d, i) => { if (d.getTime() <= t0) T = i; });
+  if (T < 0) return null;
+  const parts = K.rows.map((r, ri) => ({ r, ri, part: NC.stockPart(r.item, r.proc) })).filter(x => x.r.item === item && x.part);
+  if (!parts.length) return null;
+  const vals = parts.map(x => { const f = partStockFn(x.r, x.ri, x.part), v = f.cnt(iso(K.dates[T])); return { part: x.part, v: v != null ? v : f.calcAt(T) }; });
+  const none = vals.filter(x => x.v == null);
+  const n = none.length ? null : Math.max(0, Math.min(...vals.map(x => x.v)));
+  return { n, vals, none };
+}
+function kanouHtml(r) {
+  if (r.proc !== NC.finalProc(r.item)) return '';
+  const k = kumiKanou(r.item); if (!k || k.none.length === k.vals.length) return '';   // まだどの部品も数えていない機種は出さない
+  const list = k.vals.map(x => `${PART_TXT[x.part] || x.part} ${x.v == null ? '？' : fmt(x.v)}`).join('・');
+  const low = k.n == null ? '' : k.vals.filter(x => x.v === Math.min(...k.vals.map(y => y.v))).map(x => PART_TXT[x.part] || x.part).join('・');
+  const tip = k.n == null ? `部品の在庫（実棚）が入っていない：${k.none.map(x => PART_TXT[x.part] || x.part).join('・')}（${list}）`
+    : `部品の在庫（今日の実棚。無ければ計算上の在庫）のいちばん少ない数。${list}${k.vals.length > 1 ? `（いちばん少ない：${low}）` : ''}`;
+  return `<div class="kano${k.n === 0 ? ' z' : ''}" title="${esc(tip)}">可能数 ${k.n == null ? '—' : fmt(k.n) + '台'}</div>`;
+}
+function partCountRow(r, ri, from, ds) {
+  const part = S.src === 'html' && NC.stockPart ? NC.stockPart(r.item, r.proc) : ''; if (!part) return '';   // 部品ごとの最後の工程（塗装戻り・入荷）の下
+  const K = S.FR.kanri, t0 = day0(S.today);
+  const { key0, cnt, calcAt } = partStockFn(r, ri, part);
   let ndiff = 0;
   const cells = ds.map((d, k) => {
     const di = from + k, day = iso(d), key = key0 + '|' + day, v = cnt(day), calc = d.getTime() <= t0 ? calcAt(di) : null;
@@ -1567,7 +1596,7 @@ function gridHtml(K) {
       const title = [tt, xt].filter(Boolean).join('／');
       return `<td class="ec ${dayCls(K.dates[di])}${st}${rcl}${xc}${key in S.edits ? ' chg' : ''}${lk ? ' lk' : ''}"${title ? ` title="${esc(title)}"` : tip} data-k="${key}"${lk ? ' data-lk="1"' : ''}${fw ? ` data-fw="${ri}"` : ''}${fj ? ` data-fj="${fmt(fj.f)}"` : ''}>${txt}</td>`;
     };
-    body += `<tr class="pl${ng}"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.note || r.proc)}">${procLabel(r, ri)}${procInfoIcon(r)}</td><td class="fx f5">${naigaiCell(r, ri)}</td><td class="fx f3">計画</td>` +
+    body += `<tr class="pl${ng}"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(r.note || r.proc)}">${procLabel(r, ri)}${procInfoIcon(r)}${S.fac === '3' ? kanouHtml(r) : ''}</td><td class="fx f5">${naigaiCell(r, ri)}</td><td class="fx f3">計画</td>` +
       `<td class="fx f4" id="ld-${ri}">${fmt(cumOf(ri).p)}</td><td class="fx f6" id="rp-${ri}">${recCell(c)}</td>${ds.map((d, i) => cell('p', i)).join('')}</tr>`;
     body += `<tr class="ac"><td class="fx f1">${esc(dn(r.item))}</td><td class="fx f2" title="${esc(pn(r.proc))}">${procLabel(r, -1)}${procInfoIcon(r)}</td><td class="fx f5">${naigaiCell(r, -1)}</td><td class="fx f3">実績</td><td class="fx f4" id="ca-${ri}">${fmt(cumOf(ri).a)}</td>` +
       `<td class="fx f6" id="dl-${ri}">${delayCell(c)}</td>${ds.map((d, i) => cell('a', i)).join('')}</tr>`;
