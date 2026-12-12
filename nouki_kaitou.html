@@ -1312,8 +1312,13 @@ function kumiKanou(item) {
   if (!parts.length) return null;
   const vals = parts.map(x => { const f = partStockFn(x.r, x.ri, x.part), v = f.cnt(iso(K.dates[T])); return { part: x.part, v: v != null ? v : f.calcAt(T) }; });
   const none = vals.filter(x => x.v == null);
-  const n = none.length ? null : Math.max(0, Math.min(...vals.map(x => x.v)));
-  return { n, vals, none };
+  const n0 = none.length ? null : Math.max(0, Math.min(...vals.map(x => x.v)));
+  /* 完組の計画を入れたら、その分を引く（2026/12/12 花岡専務）。今日から先の完組の計画のうち、まだ実績が入っていない日の数。
+     実績を入れた日は、部品の在庫の計算で完組の実績をもう引いているので、計画は引かない（二重に引かない） */
+  const kumi = K.rows.findIndex(r => r.item === item && r.proc === NC.finalProc(item));
+  let plan = 0;
+  if (kumi >= 0) K.dates.forEach((d, i) => { if (d.getTime() >= t0 && kval(kumi, 'a', i) == null) plan += kval(kumi, 'p', i) || 0; });
+  return { n: n0 == null ? null : n0 - plan, n0, plan, vals, none };
 }
 function kanouHtml(r) {
   if (r.proc !== NC.finalProc(r.item)) return '';
@@ -1322,7 +1327,8 @@ function kanouHtml(r) {
   const low = k.n == null ? '' : k.vals.filter(x => x.v === Math.min(...k.vals.map(y => y.v))).map(x => PART_TXT[x.part] || x.part).join('・');
   const tip = k.n == null ? `部品の在庫（実棚）が入っていない：${k.none.map(x => PART_TXT[x.part] || x.part).join('・')}（${list}）`
     : `部品の在庫（今日の実棚。無ければ計算上の在庫）のいちばん少ない数。${list}${k.vals.length > 1 ? `（いちばん少ない：${low}）` : ''}`;
-  return `<div class="kano${k.n === 0 ? ' z' : ''}" title="${esc(tip)}">可能数 ${k.n == null ? '—' : fmt(k.n) + '台'}</div>`;
+  const tip2 = k.n == null || !k.plan ? tip : `${tip}。部品で ${fmt(k.n0)}台 − 完組の計画 ${fmt(k.plan)}台（今日から先、実績が入っていない日）＝ ${k.n < 0 ? '−' + fmt(-k.n) : fmt(k.n)}台${k.n < 0 ? `（計画に対して部品が ${fmt(-k.n)}台分 足りない）` : ''}`;
+  return `<div class="kano${k.n != null && k.n <= 0 ? ' z' : ''}" title="${esc(tip2)}">可能数 ${k.n == null ? '—' : (k.n < 0 ? '−' + fmt(-k.n) : fmt(k.n)) + '台'}</div>`;
 }
 function partCountRow(r, ri, from, ds) {
   const part = S.src === 'html' && NC.stockPart ? NC.stockPart(r.item, r.proc) : ''; if (!part) return '';   // 部品ごとの最後の工程（塗装戻り・入荷）の下
